@@ -128,6 +128,7 @@ module.exports = function createDtrComponent({
       employeeIds,
       existingKeys,
       holidaysInRange,
+      leaveKeys,
       rows,
       scheduleOverrides,
       scopedDepartmentId,

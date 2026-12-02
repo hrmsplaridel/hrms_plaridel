@@ -11,6 +11,7 @@ module.exports = function createDtrComponent({
     employeeIds,
     existingKeys,
     holidaysInRange,
+    leaveKeys = new Set(),
     rows,
     scheduleOverrides,
     scopedDepartmentId,
@@ -25,6 +26,9 @@ module.exports = function createDtrComponent({
         for (const empId of employeeIds) {
           const key = `${empId}|${h.dateStr}`;
           if (existingKeys.has(key)) continue;
+          // Approved leave covers the half that remains scheduled, so the
+          // leave row (not the holiday with that half charged) represents the day.
+          if (cov !== 'whole_day' && leaveKeys.has(key)) continue;
           const shiftInfo = getShiftInfoForDateFromAssignments(
             assignmentsByEmployee,
             empId,
