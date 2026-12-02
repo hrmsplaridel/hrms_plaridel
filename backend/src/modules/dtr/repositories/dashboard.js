@@ -2,7 +2,8 @@
 module.exports = function createDtrComponent({ pool }) {
   async function countPresentOn(dateStr) {
     const result = await pool.query(
-      `SELECT COUNT(*) AS c FROM dtr_daily_summary WHERE attendance_date = $1::date AND time_in IS NOT NULL`,
+      // PM-only shifts clock in with PM In, so either arrival punch counts.
+      `SELECT COUNT(*) AS c FROM dtr_daily_summary WHERE attendance_date = $1::date AND (time_in IS NOT NULL OR break_in IS NOT NULL)`,
       [dateStr]
     );
     return parseInt(result.rows[0]?.c ?? 0, 10);
@@ -10,7 +11,7 @@ module.exports = function createDtrComponent({ pool }) {
 
   async function countLateOn(dateStr) {
     const result = await pool.query(
-      `SELECT COUNT(*) AS c FROM dtr_daily_summary WHERE attendance_date = $1::date AND time_in IS NOT NULL AND status = 'late'`,
+      `SELECT COUNT(*) AS c FROM dtr_daily_summary WHERE attendance_date = $1::date AND (time_in IS NOT NULL OR break_in IS NOT NULL) AND status = 'late'`,
       [dateStr]
     );
     return parseInt(result.rows[0]?.c ?? 0, 10);
@@ -48,7 +49,7 @@ module.exports = function createDtrComponent({ pool }) {
   async function countPendingLeaveApprovals() {
     const result = await pool.query(
       `SELECT COUNT(*) AS c FROM leave_requests
-         WHERE status IN ('pending', 'pending_department_head', 'pending_hr')`
+         WHERE status IN ('pending', 'pending_department_head', 'pending_hr', 'pending_mayor')`
     );
     return parseInt(result.rows[0]?.c ?? 0, 10);
   }

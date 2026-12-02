@@ -67,7 +67,8 @@ test('dashboard summary counts present, late, on-leave and pending approvals for
   assert.deepEqual(res.payload, {
     present_today: 12, late_today: 3, on_leave_today: 4, pending_approval: 7,
   });
-  const presentQuery = queries.find(({ sql }) => /AND time_in IS NOT NULL$/.test(sql.trim()));
+  const presentQuery = queries.find(({ sql }) =>
+    /FROM dtr_daily_summary WHERE attendance_date/.test(sql) && !/status = 'late'/.test(sql));
   assert.match(presentQuery.params[0], /^\d{4}-\d{2}-\d{2}$/);
 });
 
@@ -83,4 +84,21 @@ test('an on-leave lookup failure still returns the other counts', async () => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.on_leave_today, 0);
   assert.equal(res.payload.present_today, 12);
+});
+
+test('present and late count employees who clock in with PM In (PM-only shifts)', async () => {
+  const { queries } = await summary();
+  const dtrCounts = queries.filter(({ sql }) => /FROM dtr_daily_summary WHERE attendance_date/.test(sql));
+  assert.equal(dtrCounts.length, 2);
+  for (const { sql } of dtrCounts) {
+    assert.match(sql, /time_in IS NOT NULL OR break_in IS NOT NULL/);
+  }
+});
+
+test('pending approvals include leave waiting for the mayor', async () => {
+  const { queries } = await summary();
+  const pending = queries.find(({ sql }) => /FROM leave_requests\s+WHERE status IN/.test(sql));
+  for (const status of ['pending', 'pending_department_head', 'pending_hr', 'pending_mayor']) {
+    assert.match(pending.sql, new RegExp(`'${status}'`));
+  }
 });
