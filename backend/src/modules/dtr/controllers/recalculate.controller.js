@@ -90,7 +90,9 @@ module.exports = function createDtrControllers({
             existing.break_in,
             status,
             holidayId,
-            coverage
+            coverage,
+            null,
+            { breakOut: existing.break_out, timeOut: existing.time_out }
           );
           const rawUnder = await computeUndertimeMinutes(
             employeeId,

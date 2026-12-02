@@ -130,7 +130,9 @@ module.exports = function createDtrControllers({
             breakIn,
             status,
             holidayId,
-            coverage
+            coverage,
+            null,
+            { breakOut, timeOut }
           );
           const rawUnder = await computeUndertimeMinutes(
             targetId,

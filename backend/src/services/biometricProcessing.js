@@ -7,6 +7,8 @@ const {
   getExpectedAmEndMinutes,
   getExpectedPmStartMinutes,
   computeClockOutUndertimeMinutes,
+  getExpectedWorkMinutesForCoverage,
+  isIncompleteClosedDay,
   interpretPunchesForShift,
   computeTotalHours: computeShiftTotalHours,
 } = require('./shiftAttendance');
@@ -330,7 +332,7 @@ async function getHolidayForDate(dateStr) {
   return byDate.get(String(dateStr).slice(0, 10)) || null;
 }
 
-async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, status, holidayId, coverage) {
+async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, status, holidayId, coverage, clockOuts = null) {
   if (status === 'on_leave') return 0;
   const isHolidayOrSuspension = status === 'holiday' || holidayId != null;
   if (isHolidayOrSuspension && (!coverage || coverage === 'whole_day')) return 0;
@@ -344,6 +346,19 @@ async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, st
   let total = 0;
   const evalAm = !isHolidayOrSuspension || coverage !== 'am_only';
   const evalPm = !isHolidayOrSuspension || coverage !== 'pm_only';
+  // An incomplete closed day is charged as one absence by undertime, so late
+  // minutes are not added on top.
+  if (clockOuts) {
+    const now = new Date();
+    if (isIncompleteClosedDay({
+      shiftInfo, dateStr,
+      todayStr: now.toISOString().slice(0, 10),
+      nowMinutes: now.getHours() * 60 + now.getMinutes(),
+      timeIn: timeInIso, breakOut: clockOuts.breakOut ?? null,
+      breakIn: breakInIso, timeOut: clockOuts.timeOut ?? null,
+      evaluateAm: evalAm, evaluatePm: evalPm,
+    })) return 0;
+  }
   if (type === 'single_session') {
     const sessionIn = timeInIso || breakInIso;
     const evaluateSession = shiftInfo.startMinutes >= NOON_MINUTES ? evalPm : evalAm;
@@ -391,6 +406,15 @@ async function computeUndertimeMinutes(employeeId, dateStr, timeOutIso, breakOut
   const todayStr = new Date().toISOString().slice(0, 10);
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  // Office policy: a closed day with a missing required punch counts as one
+  // absent day, never more (the old rules charged the AM half twice).
+  if (isIncompleteClosedDay({
+    shiftInfo, dateStr, todayStr, nowMinutes,
+    timeIn: timeInIso, breakOut: breakOutIso, breakIn: breakInIso, timeOut: timeOutIso,
+    evaluateAm: evalAm, evaluatePm: evalPm,
+  })) {
+    return getExpectedWorkMinutesForCoverage(shiftInfo, isHolidayOrSuspension ? coverage : null);
+  }
   let amUndertimePenalty = 0;
   if (type === 'full_day' && evalAm && shiftInfo.startMinutes != null) {
     const hasAmLogs = timeInIso != null && breakOutIso != null;
@@ -784,7 +808,8 @@ async function processBiometricLogsToSummary(userIds, dateFrom, dateTo) {
         breakIn,
         effectiveStatus,
         holidayId,
-        coverage
+        coverage,
+        { breakOut, timeOut }
       );
       const rawUnder = await computeUndertimeMinutes(
         user_id,

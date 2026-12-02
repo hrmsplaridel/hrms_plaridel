@@ -7,7 +7,9 @@ module.exports = function createDtrComponent({
   getAssignmentShiftForDate,
   getExpectedAmEndMinutes,
   getExpectedPmStartMinutes,
+  getExpectedWorkMinutesForCoverage,
   getShiftType,
+  isIncompleteClosedDay,
   isOvernight,
   minutesFromMidnightInTimeZone,
   nowMinutesInHrmsTimezone,
@@ -75,7 +77,8 @@ module.exports = function createDtrComponent({
     status,
     holidayId,
     coverage,
-    prefetchedShiftInfo = null
+    prefetchedShiftInfo = null,
+    clockOuts = null
   ) {
     if (status === 'on_leave') return 0;
     const isHolidayOrSuspension = status === 'holiday' || holidayId != null;
@@ -98,6 +101,27 @@ module.exports = function createDtrComponent({
     let total = 0;
     const evalAm = !isHolidayOrSuspension || coverage !== 'am_only';
     const evalPm = !isHolidayOrSuspension || coverage !== 'pm_only';
+    // An incomplete closed day is charged as one absence by undertime, so
+    // late minutes are not added on top. Callers that omit clock-outs keep
+    // the previous behavior.
+    if (
+      clockOuts &&
+      isIncompleteClosedDay({
+        shiftInfo,
+        dateStr,
+        todayStr: todayInHrmsTimezone(),
+        nowMinutes: nowMinutesInHrmsTimezone(),
+        timeIn: timeInIso,
+        breakOut: clockOuts.breakOut ?? null,
+        breakIn: breakInIso,
+        timeOut: clockOuts.timeOut ?? null,
+        evaluateAm: evalAm,
+        evaluatePm: evalPm,
+        coveredSegments: clockOuts.coveredSegments,
+      })
+    ) {
+      return 0;
+    }
     if (type === 'single_session') {
       const sessionIn = timeInIso || breakInIso;
       const evaluateSession = shiftInfo.startMinutes >= NOON_MINUTES ? evalPm : evalAm;
@@ -183,6 +207,25 @@ module.exports = function createDtrComponent({
     // Use HRMS_TIMEZONE so "today" matches the business calendar date, not UTC.
     const todayStr = todayInHrmsTimezone();
     const nowMinutes = nowMinutesInHrmsTimezone();
+    // Office policy: a closed day with a missing required punch counts as one
+    // absent day, never more (the old rules charged the AM half twice).
+    if (
+      isIncompleteClosedDay({
+        shiftInfo,
+        dateStr,
+        todayStr,
+        nowMinutes,
+        timeIn: timeInIso,
+        breakOut: breakOutIso,
+        breakIn: breakInIso,
+        timeOut: timeOutIso,
+        evaluateAm: evalAm,
+        evaluatePm: evalPm,
+        coveredSegments: [...locatorSegSet],
+      })
+    ) {
+      return getExpectedWorkMinutesForCoverage(shiftInfo, isHolidayOrSuspension ? coverage : null);
+    }
     let amUndertimePenalty = 0;
     if (type === 'full_day' && evalAm && shiftInfo.startMinutes != null) {
       const hasAmLogs =

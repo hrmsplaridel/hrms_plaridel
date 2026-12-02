@@ -187,6 +187,49 @@ function computeClockOutUndertimeMinutes({
   return total;
 }
 
+/**
+ * A closed day (past, or today after shift end) that has some punches but is
+ * missing a required one counts as an absence: callers charge the expected work
+ * minutes and no late minutes. Overnight shifts keep their own timeline rules.
+ */
+function isIncompleteClosedDay({
+  shiftInfo,
+  dateStr,
+  todayStr,
+  nowMinutes,
+  timeIn = null,
+  breakOut = null,
+  breakIn = null,
+  timeOut = null,
+  evaluateAm = true,
+  evaluatePm = true,
+  coveredSegments = [],
+} = {}) {
+  if (!shiftInfo || shiftInfo.endMinutes == null || isOvernight(shiftInfo)) return false;
+  if (timeIn == null && breakOut == null && breakIn == null && timeOut == null) return false;
+  const closed =
+    dateStr < todayStr || (dateStr === todayStr && nowMinutes > shiftInfo.endMinutes);
+  if (!closed) return false;
+  const covered = new Set(
+    (Array.isArray(coveredSegments) ? coveredSegments : [])
+      .map((segment) => String(segment).trim().toUpperCase())
+  );
+  const has = (punch, segment) => punch != null || covered.has(segment);
+  if (getShiftType(shiftInfo) === 'single_session') {
+    const evaluate = shiftInfo.startMinutes >= NOON_MINUTES ? evaluatePm : evaluateAm;
+    const hasIn = has(timeIn ?? breakIn, 'AM IN') || covered.has('PM IN');
+    const hasOut = has(timeOut ?? breakOut, 'PM OUT') || covered.has('AM OUT');
+    return evaluate && !(hasIn && hasOut);
+  }
+  const expected = getShiftExpectedLogs(shiftInfo);
+  const amComplete = has(timeIn, 'AM IN') && has(breakOut, 'AM OUT');
+  const pmComplete = has(breakIn, 'PM IN') && has(timeOut, 'PM OUT');
+  return (
+    (expected.needsAm && evaluateAm && !amComplete) ||
+    (expected.needsPm && evaluatePm && !pmComplete)
+  );
+}
+
 function getShiftExpectedLogs(shiftInfo) {
   const type = getShiftType(shiftInfo);
   if (!type) return { needsAm: true, needsPm: true, needsInOut: false };
@@ -473,6 +516,7 @@ module.exports = {
   getExpectedWorkMinutesForCoverage,
   getExpectedAmEndMinutes,
   computeClockOutUndertimeMinutes,
+  isIncompleteClosedDay,
   getShiftExpectedLogs,
   getExpectedLogsForDay,
   minutesFromMidnightInTimeZone,

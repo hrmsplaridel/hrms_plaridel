@@ -186,7 +186,9 @@ module.exports = function createDtrControllers({
             bi,
             finalStatus,
             existing.holiday_id,
-            existingCoverage
+            existingCoverage,
+            null,
+            { breakOut: bo, timeOut: to }
           );
           const rawUnder = await computeUndertimeMinutes(
             employeeId,
