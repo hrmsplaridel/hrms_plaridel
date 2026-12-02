@@ -15,6 +15,7 @@ module.exports = function createDtrControllers({
   minutesFromMidnightInTimeZone,
   minutesToTimeStr,
   pool,
+  resolveShiftType,
   todayInHrmsTimezone,
   validateDtrPunchDates,
 }) {
@@ -81,7 +82,11 @@ module.exports = function createDtrControllers({
             leave_request_id: leaveCoverage.leave_request_id,
           });
         }
-        const isAfternoonOnly = Boolean(breakIn) && !timeIn;
+        // Shifts without an AM half record their arrival as PM In, so that
+        // punch sets the status; elsewhere a PM-only entry means AM was missed.
+        const hasNoAmHalf = ['pm_only', 'single_session'].includes(resolveShiftType(shiftInfo));
+        const statusTimeIn = hasNoAmHalf ? timeIn || breakIn : timeIn;
+        const isAfternoonOnly = Boolean(breakIn) && !timeIn && !hasNoAmHalf;
         const holiday = await getHolidayByDate(date);
         const coverage = holiday ? holiday.coverage || 'whole_day' : null;
 
@@ -102,7 +107,7 @@ module.exports = function createDtrControllers({
           ? 'holiday'
           : isAfternoonOnly
             ? 'absent'
-            : await computeStatusFromShift(targetId, date, timeIn);
+            : await computeStatusFromShift(targetId, date, statusTimeIn);
         let pmStatus = null;
         if (breakIn && !holiday) {
           pmStatus = await computePmLateStatus(targetId, date, breakIn);

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const createControllers = require('../src/modules/dtr/controllers/create.controller');
 const updateControllers = require('../src/modules/dtr/controllers/update.controller');
 const { validateDtrPunchDates } = require('../src/services/dtrPunchDateValidation');
-const { computeTotalHoursFromRecord } = require('../src/services/shiftAttendance');
+const { computeTotalHoursFromRecord, getShiftType } = require('../src/services/shiftAttendance');
 const { computeTotalHours } = require('../src/modules/dtr/services/shifts')({ computeTotalHoursFromRecord });
 const { dtrAuditSnapshot } = require('../src/modules/dtr/serializers/audit')({ toIsoDateStr: value => String(value).slice(0, 10) });
 
@@ -42,7 +42,7 @@ function fixture({ punches = full, shift = day, storedTotal = 900, snapshot = tr
     pool: { query, connect: async () => ({ query, release() {} }) },
     HRMS_TIMEZONE: 'Asia/Manila', todayInHrmsTimezone: () => '2026-11-02', validateDtrPunchDates,
     inclusiveIsoDateRangeDays: (from, to) => from === DATE && to === DATE ? 1 : null,
-    getAssignmentShiftForDate: async () => shift,
+    getAssignmentShiftForDate: async () => shift, resolveShiftType: getShiftType,
     getApprovedLeaveCoverageForDate: async () => coverage, getHolidayByDate: async () => null,
     computeTotalHours: compute, computeStatusFromShift: async () => 'present', computePmLateStatus: async () => 'present',
     computeLateMinutes: async () => 0, computeUndertimeMinutes: async () => 0,

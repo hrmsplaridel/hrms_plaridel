@@ -56,8 +56,10 @@ module.exports = function createDtrControllers({
           existing.shift_snapshot || (await getAssignmentShiftForDate(employeeId, dateStr));
 
         const shiftType = resolveShiftType(shiftInfo);
-        const statusTimeIn =
-          shiftType === 'single_session' ? existing.time_in || existing.break_in : existing.time_in;
+        // Shifts without an AM half record their arrival as PM In.
+        const statusTimeIn = ['pm_only', 'single_session'].includes(shiftType)
+          ? existing.time_in || existing.break_in
+          : existing.time_in;
         let status = existing.status;
         if (holidayId != null && coverage === 'whole_day') {
           status = 'holiday';

@@ -486,6 +486,20 @@ class DeletedTimeRecord {
   }
 }
 
+/// Applies a manual entry to the record already saved for that day: punches
+/// entered in the dialog replace saved ones, blank punches keep saved values.
+TimeRecord mergeManualEntryIntoExisting({
+  required TimeRecord existing,
+  required TimeRecord entry,
+}) {
+  return existing.copyWith(
+    timeIn: entry.timeIn,
+    breakOut: entry.breakOut,
+    breakIn: entry.breakIn,
+    timeOut: entry.timeOut,
+  );
+}
+
 class TimeRecordPage {
   const TimeRecordPage({
     required this.items,
@@ -749,6 +763,7 @@ class TimeRecordRepo {
   }
 
   /// Upsert: get record for this user and record date; update if exists else insert.
+  /// An existing record keeps the punches the entry leaves blank.
   Future<void> upsert(TimeRecord record) async {
     final date = DateTime(
       record.recordDate.year,
@@ -757,7 +772,7 @@ class TimeRecordRepo {
     );
     final existing = await getRecordForUserForDate(record.userId, date);
     if (existing != null && existing.id != null) {
-      await update(record.copyWith(id: existing.id));
+      await update(mergeManualEntryIntoExisting(existing: existing, entry: record));
     } else {
       await insert(record);
     }
