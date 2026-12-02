@@ -29,6 +29,7 @@ const {
 
 const { isOvernight, overnightPenalties, groupPunchesForSchedules } = require('./shiftTimeline');
 const HRMS_TIMEZONE = process.env.HRMS_TIMEZONE || 'Asia/Manila';
+const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
 const NOON_MINUTES = 12 * 60;
 const ONE_PM_MINUTES = 13 * 60;
 async function getActiveDefaultAttendancePolicy() {
@@ -287,6 +288,14 @@ async function resolveBiometricPunchDate(employeeId, punch, cache = new Map()) {
   return local.date;
 }
 
+/** Business date and minutes-from-midnight, both in HRMS_TIMEZONE. */
+function hrmsClock(now = new Date()) {
+  return {
+    todayStr: todayInHrmsTimezone(now, HRMS_TIMEZONE),
+    nowMinutes: minutesFromMidnightInTimeZone(now) ?? 0,
+  };
+}
+
 function minutesFromMidnightInTimeZone(val, timeZone = HRMS_TIMEZONE) {
   if (!val) return null;
   const d = val instanceof Date ? val : new Date(val);
@@ -349,11 +358,9 @@ async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, st
   // An incomplete closed day is charged as one absence by undertime, so late
   // minutes are not added on top.
   if (clockOuts) {
-    const now = new Date();
+    const { todayStr, nowMinutes } = hrmsClock();
     if (isIncompleteClosedDay({
-      shiftInfo, dateStr,
-      todayStr: now.toISOString().slice(0, 10),
-      nowMinutes: now.getHours() * 60 + now.getMinutes(),
+      shiftInfo, dateStr, todayStr, nowMinutes,
       timeIn: timeInIso, breakOut: clockOuts.breakOut ?? null,
       breakIn: breakInIso, timeOut: clockOuts.timeOut ?? null,
       evaluateAm: evalAm, evaluatePm: evalPm,
@@ -403,9 +410,8 @@ async function computeUndertimeMinutes(employeeId, dateStr, timeOutIso, breakOut
   const type = getShiftType(shiftInfo);
   const evalAm = !isHolidayOrSuspension || coverage !== 'am_only';
   const evalPm = !isHolidayOrSuspension || coverage !== 'pm_only';
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const now = new Date();
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  // Use HRMS_TIMEZONE for both so "today" matches the business calendar date.
+  const { todayStr, nowMinutes } = hrmsClock();
   // Office policy: a closed day with a missing required punch counts as one
   // absent day, never more (the old rules charged the AM half twice).
   if (isIncompleteClosedDay({

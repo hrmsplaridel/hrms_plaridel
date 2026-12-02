@@ -499,3 +499,63 @@ test('biometric punches follow the duty roster shift for that date', async () =>
     restore();
   }
 });
+
+test('overnight processing charges yesterday incomplete day using the Manila date', async (t) => {
+  // 1:00 AM Oct 2 in Manila is still Oct 1 in UTC; Oct 1 must count as finished.
+  const previousTz = process.env.TZ;
+  process.env.TZ = 'Asia/Manila';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-01T17:00:00.000Z') });
+  const employeeId = '85082d28-c26c-441d-a215-67851a5b8722';
+  const punches = ['2026-10-01T00:00:00.000Z']; // AM In 8:00 AM Manila, nothing else
+  let updateParams = null;
+  const { service, restore } = loadBiometricProcessing(async (sql, params) => {
+    const text = String(sql);
+    if (/^WITH labeled/i.test(text.trim())) {
+      return { rows: [{ user_id: employeeId, attendance_date: '2026-10-01', punches }] };
+    }
+    if (/FROM dtr_daily_summary_deletions/i.test(text)) return { rows: [] };
+    if (/FROM assignments a/i.test(text)) {
+      return {
+        rows: [{
+          shift_start: '08:00:00', shift_end: '17:00:00',
+          shift_break_start: '12:00:00', shift_break_end: '13:00:00',
+          punch_mode: 'full_day', grace_period_minutes: 0,
+        }],
+      };
+    }
+    if (/FROM holidays/i.test(text) || /FROM leave_requests/i.test(text)) return { rows: [] };
+    if (/FROM policy_assignments/i.test(text)) {
+      return {
+        rows: [{
+          id: 'policy-1', work_hours_per_day: '8', deduct_late: true,
+          deduct_undertime: true, deduction_multiplier: '1',
+        }],
+      };
+    }
+    if (/SELECT id, source, time_in, break_out/i.test(text)) {
+      return {
+        rows: [{
+          id: 'summary-3', source: 'system', time_in: punches[0], break_out: null,
+          break_in: null, time_out: null, status: 'incomplete', total_hours: '0',
+          late_minutes: 0, undertime_minutes: 0,
+        }],
+      };
+    }
+    if (/UPDATE dtr_daily_summary SET/i.test(text)) {
+      updateParams = params;
+      return { rows: [{ id: 'summary-3' }], rowCount: 1 };
+    }
+    throw new Error(`Unexpected biometric overnight query: ${text}`);
+  });
+
+  try {
+    await service.processBiometricLogsToSummary([employeeId], '2026-10-01', '2026-10-01');
+    assert.ok(updateParams, 'summary should be updated');
+    assert.equal(updateParams[8], 0, 'late minutes');
+    assert.equal(updateParams[9], 480, 'undertime minutes (one absent day)');
+  } finally {
+    restore();
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
+});
