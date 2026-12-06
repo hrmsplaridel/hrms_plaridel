@@ -1864,6 +1864,8 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
               : null,
         requires_signature:
           s.requires_signature === true || s.requiresSignature === true,
+        requires_physical_receipt:
+          s.requires_physical_receipt === true || s.requiresPhysicalReceipt === true,
         allowed_actions: Array.isArray(s.allowed_actions)
           ? s.allowed_actions.map((action) => String(action).trim().toLowerCase())
           : Array.isArray(s.allowedActions)
@@ -3048,5 +3050,165 @@ router.post(
 
 // Printed form templates (background + designed layout) for document types.
 router.use('/print', protect, require('./docutrackerPrintTemplates'));
+
+const physicalCustody = require('../services/docutrackerPhysicalCustodyService');
+
+function sendPhysicalError(res, error, logLabel) {
+  const status = Number(error?.status) || 500;
+  if (status >= 500) console.error(logLabel, error);
+  return res.status(status).json({
+    error: status >= 500 ? 'Could not update physical custody.' : error.message,
+  });
+}
+
+router.get('/physical-handoffs/pending', protect, async (req, res) => {
+  try {
+    return res.json({ handoffs: await physicalCustody.listPendingForUser(pool, req.user) });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical pending]');
+  }
+});
+
+router.get('/physical-handoffs/lookup', protect, async (req, res) => {
+  try {
+    const handoff = await physicalCustody.lookupHandoff(pool, req.user, {
+      token: req.query.token,
+      documentNumber: req.query.document_number,
+    });
+    return res.json({ handoff });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical lookup]');
+  }
+});
+
+router.get('/physical-handoffs/search', protect, async (req, res) => {
+  try {
+    const handoffs = await physicalCustody.searchPending(pool, req.user, {
+      documentType: req.query.document_type,
+      destinationDepartmentId: req.query.destination_department_id,
+      sendingDepartmentId: req.query.sending_department_id,
+      from: req.query.from,
+      to: req.query.to,
+      limit: req.query.limit,
+    });
+    return res.json({ handoffs });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical search]');
+  }
+});
+
+router.post(
+  '/documents/:documentId/handoffs/:handoffId/receive',
+  protect,
+  async (req, res) => {
+    try {
+      const handoff = await physicalCustody.confirmPhysicalReceipt(
+        pool,
+        req.user,
+        req.params.documentId,
+        req.params.handoffId,
+        req.body || {},
+      );
+      return res.json({ handoff });
+    } catch (error) {
+      return sendPhysicalError(res, error, '[docutracker physical receive]');
+    }
+  },
+);
+
+router.get('/physical-handoffs/incidents', protect, async (req, res) => {
+  try {
+    return res.json({ incidents: await physicalCustody.listIncidents(pool, req.user) });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical incidents]');
+  }
+});
+
+router.post('/physical-handoffs/:handoffId/incidents', protect, async (req, res) => {
+  try {
+    const incident = await physicalCustody.reportIncident(
+      pool,
+      req.user,
+      req.params.handoffId,
+      req.body || {},
+    );
+    return res.status(201).json(incident);
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical incident]');
+  }
+});
+
+router.post('/physical-incidents/:exceptionId/resolve', protect, async (req, res) => {
+  try {
+    const result = await physicalCustody.resolveIncident(
+      pool,
+      req.user,
+      req.params.exceptionId,
+      req.body || {},
+    );
+    return res.json(result);
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical resolve]');
+  }
+});
+
+router.post('/physical-handoffs/:handoffId/exceptions', protect, async (req, res) => {
+  try {
+    const exception = await physicalCustody.reportException(
+      pool,
+      req.user,
+      req.params.handoffId,
+      req.body || {},
+    );
+    return res.status(201).json({ exception });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical exception]');
+  }
+});
+
+router.post('/physical-handoffs/:handoffId/sender-confirm', protect, async (req, res) => {
+  try {
+    const exception = await physicalCustody.confirmRestrictedSender(
+      pool,
+      req.user,
+      req.params.handoffId,
+    );
+    return res.json({ exception });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical sender confirm]');
+  }
+});
+
+router.post('/receiving-exceptions/:exceptionId/decide', protect, async (req, res) => {
+  try {
+    const exception = await physicalCustody.decideException(
+      pool,
+      req.user,
+      req.params.exceptionId,
+      req.body || {},
+    );
+    return res.json({ exception });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical decide]');
+  }
+});
+
+router.get('/documents/:documentId/custody', protect, async (req, res) => {
+  try {
+    const summary = await physicalCustody.getPhysicalSummary(pool, req.user, req.params.documentId);
+    return res.json(summary);
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker custody]');
+  }
+});
+
+router.post('/physical-handoffs/:handoffId/qr', protect, async (req, res) => {
+  try {
+    const label = await physicalCustody.reissueQrLabel(pool, req.user, req.params.handoffId);
+    return res.json(label);
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical qr]');
+  }
+});
 
 module.exports = router;

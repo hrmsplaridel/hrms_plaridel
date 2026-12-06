@@ -35,6 +35,22 @@ void main() {
     expect(legacy.toJson()['requires_signature'], isFalse);
   });
 
+  test('physical receipt stays off unless the step asks for it', () {
+    final required = WorkflowStep.fromJson({
+      'step_order': 1,
+      'assignee_type': 'user',
+      'requires_physical_receipt': true,
+    });
+    final legacy = WorkflowStep.fromJson({
+      'step_order': 1,
+      'assignee_type': 'user',
+    });
+
+    expect(required.requiresPhysicalReceipt, isTrue);
+    expect(required.toJson()['requires_physical_receipt'], isTrue);
+    expect(legacy.requiresPhysicalReceipt, isFalse);
+  });
+
   test('validator requires a primary assignee and at least one action', () {
     const steps = [
       WorkflowStep(

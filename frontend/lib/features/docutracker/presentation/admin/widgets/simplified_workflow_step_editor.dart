@@ -59,6 +59,7 @@ class _SimplifiedWorkflowStepEditorState
 
   late bool _enabled;
   late bool _requiresSignature;
+  late bool _requiresPhysicalReceipt;
   late _AssigneeMode _assigneeMode;
   late Set<String> _allowedActions;
   String? _primaryUserId;
@@ -77,6 +78,7 @@ class _SimplifiedWorkflowStepEditorState
     _deadlineController.text = step.deadlineHours?.toString() ?? '';
     _enabled = step.enabled;
     _requiresSignature = widget.approvalOnly || step.requiresSignature;
+    _requiresPhysicalReceipt = step.requiresPhysicalReceipt;
     if (step.assigneeSource == 'submitter_department_reviewers') {
       _assigneeMode = _AssigneeMode.submitterDepartmentHead;
     } else if (step.assigneeSource == 'department_reviewers') {
@@ -226,6 +228,7 @@ class _SimplifiedWorkflowStepEditorState
         enabled: _enabled,
         deadlineHours: deadline,
         requiresSignature: _requiresSignature,
+        requiresPhysicalReceipt: _requiresPhysicalReceipt,
         allowedActions: _allowedActions.toList(growable: false),
       ),
     );
@@ -631,6 +634,30 @@ class _SimplifiedWorkflowStepEditorState
                           ? null
                           : (value) =>
                                 setState(() => _requiresSignature = value),
+                    ),
+                    SwitchListTile(
+                      key: const Key('workflow-step-requires-physical-receipt'),
+                      contentPadding: EdgeInsets.zero,
+                      secondary: Icon(
+                        Icons.inventory_2_outlined,
+                        color: DocuTrackerTokens.brand,
+                      ),
+                      title: Text(
+                        'Physical receipt required',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: primary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Digital forwarding does not count as receiving the paper. '
+                        'This step stays blocked until an authorized employee confirms the original is in hand.',
+                        style: TextStyle(color: muted, fontSize: 12),
+                      ),
+                      value: _requiresPhysicalReceipt,
+                      activeThumbColor: DocuTrackerTokens.brand,
+                      onChanged: (value) =>
+                          setState(() => _requiresPhysicalReceipt = value),
                     ),
                     if (!widget.approvalOnly)
                       Theme(

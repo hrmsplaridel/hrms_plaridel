@@ -13,6 +13,7 @@ class WorkflowStep {
     this.enabled = true,
     this.deadlineHours,
     this.requiresSignature = false,
+    this.requiresPhysicalReceipt = false,
     this.allowedActions = const <String>[
       'approve',
       'forward',
@@ -55,6 +56,9 @@ class WorkflowStep {
   /// acting reviewer has signed the document.
   final bool requiresSignature;
 
+  /// When true, the next digital step stays blocked until physical receipt.
+  final bool requiresPhysicalReceipt;
+
   /// Workflow actions available to both primary and backup assignees.
   final List<String> allowedActions;
 
@@ -81,6 +85,7 @@ class WorkflowStep {
       enabled: json['enabled'] != false,
       deadlineHours: (json['deadline_hours'] as num?)?.toInt(),
       requiresSignature: json['requires_signature'] == true,
+      requiresPhysicalReceipt: json['requires_physical_receipt'] == true,
       allowedActions:
           (json['allowed_actions'] as List<dynamic>?)
               ?.map((value) => value.toString())
@@ -101,6 +106,7 @@ class WorkflowStep {
     'enabled': enabled,
     if (deadlineHours != null) 'deadline_hours': deadlineHours,
     'requires_signature': requiresSignature,
+    'requires_physical_receipt': requiresPhysicalReceipt,
     'allowed_actions': allowedActions,
   };
 }

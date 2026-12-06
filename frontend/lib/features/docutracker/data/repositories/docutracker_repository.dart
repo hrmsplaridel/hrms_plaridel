@@ -1733,6 +1733,148 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
+  Future<List<Map<String, dynamic>>> listPendingPhysicalHandoffs() async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/physical-handoffs/pending',
+    );
+    final rows = res.data?['handoffs'];
+    if (rows is! List) return const [];
+    return rows
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> lookupPhysicalHandoff({
+    String? token,
+    String? documentNumber,
+  }) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/physical-handoffs/lookup',
+      queryParameters: {
+        if (token != null && token.isNotEmpty) 'token': token,
+        if (documentNumber != null && documentNumber.isNotEmpty)
+          'document_number': documentNumber,
+      },
+    );
+    return Map<String, dynamic>.from(res.data?['handoff'] as Map? ?? const {});
+  }
+
+  Future<List<Map<String, dynamic>>> searchPhysicalHandoffs(
+    Map<String, dynamic> query,
+  ) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/physical-handoffs/search',
+      queryParameters: query,
+    );
+    final rows = res.data?['handoffs'];
+    if (rows is! List) return const [];
+    return rows
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> confirmPhysicalReceipt({
+    required String documentId,
+    required String handoffId,
+    required String method,
+    String? reason,
+    String? explanation,
+    String? idempotencyKey,
+  }) async {
+    final res = await ApiClient.instance.post<Map<String, dynamic>>(
+      '$_base/documents/$documentId/handoffs/$handoffId/receive',
+      data: {
+        'confirmedOriginalInHand': true,
+        'method': method,
+        if (reason != null) 'reason': reason,
+        if (explanation != null) 'explanation': explanation,
+        if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
+      },
+    );
+    return Map<String, dynamic>.from(res.data?['handoff'] as Map? ?? const {});
+  }
+
+  Future<void> reportPhysicalException({
+    required String handoffId,
+    required String problem,
+    String? details,
+    required String idempotencyKey,
+  }) async {
+    await ApiClient.instance.post(
+      '$_base/physical-handoffs/$handoffId/incidents',
+      data: {
+        'problem': problem,
+        if (details != null) 'details': details,
+        'idempotencyKey': idempotencyKey,
+      },
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> listPhysicalIncidents() async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/physical-handoffs/incidents',
+    );
+    final rows = res.data?['incidents'];
+    if (rows is! List) return const [];
+    return rows
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> resolvePhysicalIncident({
+    required String exceptionId,
+    required String action,
+    required String reason,
+    required String idempotencyKey,
+    bool possessionAcknowledged = false,
+    bool identityVerified = false,
+    String? condition,
+    String? replacementDocumentId,
+    List<String>? receiverIds,
+  }) async {
+    final res = await ApiClient.instance.post<Map<String, dynamic>>(
+      '$_base/physical-incidents/$exceptionId/resolve',
+      data: {
+        'action': action,
+        'reason': reason,
+        'idempotencyKey': idempotencyKey,
+        'possessionAcknowledged': possessionAcknowledged,
+        'identityVerified': identityVerified,
+        if (condition != null) 'condition': condition,
+        if (replacementDocumentId != null)
+          'replacementDocumentId': replacementDocumentId,
+        if (receiverIds != null) 'receiverIds': receiverIds,
+      },
+    );
+    return Map<String, dynamic>.from(res.data ?? const {});
+  }
+
+  Future<Map<String, dynamic>> getPhysicalCustodySummary(
+    String documentId,
+  ) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/documents/$documentId/custody',
+    );
+    return Map<String, dynamic>.from(res.data ?? const {});
+  }
+
+  Future<List<Map<String, dynamic>>> listCustodyEvents(
+    String documentId,
+  ) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/documents/$documentId/custody',
+    );
+    final rows = res.data?['events'];
+    if (rows is! List) return const [];
+    return rows
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
   Future<List<int>?> getAttachmentBytes(String documentId) async {
     try {
       final res = await ApiClient.instance.dio.get<List<int>>(

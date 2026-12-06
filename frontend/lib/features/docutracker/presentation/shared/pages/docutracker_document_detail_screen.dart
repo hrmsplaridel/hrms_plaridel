@@ -9,6 +9,7 @@ import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_pr
 import 'package:hrms_plaridel/features/docutracker/data/styles/docutracker_styles.dart';
 import 'package:hrms_plaridel/features/docutracker/data/dto/docutracker_api_result.dart';
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
@@ -1206,6 +1207,7 @@ class _DocuTrackerDocumentDetailScreenState
                       if (!_isLinkedLocator(doc)) _buildAttachmentSection(doc),
                       const SizedBox(height: 24),
                       _buildDocumentInfoSection(doc),
+                      DocuTrackerPhysicalCustodyCard(documentId: doc.id),
                     ],
                   );
 
@@ -1247,6 +1249,7 @@ class _DocuTrackerDocumentDetailScreenState
                       if (!_isLinkedLocator(doc)) _buildAttachmentSection(doc),
                       const SizedBox(height: 24),
                       _buildDocumentInfoSection(doc),
+                      DocuTrackerPhysicalCustodyCard(documentId: doc.id),
                       const SizedBox(height: 24),
                       _buildHistorySection(provider, doc, userId),
                     ],

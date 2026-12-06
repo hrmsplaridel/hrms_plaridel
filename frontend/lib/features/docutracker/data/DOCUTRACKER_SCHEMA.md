@@ -282,3 +282,9 @@ signature assignees, and admins may view as applicable. Assignment to an
 unreached future step alone does not grant access. Workflow actions additionally
 require an enabled assignment on the document's current step and a matching
 `allowed_actions` value.
+
+## Physical recovery (migration 39)
+
+`docutracker_physical_handoffs.replacement_document_id` is a nullable link to another `docutracker_documents` row. It cannot equal the handoff's own document. Custody events add `found`, `handoff_cancelled`, and `recovery_decided`. Receiving problems add `original_missing`, `wrong_document`, `not_received`, and `other`. Notifications add `physical_missing`. `physical_disputed` and `physical_receipt_overdue` already exist.
+
+`missing` is outside the one-active-handoff index. Recovery code keeps a single current gate and closes the previous handoff before a redispatch. Receipt idempotency rows also store recovery retries. Those stored payloads do not contain QR secrets.

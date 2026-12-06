@@ -85,6 +85,7 @@ class _DocuTrackerWorkflowEditorScreenState
                 enabled: s.enabled,
                 deadlineHours: s.deadlineHours,
                 requiresSignature: s.requiresSignature,
+                requiresPhysicalReceipt: s.requiresPhysicalReceipt,
                 allowedActions: List<String>.from(s.allowedActions),
               ),
             )
@@ -274,6 +275,7 @@ class _DocuTrackerWorkflowEditorScreenState
                 enabled: step.enabled,
                 deadlineHours: step.deadlineHours,
                 requiresSignature: step.requiresSignature,
+                requiresPhysicalReceipt: step.requiresPhysicalReceipt,
                 allowedActions: step.allowedActions.isNotEmpty
                     ? step.allowedActions
                     : legacyActionsByOrder[step.stepOrder] ?? const [],
@@ -574,6 +576,7 @@ class _DocuTrackerWorkflowEditorScreenState
           enabled: _steps[i].enabled,
           deadlineHours: _steps[i].deadlineHours,
           requiresSignature: _steps[i].requiresSignature,
+          requiresPhysicalReceipt: _steps[i].requiresPhysicalReceipt,
           allowedActions: List<String>.from(_steps[i].allowedActions),
         ),
     ];

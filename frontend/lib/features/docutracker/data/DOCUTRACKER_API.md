@@ -401,3 +401,26 @@ For Step 12 automation, implement a scheduled job:
 ```
 
 Supabase Edge Functions or external cron can call this logic.
+
+## Physical custody recovery
+
+Migration 39 adds recovery events and incident problems. It does not receive a document or clear the physical receipt gate.
+
+| Method | Endpoint | Who |
+|--------|----------|-----|
+| POST | /api/docutracker/physical-handoffs/:handoffId/incidents | Sender, designated receiver, destination-department member, or last confirmed custodian |
+| POST | /api/docutracker/physical-incidents/:exceptionId/resolve | Supervisor, department head, or admin in the sending or destination department, or HR |
+| GET | /api/docutracker/physical-handoffs/incidents | Same resolvers, read-only |
+| GET | /api/docutracker/documents/:documentId/custody | Existing viewers. Returns physical summary and events |
+
+The pending-receipt list includes `awaiting_receipt`, `missing`, and `disputed` handoffs the caller is allowed to see. Only `awaiting_receipt` can be confirmed. Search and QR lookup stay limited to `awaiting_receipt`.
+
+`original_missing` sets the handoff to `missing`. `wrong_office`, `wrong_document`, and `conflicting_custody` set it to `disputed`. Those statuses reject Confirm Receipt for every method. In-hand problems (damaged pages, unreadable QR, and the other receipt-unlock problems) stay `awaiting_receipt`.
+
+Recovery actions are `continue_search`, `return_to_custodian`, `cancel_transfer`, `found`, `redispatch`, `link_replacement`, and `escalate`. None of them set `received_by` or write `receipt_confirmed`. A physical return is recorded only when possession is explicitly acknowledged. Finding an original makes it eligible for a later normal receipt. Redispatch moves the gate to the new handoff and revokes the old QR. A replacement document is a separate record; linking it does not clear the original gate.
+
+The physical deadline is `expected_receipt_at`, copied from the digital step deadline. There is no separate physical deadline field. The overdue pass sends one halfway reminder and one `physical_receipt_overdue` notice. It does not change digital status or the gate.
+
+HR may resolve incidents organization-wide because that is the existing receiving-exception decision rule. A supervisor, department head, or admin may resolve only when their current department is the sending or destination department. An administrator outside both departments cannot report, receive, or resolve. Reporting does not grant resolution. Resolution does not grant receipt. There is no action that clears the gate when the original is missing.
+
+Recovery and receipt retries share `docutracker_receive_requests`, scoped by handoff, authenticated actor, and idempotency key. Reusing a key for a different action, problem, or receipt method is rejected. The stored payload records a request fingerprint and never a QR secret. If a redispatch response is lost, an authorized user can reissue a label only while that new handoff is still awaiting receipt.

@@ -375,6 +375,12 @@ async function processEscalationsOnce({ db = pool } = {}) {
     await runEscalationPass(db);
   } catch (err) {
     console.error('[docutracker escalation worker]', err);
+  }
+  try {
+    const { processPhysicalOverdueOnce } = require('./docutrackerPhysicalCustodyService');
+    await processPhysicalOverdueOnce(db);
+  } catch (err) {
+    console.error('[docutracker physical overdue]', err);
   } finally {
     running = false;
   }

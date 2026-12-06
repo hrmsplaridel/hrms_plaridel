@@ -58,6 +58,9 @@ function mapDocumentRow(row) {
     source_only: row.source_only === true,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    last_confirmed_physical_custodian_id: row.last_confirmed_physical_custodian_id ?? null,
+    physical_receipt_gate_handoff_id: row.physical_receipt_gate_handoff_id ?? null,
+    physical_qr_token: row.physical_qr_token || null,
   };
 }
 

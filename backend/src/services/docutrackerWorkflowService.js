@@ -526,6 +526,8 @@ function parseSteps(steps) {
             : null,
       requires_signature:
         step.requires_signature === true || step.requiresSignature === true,
+      requires_physical_receipt:
+        step.requires_physical_receipt === true || step.requiresPhysicalReceipt === true,
       user_ids: Array.isArray(step.user_ids)
         ? step.user_ids
         : Array.isArray(step.userIds)
@@ -1665,6 +1667,7 @@ function assigneeAllowsAction(assigneeRow, action) {
 
 async function canUserPerformWorkflowAction(client, { user, document, action }) {
   if (!WORKFLOW_STEP_ACTIONS.has(action)) return false;
+  if (document?.physical_receipt_gate_handoff_id) return false;
   // Every actor, including an admin, must be assigned to the active step.
   const row = await getWorkflowStepAssigneeRecord(client, { document, userId: user.id });
   return assigneeAllowsAction(row, action);
@@ -2997,14 +3000,18 @@ async function transitionDocument(pool, user, documentId, action, payload = {}) 
     }
 
     if (WORKFLOW_STEP_ACTIONS.has(action)) {
-      const allowedWorkflow = await canUserPerformWorkflowAction(client, {
-        user,
+      const assigneeRow = await getWorkflowStepAssigneeRecord(client, {
         document: doc,
-        action,
+        userId: user.id,
       });
-      if (!allowedWorkflow) {
+      if (!assigneeAllowsAction(assigneeRow, action)) {
         throw forbiddenError(
           'Only an assigned reviewer for the current workflow step can perform this action'
+        );
+      }
+      if (doc.physical_receipt_gate_handoff_id) {
+        throw validationError(
+          'This step is waiting for physical receipt. Confirm the original document is in hand before continuing the workflow.',
         );
       }
       if (
@@ -3371,14 +3378,45 @@ async function transitionDocument(pool, user, documentId, action, payload = {}) 
       remarks: payload.remarks || null,
     });
 
+    const physicalStep = getStepByOrder(steps, nextStep);
+    if (
+      !doc.source_module &&
+      physicalStep?.requires_physical_receipt === true &&
+      nextHolder &&
+      !['approved', 'rejected', 'cancelled'].includes(nextStatus)
+    ) {
+      const { openPhysicalHandoffForTransition } = require('./docutrackerPhysicalCustodyService');
+      const handoff = await openPhysicalHandoffForTransition(client, {
+        document: updated,
+        actorId: user.id,
+        receiverIds: Array.from(new Set([...(nextStepAssignees || []), nextHolder].filter(Boolean))),
+        destinationDepartmentId: physicalStep.department_id || null,
+        expectedReceiptAt: updated.deadline_time,
+        workflowTransitionAction: historyAction,
+      });
+      if (handoff?.id) {
+        const gated = await client.query(
+          `UPDATE docutracker_documents
+           SET physical_receipt_gate_handoff_id = $2::uuid, updated_at = now()
+           WHERE id = $1::uuid
+           RETURNING *`,
+          [documentId, handoff.id],
+        );
+        updated = gated.rows[0] || updated;
+        updated.physical_qr_token = handoff.qr_token;
+      }
+    }
+
     if (idempotencyKey) {
+      const persisted = mapDocumentRow(updated);
+      delete persisted.physical_qr_token;
       await client.query(
         `INSERT INTO docutracker_transition_requests
          (document_id, action, idempotency_key, actor_id, response_payload)
          VALUES ($1, $2, $3, $4, $5::jsonb)
          ON CONFLICT (document_id, action, idempotency_key)
          DO NOTHING`,
-        [documentId, action, idempotencyKey, user.id, JSON.stringify(mapDocumentRow(updated))]
+        [documentId, action, idempotencyKey, user.id, JSON.stringify(persisted)]
       );
     }
 
