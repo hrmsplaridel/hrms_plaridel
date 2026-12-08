@@ -3,9 +3,66 @@ import 'package:flutter/material.dart';
 
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
 
+/// Repository calls used by the recovery review screen.
+class DocuTrackerPhysicalRecoveryApi {
+  const DocuTrackerPhysicalRecoveryApi({
+    required this.listIncidents,
+    required this.resolveIncident,
+  });
+
+  factory DocuTrackerPhysicalRecoveryApi.fromRepository([
+    DocuTrackerRepository? repository,
+  ]) {
+    final repo = repository ?? DocuTrackerRepository.instance;
+    return DocuTrackerPhysicalRecoveryApi(
+      listIncidents: repo.listPhysicalIncidents,
+      resolveIncident:
+          ({
+            required String exceptionId,
+            required String action,
+            required String reason,
+            required String idempotencyKey,
+            bool possessionAcknowledged = false,
+            bool identityVerified = false,
+            String? condition,
+            String? replacementDocumentId,
+            List<String>? receiverIds,
+          }) {
+            return repo.resolvePhysicalIncident(
+              exceptionId: exceptionId,
+              action: action,
+              reason: reason,
+              idempotencyKey: idempotencyKey,
+              possessionAcknowledged: possessionAcknowledged,
+              identityVerified: identityVerified,
+              condition: condition,
+              replacementDocumentId: replacementDocumentId,
+              receiverIds: receiverIds,
+            );
+          },
+    );
+  }
+
+  final Future<List<Map<String, dynamic>>> Function() listIncidents;
+  final Future<Map<String, dynamic>> Function({
+    required String exceptionId,
+    required String action,
+    required String reason,
+    required String idempotencyKey,
+    bool possessionAcknowledged,
+    bool identityVerified,
+    String? condition,
+    String? replacementDocumentId,
+    List<String>? receiverIds,
+  })
+  resolveIncident;
+}
+
 /// Authorized review of missing and disputed physical handoffs.
 class DocuTrackerPhysicalRecoveryScreen extends StatefulWidget {
-  const DocuTrackerPhysicalRecoveryScreen({super.key});
+  const DocuTrackerPhysicalRecoveryScreen({super.key, this.api});
+
+  final DocuTrackerPhysicalRecoveryApi? api;
 
   @override
   State<DocuTrackerPhysicalRecoveryScreen> createState() =>
@@ -14,7 +71,8 @@ class DocuTrackerPhysicalRecoveryScreen extends StatefulWidget {
 
 class _DocuTrackerPhysicalRecoveryScreenState
     extends State<DocuTrackerPhysicalRecoveryScreen> {
-  final _repo = DocuTrackerRepository.instance;
+  DocuTrackerPhysicalRecoveryApi get _api =>
+      widget.api ?? DocuTrackerPhysicalRecoveryApi.fromRepository();
   final _reason = TextEditingController();
   final _condition = TextEditingController();
   final _receiverId = TextEditingController();
@@ -22,7 +80,6 @@ class _DocuTrackerPhysicalRecoveryScreenState
   List<Map<String, dynamic>> _incidents = const [];
   String? _error;
   bool _busy = false;
-  bool _possessionAcknowledged = false;
 
   @override
   void initState() {
@@ -41,7 +98,7 @@ class _DocuTrackerPhysicalRecoveryScreenState
 
   Future<void> _load() async {
     try {
-      final rows = await _repo.listPhysicalIncidents();
+      final rows = await _api.listIncidents();
       if (mounted) setState(() => _incidents = rows);
     } catch (error) {
       if (mounted) setState(() => _error = _message(error));
@@ -67,15 +124,15 @@ class _DocuTrackerPhysicalRecoveryScreenState
   String _confirmCopy(String action) {
     switch (action) {
       case 'return_to_custodian':
-        return _possessionAcknowledged
-            ? 'Record that the previous custodian has the original in hand. This is not a receipt and does not clear the gate.'
-            : 'Assign follow-up to the previous custodian without claiming the original has been returned.';
+        return 'Authorize a return to the last confirmed custodian. This does not confirm that the original is back in their hands.';
+      case 'acknowledge_return':
+        return 'Confirm that you, the signed-in custodian, have the original. This is not a receipt and does not clear the gate.';
       case 'cancel_transfer':
         return 'Cancel this unresolved transfer. The receipt gate stays in place and a completed receipt cannot be rewritten.';
       case 'found':
         return 'Record that the original was found. It still must be received through Confirm Receipt.';
       case 'redispatch':
-        return 'Close this transfer, revoke its QR label, and open a new awaiting-receipt handoff. The digital workflow step does not change.';
+        return 'Open a new physical transfer and move the receipt gate to it. A cancelled or returned record stays in history. The document is not marked received.';
       case 'link_replacement':
         return 'Link a separate replacement document. The original stays unchanged and its receipt gate stays closed until a real receipt.';
       case 'escalate':
@@ -86,7 +143,9 @@ class _DocuTrackerPhysicalRecoveryScreenState
   }
 
   Future<void> _resolve(Map<String, dynamic> incident, String action) async {
-    if (incident['can_resolve'] != true) return;
+    final canResolve = incident['can_resolve'] == true;
+    final canAcknowledge = incident['can_acknowledge_return'] == true;
+    if (action == 'acknowledge_return' ? !canAcknowledge : !canResolve) return;
     final reason = _reason.text.trim();
     if (reason.length < 3) {
       setState(() => _error = 'A recovery reason is required.');
@@ -95,7 +154,11 @@ class _DocuTrackerPhysicalRecoveryScreenState
     final receiverId = _receiverId.text.trim();
     final replacementId = _replacementId.text.trim();
     final condition = _condition.text.trim();
-    if (action == 'found' && condition.length < 3) {
+    final closedHandoff =
+        incident['status'] == 'cancelled' ||
+        incident['status'] == 'returned_to_sender';
+    if ((action == 'found' || (action == 'redispatch' && closedHandoff)) &&
+        condition.length < 3) {
       setState(
         () => _error = 'Describe the physical condition of the original.',
       );
@@ -134,22 +197,23 @@ class _DocuTrackerPhysicalRecoveryScreenState
     if (confirmed != true) return;
     setState(() => _busy = true);
     try {
-      final result = await _repo.resolvePhysicalIncident(
+      final result = await _api.resolveIncident(
         exceptionId: incident['exception_id'].toString(),
         action: action,
         reason: reason,
         idempotencyKey:
-            'resolve-${incident['exception_id']}-$action-${action == 'return_to_custodian'
-                ? _possessionAcknowledged
-                : action == 'redispatch'
+            'resolve-${incident['exception_id']}-$action-${action == 'redispatch'
                 ? receiverId
                 : action == 'link_replacement'
                 ? replacementId
                 : 'once'}',
-        identityVerified: action == 'found',
-        condition: action == 'found' ? condition : null,
-        possessionAcknowledged:
-            action == 'return_to_custodian' && _possessionAcknowledged,
+        identityVerified:
+            action == 'found' || (action == 'redispatch' && closedHandoff),
+        condition:
+            action == 'found' || (action == 'redispatch' && closedHandoff)
+            ? condition
+            : null,
+        possessionAcknowledged: false,
         replacementDocumentId: action == 'link_replacement'
             ? replacementId
             : null,
@@ -222,18 +286,6 @@ class _DocuTrackerPhysicalRecoveryScreenState
               labelText: 'Existing replacement document id',
             ),
           ),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _possessionAcknowledged,
-            onChanged: (value) =>
-                setState(() => _possessionAcknowledged = value ?? false),
-            title: const Text(
-              'Previous custodian has acknowledged physical return',
-            ),
-            subtitle: const Text(
-              'Leave this off to assign follow-up without claiming the original is back.',
-            ),
-          ),
           const SizedBox(height: 12),
           if (_incidents.isEmpty)
             const Text('No missing or disputed originals require your review.'),
@@ -260,10 +312,10 @@ class _DocuTrackerPhysicalRecoveryScreenState
               Text(
                 '${event['event_type'] ?? ''} · ${event['created_at'] ?? ''} · ${event['reason'] ?? ''}',
               ),
-            if (incident['can_resolve'] == true)
-              Wrap(
-                spacing: 8,
-                children: [
+            Wrap(
+              spacing: 8,
+              children: [
+                if (incident['can_resolve'] == true)
                   for (final action in const [
                     'continue_search',
                     'return_to_custodian',
@@ -279,8 +331,15 @@ class _DocuTrackerPhysicalRecoveryScreenState
                           : () => _resolve(incident, action),
                       child: Text(action.replaceAll('_', ' ')),
                     ),
-                ],
-              ),
+                if (incident['can_acknowledge_return'] == true)
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _resolve(incident, 'acknowledge_return'),
+                    child: const Text('acknowledge return'),
+                  ),
+              ],
+            ),
             const Divider(),
           ],
         ],

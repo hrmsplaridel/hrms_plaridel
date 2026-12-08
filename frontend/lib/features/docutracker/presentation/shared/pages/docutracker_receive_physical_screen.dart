@@ -7,6 +7,144 @@ import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_physical_recovery_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
+/// User-facing camera failure. Scanning never confirms possession.
+String physicalScanFailureMessage(MobileScannerException error) {
+  final details = (error.errorDetails?.message ?? '').toLowerCase();
+  switch (error.errorCode) {
+    case MobileScannerErrorCode.permissionDenied:
+      return 'Camera permission was denied. Enter the tracking number instead.';
+    case MobileScannerErrorCode.unsupported:
+      if (details.contains('browser') || details.contains('https')) {
+        return 'This browser cannot use the camera. Enter the tracking number instead.';
+      }
+      return 'No camera is available. Enter the tracking number instead.';
+    case MobileScannerErrorCode.controllerUninitialized:
+    case MobileScannerErrorCode.controllerInitializing:
+    case MobileScannerErrorCode.controllerNotAttached:
+      return 'The camera did not finish starting. Enter the tracking number instead.';
+    default:
+      return 'The scanner failed. Enter the tracking number instead.';
+  }
+}
+
+/// Employee-facing receiving failure. A lookup miss stays indistinguishable
+/// from an invalid or revoked code.
+class PhysicalReceivingNotice {
+  const PhysicalReceivingNotice({
+    required this.title,
+    required this.message,
+    this.lookupUnavailable = false,
+  });
+
+  final String title;
+  final String message;
+  final bool lookupUnavailable;
+}
+
+const physicalLookupUnavailableNotice = PhysicalReceivingNotice(
+  title: 'Unable to receive document',
+  message:
+      'This code is invalid, no longer active, or unavailable to your account.',
+  lookupUnavailable: true,
+);
+
+PhysicalReceivingNotice physicalReceivingNotice(
+  Object error, {
+  required bool lookup,
+}) {
+  if (error is DioException) {
+    final status = error.response?.statusCode;
+    if (lookup && status == 404) return physicalLookupUnavailableNotice;
+    if (status == 401) {
+      return const PhysicalReceivingNotice(
+        title: 'Sign in required',
+        message:
+            'Your session has expired. Sign in again before receiving a document.',
+      );
+    }
+    if (status == 403) {
+      return const PhysicalReceivingNotice(
+        title: 'Receiving not allowed',
+        message: 'Your account cannot complete this receiving action.',
+      );
+    }
+    if (status == 409) {
+      return PhysicalReceivingNotice(
+        title: 'Receipt was not recorded',
+        message:
+            _safeConflictMessage(error) ??
+            'This handoff changed before the receipt could be recorded. Look it up again.',
+      );
+    }
+    if (status != null && status >= 500) {
+      return const PhysicalReceivingNotice(
+        title: 'Receiving is unavailable',
+        message: 'The receiving service had a problem. Try again shortly.',
+      );
+    }
+    if (error.response == null ||
+        error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.receiveTimeout) {
+      return const PhysicalReceivingNotice(
+        title: 'Connection problem',
+        message:
+            'The receiving service could not be reached. Check your connection and try again.',
+      );
+    }
+  }
+  return const PhysicalReceivingNotice(
+    title: 'Receiving was not completed',
+    message: 'Could not complete physical receiving. Try again.',
+  );
+}
+
+String? _safeConflictMessage(DioException error) {
+  final data = error.response?.data;
+  final raw = data is Map ? data['error']?.toString().trim() : null;
+  if (raw == null || raw.isEmpty || raw.length > 180) return null;
+  final lowered = raw.toLowerCase();
+  const blocked = [
+    'sql',
+    'stack',
+    'token',
+    'dio',
+    'exception',
+    'postgres',
+    '{',
+  ];
+  if (blocked.any(lowered.contains)) return null;
+  return raw;
+}
+
+class PhysicalScanFailure extends StatelessWidget {
+  const PhysicalScanFailure({
+    super.key,
+    required this.message,
+    required this.onManual,
+  });
+
+  final String message;
+  final VoidCallback onManual;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(message, textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        TextButton(
+          key: const Key('physical-scan-manual-fallback'),
+          onPressed: onManual,
+          child: const Text('Switch to manual receive'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Receive a paper original. Scanning and lookup never confirm receipt.
 class DocuTrackerReceivePhysicalScreen extends StatefulWidget {
   const DocuTrackerReceivePhysicalScreen({super.key});
@@ -50,7 +188,11 @@ class _DocuTrackerReceivePhysicalScreenState
   String _problem = 'no_qr';
   bool _busy = false;
   bool _inHand = false;
-  String? _error;
+  bool _approvalAcknowledged = false;
+  PhysicalReceivingNotice? _notice;
+  String? _lastToken;
+  String? _lastNumber;
+  String _lastMethod = 'manual';
   Map<String, dynamic>? _handoff;
   String _method = 'manual';
   List<Map<String, dynamic>> _pending = const [];
@@ -72,12 +214,8 @@ class _DocuTrackerReceivePhysicalScreenState
     super.dispose();
   }
 
-  String _message(Object error) {
-    if (error is DioException) {
-      final data = error.response?.data;
-      if (data is Map && data['error'] != null) return data['error'].toString();
-    }
-    return 'Could not complete physical receiving.';
+  void _showError(Object error, {required bool lookup}) {
+    _notice = physicalReceivingNotice(error, lookup: lookup);
   }
 
   Future<void> _loadPending() async {
@@ -98,11 +236,15 @@ class _DocuTrackerReceivePhysicalScreenState
     String? number,
     required String method,
   }) async {
+    _lastToken = token;
+    _lastNumber = number;
+    _lastMethod = method;
     setState(() {
       _busy = true;
-      _error = null;
+      _notice = null;
       _handoff = null;
       _inHand = false;
+      _approvalAcknowledged = false;
     });
     try {
       final handoff = await _repo.lookupPhysicalHandoff(
@@ -116,7 +258,7 @@ class _DocuTrackerReceivePhysicalScreenState
         _mode = 'confirm';
       });
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted) setState(() => _showError(error, lookup: true));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -130,47 +272,55 @@ class _DocuTrackerReceivePhysicalScreenState
     }
     setState(() {
       _busy = true;
-      _error = null;
+      _notice = null;
       _searchHits = const [];
     });
     try {
       final rows = await _repo.searchPhysicalHandoffs(const {});
       if (mounted) setState(() => _searchHits = rows);
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted) setState(() => _showError(error, lookup: false));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _confirm() async {
+  Future<void> _confirm({required bool alsoApprove}) async {
     final handoff = _handoff;
     if (handoff == null || !_inHand) return;
+    if (alsoApprove && !_approvalAcknowledged) return;
     setState(() {
       _busy = true;
-      _error = null;
+      _notice = null;
     });
     try {
-      await _repo.confirmPhysicalReceipt(
+      final version = int.tryParse('${handoff['workflow_version'] ?? ''}');
+      final result = await _repo.confirmPhysicalReceipt(
         documentId: handoff['document_id'].toString(),
         handoffId: handoff['id'].toString(),
         method: _method,
         reason: _method == 'manual' ? _reason : null,
         explanation: _reason == 'other' ? _explanation.text.trim() : null,
-        idempotencyKey: 'receive:${handoff['id']}',
+        idempotencyKey: alsoApprove
+            ? 'receive-approve:${handoff['id']}'
+            : 'receive:${handoff['id']}',
+        alsoApprove: alsoApprove,
+        approvalAcknowledged: alsoApprove,
+        workflowVersion: version,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Physical receipt confirmed.')),
+        SnackBar(content: Text(physicalReceiptResultMessage(result))),
       );
       setState(() {
         _mode = 'home';
         _handoff = null;
         _inHand = false;
+        _approvalAcknowledged = false;
       });
       await _loadPending();
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted) setState(() => _showError(error, lookup: false));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -180,14 +330,21 @@ class _DocuTrackerReceivePhysicalScreenState
     final handoff = _handoff;
     if (handoff == null) {
       setState(
-        () =>
-            _error = 'Look up the pending handoff before reporting a problem.',
+        () => _notice = const PhysicalReceivingNotice(
+          title: 'Look up the document first',
+          message: 'Look up the pending handoff before reporting a problem.',
+        ),
       );
       return;
     }
     if ((_problem == 'other' || _problem == 'not_received') &&
         _problemDetails.text.trim().length < 3) {
-      setState(() => _error = 'Describe the receiving problem.');
+      setState(
+        () => _notice = const PhysicalReceivingNotice(
+          title: 'Describe the problem',
+          message: 'Describe the receiving problem.',
+        ),
+      );
       return;
     }
     setState(() => _busy = true);
@@ -206,7 +363,7 @@ class _DocuTrackerReceivePhysicalScreenState
       );
       setState(() => _mode = 'home');
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted) setState(() => _showError(error, lookup: false));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -223,10 +380,34 @@ class _DocuTrackerReceivePhysicalScreenState
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      if (mounted) setState(() => _showError(error, lookup: false));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _returnToPending() {
+    setState(() {
+      _mode = 'home';
+      _notice = null;
+      _handoff = null;
+      _inHand = false;
+      _approvalAcknowledged = false;
+    });
+  }
+
+  void _tryLookupAgain() {
+    final token = _lastToken;
+    final number = _lastNumber;
+    if ((token == null || token.isEmpty) &&
+        (number == null || number.isEmpty)) {
+      setState(() {
+        _notice = null;
+        _mode = 'scan';
+      });
+      return;
+    }
+    _lookup(token: token, number: number, method: _lastMethod);
   }
 
   List<Widget> _pendingSection(
@@ -268,10 +449,15 @@ class _DocuTrackerReceivePhysicalScreenState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(_error!, style: const TextStyle(color: Colors.red)),
+          if (_notice != null)
+            PhysicalReceivingNoticeView(
+              notice: _notice!,
+              onTryAgain: _tryLookupAgain,
+              onManual: () => setState(() {
+                _mode = 'manual';
+                _notice = null;
+              }),
+              onPending: _returnToPending,
             ),
           if (_mode == 'home') ...[
             Wrap(
@@ -352,6 +538,10 @@ class _DocuTrackerReceivePhysicalScreenState
             SizedBox(
               height: 280,
               child: MobileScanner(
+                errorBuilder: (context, error) => PhysicalScanFailure(
+                  message: physicalScanFailureMessage(error),
+                  onManual: () => setState(() => _mode = 'manual'),
+                ),
                 onDetect: (capture) {
                   if (_busy || _handoff != null) return;
                   final raw = capture.barcodes.isEmpty
@@ -472,15 +662,16 @@ class _DocuTrackerReceivePhysicalScreenState
       Text('Digital status: ${handoff['digital_status'] ?? ''}'),
       Text('Physical status: ${handoff['status'] ?? ''}'),
       Text('Dispatched: ${handoff['dispatched_at'] ?? ''}'),
-      CheckboxListTile(
-        value: _inHand,
-        onChanged: (value) => setState(() => _inHand = value == true),
-        title: const Text('The original physical document is in my possession'),
-        contentPadding: EdgeInsets.zero,
-      ),
-      FilledButton(
-        onPressed: _busy || !_inHand ? null : _confirm,
-        child: const Text('Confirm receipt'),
+      PhysicalReceiptDecision(
+        handoff: handoff,
+        inHand: _inHand,
+        approvalAcknowledged: _approvalAcknowledged,
+        busy: _busy,
+        onInHand: (value) => setState(() => _inHand = value),
+        onApprovalAcknowledged: (value) =>
+            setState(() => _approvalAcknowledged = value),
+        onReceiptOnly: () => _confirm(alsoApprove: false),
+        onReceiptAndApprove: () => _confirm(alsoApprove: true),
       ),
       TextButton(
         onPressed: () => _history(handoff['document_id'].toString()),
@@ -491,5 +682,193 @@ class _DocuTrackerReceivePhysicalScreenState
         child: const Text('Report receiving problem'),
       ),
     ];
+  }
+}
+
+class PhysicalReceivingNoticeView extends StatelessWidget {
+  const PhysicalReceivingNoticeView({
+    super.key,
+    required this.notice,
+    required this.onTryAgain,
+    required this.onManual,
+    required this.onPending,
+  });
+
+  final PhysicalReceivingNotice notice;
+  final VoidCallback onTryAgain;
+  final VoidCallback onManual;
+  final VoidCallback onPending;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            notice.title,
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(notice.message),
+          if (notice.lookupUnavailable) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton(
+                  key: const Key('physical-lookup-try-again'),
+                  onPressed: onTryAgain,
+                  child: const Text('Try again'),
+                ),
+                TextButton(
+                  key: const Key('physical-lookup-manual'),
+                  onPressed: onManual,
+                  child: const Text('Switch to manual receive'),
+                ),
+                TextButton(
+                  key: const Key('physical-lookup-pending'),
+                  onPressed: onPending,
+                  child: const Text('Return to pending documents'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+String physicalReceiptResultMessage(Map<String, dynamic> result) {
+  if (result['also_approved'] == true && result['release_required'] == true) {
+    return 'Physical receipt confirmed. The workflow is approved. Release is still required.';
+  }
+  if (result['also_approved'] == true) {
+    return 'Physical receipt confirmed and the final step was approved.';
+  }
+  return 'Physical receipt confirmed.';
+}
+
+bool physicalReceiptCanCombine(Map<String, dynamic> handoff) {
+  final signatureMissing =
+      handoff['signature_required'] == true &&
+      handoff['signature_complete'] != true;
+  return handoff['final_step'] == true &&
+      handoff['can_approve_current_step'] == true &&
+      !signatureMissing;
+}
+
+class PhysicalReceiptDecision extends StatelessWidget {
+  const PhysicalReceiptDecision({
+    super.key,
+    required this.handoff,
+    required this.inHand,
+    required this.approvalAcknowledged,
+    required this.busy,
+    required this.onInHand,
+    required this.onApprovalAcknowledged,
+    required this.onReceiptOnly,
+    required this.onReceiptAndApprove,
+  });
+
+  final Map<String, dynamic> handoff;
+  final bool inHand;
+  final bool approvalAcknowledged;
+  final bool busy;
+  final ValueChanged<bool> onInHand;
+  final ValueChanged<bool> onApprovalAcknowledged;
+  final VoidCallback onReceiptOnly;
+  final VoidCallback onReceiptAndApprove;
+
+  @override
+  Widget build(BuildContext context) {
+    final combined = physicalReceiptCanCombine(handoff);
+    final finalStep = handoff['final_step'] == true;
+    final signatureMissing =
+        handoff['signature_required'] == true &&
+        handoff['signature_complete'] != true;
+    final receiptLabel = finalStep
+        ? 'Confirm Receipt Only'
+        : 'Confirm Physical Receipt';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!finalStep)
+          const Text(
+            'Receiving the original does not forward this document. The authorized reviewer chooses the next workflow action after receipt.',
+          ),
+        if (finalStep && !combined && signatureMissing)
+          const Text(
+            'A required signature is still missing. Confirm receipt only, then sign and approve from the document.',
+          ),
+        if (finalStep && !combined && !signatureMissing)
+          const Text(
+            'You can confirm receipt. Approval stays with an authorized reviewer.',
+          ),
+        if (combined && handoff['release_follows_approval'] == true)
+          const Text(
+            'Approval records the workflow decision. Release stays a separate step.',
+          ),
+        CheckboxListTile(
+          key: const Key('physical-possession-ack'),
+          value: inHand,
+          onChanged: busy ? null : (value) => onInHand(value == true),
+          title: const Text(
+            'The original physical document is in my possession',
+          ),
+          contentPadding: EdgeInsets.zero,
+        ),
+        if (combined)
+          CheckboxListTile(
+            key: const Key('physical-approval-ack'),
+            value: approvalAcknowledged,
+            onChanged: busy
+                ? null
+                : (value) => onApprovalAcknowledged(value == true),
+            title: const Text(
+              'I understand this also approves the final workflow step',
+            ),
+            contentPadding: EdgeInsets.zero,
+          ),
+        if (combined)
+          FilledButton(
+            key: const Key('physical-confirm-and-approve'),
+            onPressed: busy || !inHand || !approvalAcknowledged
+                ? null
+                : onReceiptAndApprove,
+            child: const Text('Confirm Receipt & Approve'),
+          ),
+        OutlinedButton(
+          key: const Key('physical-confirm-receipt-only'),
+          onPressed: busy || !inHand ? null : onReceiptOnly,
+          child: Text(receiptLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class PhysicalPossessionConfirmButton extends StatelessWidget {
+  const PhysicalPossessionConfirmButton({
+    super.key,
+    required this.inHand,
+    required this.busy,
+    required this.onPressed,
+  });
+
+  final bool inHand;
+  final bool busy;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      key: const Key('physical-confirm-receipt'),
+      onPressed: busy || !inHand ? null : onPressed,
+      child: const Text('Confirm receipt'),
+    );
   }
 }

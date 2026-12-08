@@ -217,7 +217,7 @@ overrides. Primary/backup workflow routing and workflow action availability are
 configured on workflow steps instead of being duplicated here.
 
 Permission rows target exactly one active employee or one supported canonical
-role. System Access edits only `view`, `create_draft`, `submit`, and `download`.
+role. System Access edits `view`, `create_draft`, `submit`, `download`, `release`, and the Migration 40 physical custody actions. Migration 40 does not seed grants or denials. A missing physical custody row keeps the previous relationship rule, and administrator status does not add those actions.
 Employee-and-role scope constraints and partial unique indexes prevent
 ambiguous or duplicate rows. Permission saves and resets are transactionally
 paired with `docutracker_governance_audit` entries containing the previous and
@@ -230,7 +230,7 @@ creating another allow/deny rule.
 | role_id | TEXT | Role (admin, hr_staff, etc.) |
 | user_id | UUID | Specific user override |
 | document_type | TEXT | * or specific type |
-| action | TEXT | view, edit, download, delete, returnDoc, forward, approve, reject |
+| action | TEXT | view, create, create_draft, submit, download, edit, delete, forward, approve, reject, return, release, receive_physical, report_physical_incident, resolve_physical_incident, redispatch_physical, reissue_physical_qr, view_department_custody |
 | granted | BOOLEAN | Allow/deny |
 
 ## docutracker_routing_configs
@@ -285,6 +285,6 @@ require an enabled assignment on the document's current step and a matching
 
 ## Physical recovery (migration 39)
 
-`docutracker_physical_handoffs.replacement_document_id` is a nullable link to another `docutracker_documents` row. It cannot equal the handoff's own document. Custody events add `found`, `handoff_cancelled`, and `recovery_decided`. Receiving problems add `original_missing`, `wrong_document`, `not_received`, and `other`. Notifications add `physical_missing`. `physical_disputed` and `physical_receipt_overdue` already exist.
+`docutracker_physical_handoffs.replacement_document_id` is a nullable link to another `docutracker_documents` row. It cannot equal the handoff's own document. Custody events add `found`, `handoff_cancelled`, and `recovery_decided`. Receiving problems add `original_missing`, `wrong_document`, `not_received`, and `other`. Notifications add `physical_missing`. `physical_disputed` and `physical_receipt_overdue` already exist. Return authorization and possession acknowledgment reuse `recovery_decided` and `returned`; they do not add columns. A cancelled or returned handoff stays closed. Redispatch creates a new handoff and moves `physical_receipt_gate_handoff_id` with a compare-and-swap.
 
 `missing` is outside the one-active-handoff index. Recovery code keeps a single current gate and closes the previous handoff before a redispatch. Receipt idempotency rows also store recovery retries. Those stored payloads do not contain QR secrets.

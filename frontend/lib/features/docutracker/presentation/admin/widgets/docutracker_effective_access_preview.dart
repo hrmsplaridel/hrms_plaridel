@@ -12,6 +12,12 @@ const _actionLabels = <String, String>{
   'submit': 'Submit',
   'download': 'Download',
   'release': 'Release',
+  'receive_physical': 'Receive Physical Documents',
+  'report_physical_incident': 'Report Custody Incidents',
+  'resolve_physical_incident': 'Resolve Custody Incidents',
+  'redispatch_physical': 'Authorize Redispatch',
+  'reissue_physical_qr': 'Reissue QR Labels',
+  'view_department_custody': 'View Department Custody',
 };
 
 const _actionIcons = <String, IconData>{

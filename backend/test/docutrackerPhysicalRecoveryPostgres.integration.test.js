@@ -73,12 +73,107 @@ async function applyMigrations(client) {
     );
   `);
   const dir = path.join(__dirname, '../scripts/migrations/docutracker');
+  const legacyUser = 'c1111111-1111-4111-8111-111111111111';
+  const legacyDoc = 'd1111111-1111-4111-8111-111111111111';
+  const legacyHandoff = 'e1111111-1111-4111-8111-111111111111';
   for (const file of [
     'migrate-docutracker-physical-custody-v1.sql',
     'migrate-docutracker-physical-recovery-v1.sql',
   ]) {
+    if (file.includes('physical-recovery')) {
+      await client.query(
+        `INSERT INTO users (id, role, is_active, full_name)
+         VALUES ($1, 'employee', true, 'Legacy')`,
+        [legacyUser],
+      );
+      await client.query(
+        `INSERT INTO docutracker_documents (id, document_number, title, document_type, status, created_by)
+         VALUES ($1, 'DOC-LEGACY', 'Legacy', 'memo', 'pending', $2)`,
+        [legacyDoc, legacyUser],
+      );
+      await client.query(
+        `INSERT INTO docutracker_notifications (document_id, user_id, type, event_key)
+         VALUES ($1, $2, 'assigned', 'legacy-assigned')`,
+        [legacyDoc, legacyUser],
+      );
+      await client.query(
+        `INSERT INTO docutracker_physical_handoffs (id, document_id, sending_user_id, status)
+         VALUES ($1, $2, $3, 'received')`,
+        [legacyHandoff, legacyDoc, legacyUser],
+      );
+      await client.query(
+        `INSERT INTO docutracker_custody_events (document_id, handoff_id, event_type, actor_id)
+         VALUES ($1, $2, 'dispatched', $3)`,
+        [legacyDoc, legacyHandoff, legacyUser],
+      );
+    }
     await client.query(fs.readFileSync(path.join(dir, file), 'utf8'));
   }
+  const preserved = await client.query(
+    `SELECT n.type, h.status, h.replacement_document_id, e.event_type
+     FROM docutracker_notifications n
+     JOIN docutracker_physical_handoffs h ON h.document_id = n.document_id
+     JOIN docutracker_custody_events e ON e.handoff_id = h.id
+     WHERE n.event_key = 'legacy-assigned'`,
+  );
+  assert.equal(preserved.rowCount, 1);
+  assert.equal(preserved.rows[0].type, 'assigned');
+  assert.equal(preserved.rows[0].status, 'received');
+  assert.equal(preserved.rows[0].replacement_document_id, null);
+  assert.equal(preserved.rows[0].event_type, 'dispatched');
+  const recoveryColumn = await client.query(
+    `SELECT 1
+     FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'docutracker_physical_handoffs'
+       AND column_name = 'replacement_document_id'`,
+  );
+  assert.equal(recoveryColumn.rowCount, 1);
+  const noticeCheck = await client.query(
+    `SELECT pg_get_constraintdef(oid) AS definition
+     FROM pg_constraint WHERE conname = 'docutracker_notifications_type_check'`,
+  );
+  assert.match(noticeCheck.rows[0].definition, /physical_missing/);
+  assert.match(noticeCheck.rows[0].definition, /physical_receipt_overdue/);
+  await client.query(`
+    CREATE TABLE docutracker_permissions (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      role_id TEXT,
+      user_id UUID,
+      document_type TEXT NOT NULL DEFAULT '*',
+      action TEXT NOT NULL,
+      granted BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT docutracker_permissions_action_check_prod_v1
+        CHECK (action IN (
+          'view', 'create', 'create_draft', 'submit', 'download', 'edit', 'delete',
+          'forward', 'approve', 'reject', 'return', 'release'
+        )) NOT VALID
+    )
+  `);
+  await client.query(
+    'ALTER TABLE docutracker_permissions VALIDATE CONSTRAINT docutracker_permissions_action_check_prod_v1',
+  );
+  await client.query(
+    `INSERT INTO docutracker_permissions (role_id, document_type, action, granted)
+     VALUES ('employee', '*', 'view', true)`,
+  );
+  await client.query(fs.readFileSync(
+    path.join(dir, 'migrate-docutracker-physical-access-v1.sql'),
+    'utf8',
+  ));
+  const preservedPermission = await client.query(
+    `SELECT action, granted FROM docutracker_permissions WHERE action = 'view'`,
+  );
+  assert.equal(preservedPermission.rows[0].granted, true);
+  const invalid = await client.query(
+    `SELECT c.conname
+     FROM pg_constraint c
+     JOIN pg_namespace n ON n.oid = c.connamespace
+     WHERE n.nspname = current_schema() AND NOT c.convalidated`,
+  );
+  assert.equal(invalid.rowCount, 0);
   await client.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_notifications_event_key_unique
       ON docutracker_notifications (document_id, user_id, type, event_key)
@@ -164,7 +259,12 @@ test('physical recovery concurrency runs only on a disposable database', { skip:
       }),
     ]);
     const fulfilled = [first, second].filter((item) => item.status === 'fulfilled');
-    assert.equal(fulfilled.length, 1);
+    const freshReceipts = fulfilled.filter((item) => item.value.already_received !== true);
+    assert.equal(freshReceipts.length, 1);
+    assert.ok(fulfilled.length <= 2);
+    if (fulfilled.length === 2) {
+      assert.equal(fulfilled.filter((item) => item.value.already_received === true).length, 1);
+    }
     const gate = await admin.query(
       'SELECT physical_receipt_gate_handoff_id FROM docutracker_documents WHERE id = $1',
       [DOC],
@@ -452,6 +552,333 @@ test('physical recovery concurrency runs only on a disposable database', { skip:
        WHERE event_key = 'physical_receipt_overdue:test'`,
     );
     assert.equal(notices.rows[0].count, 1);
+
+    await admin.query('UPDATE docutracker_documents SET physical_receipt_gate_handoff_id = NULL WHERE id = $1', [DOC]);
+    await admin.query('DELETE FROM docutracker_document_qr_tokens WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_receiving_exceptions WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_physical_handoff_receivers WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_physical_handoffs WHERE document_id = $1', [DOC]);
+    await openHandoff(admin, HANDOFF);
+    await admin.query(
+      `INSERT INTO docutracker_document_qr_tokens (handoff_id, token_hash, created_by)
+       VALUES ($1, 'cancelled-token', $2)`,
+      [HANDOFF, OTHER],
+    );
+    const missingForCancel = await custody.reportIncident(pool, receiver, HANDOFF, {
+      problem: 'original_missing',
+      idempotencyKey: 'missing-before-cancel-recovery',
+    });
+    await custody.resolveIncident(pool, supervisor, missingForCancel.exception.id, {
+      action: 'cancel_transfer',
+      reason: 'Stop the lost transfer',
+      idempotencyKey: 'cancel-before-redispatch',
+    });
+    const recovered = await custody.resolveIncident(pool, supervisor, missingForCancel.exception.id, {
+      action: 'redispatch',
+      reason: 'Original found after cancellation',
+      receiverIds: [USER],
+      identityVerified: true,
+      condition: 'all pages present',
+      idempotencyKey: 'redispatch-after-cancel',
+    });
+    const preserved = await admin.query('SELECT status, received_at FROM docutracker_physical_handoffs WHERE id = $1', [HANDOFF]);
+    assert.equal(preserved.rows[0].status, 'cancelled');
+    assert.equal(preserved.rows[0].received_at, null);
+    const movedGate = await admin.query('SELECT physical_receipt_gate_handoff_id, status FROM docutracker_documents WHERE id = $1', [DOC]);
+    assert.equal(movedGate.rows[0].physical_receipt_gate_handoff_id, recovered.handoff_id);
+    assert.equal(movedGate.rows[0].status, 'in_review');
+    const oldToken = await admin.query('SELECT revoked_at FROM docutracker_document_qr_tokens WHERE handoff_id = $1', [HANDOFF]);
+    assert.ok(oldToken.rows[0].revoked_at);
+
+    await admin.query('UPDATE docutracker_documents SET physical_receipt_gate_handoff_id = NULL WHERE id = $1', [DOC]);
+    await admin.query('DELETE FROM docutracker_document_qr_tokens WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_custody_events WHERE document_id = $1', [DOC]);
+    await admin.query('DELETE FROM docutracker_receive_requests WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_receiving_exceptions WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_physical_handoff_receivers WHERE handoff_id IN (SELECT id FROM docutracker_physical_handoffs WHERE document_id = $1)', [DOC]);
+    await admin.query('DELETE FROM docutracker_physical_handoffs WHERE document_id = $1', [DOC]);
+    await openHandoff(admin, HANDOFF);
+    await admin.query('UPDATE docutracker_physical_handoffs SET last_confirmed_custodian_id = $2 WHERE id = $1', [HANDOFF, USER]);
+    const returnIncident = await custody.reportIncident(pool, receiver, HANDOFF, {
+      problem: 'original_missing',
+      idempotencyKey: 'missing-before-return',
+    });
+    await assert.rejects(
+      () => custody.resolveIncident(pool, supervisor, returnIncident.exception.id, {
+        action: 'acknowledge_return',
+        reason: 'Officer cannot acknowledge for someone else',
+        idempotencyKey: 'ack-by-officer',
+      }),
+      (error) => error.status === 403,
+    );
+    await assert.rejects(
+      () => custody.resolveIncident(pool, receiver, returnIncident.exception.id, {
+        action: 'acknowledge_return',
+        reason: 'No authorization yet',
+        idempotencyKey: 'ack-too-early',
+      }),
+      (error) => error.status === 409,
+    );
+    const authorization = await custody.resolveIncident(pool, supervisor, returnIncident.exception.id, {
+      action: 'return_to_custodian',
+      reason: 'Authorize return to the custodian',
+      possessionAcknowledged: true,
+      idempotencyKey: 'authorize-return-pg',
+    });
+    assert.equal(authorization.possession_acknowledged, false);
+    const replayedAuthorization = await custody.resolveIncident(pool, supervisor, returnIncident.exception.id, {
+      action: 'return_to_custodian',
+      reason: 'Authorize return to the custodian',
+      possessionAcknowledged: true,
+      idempotencyKey: 'authorize-return-pg',
+    });
+    assert.equal(replayedAuthorization.possession_acknowledged, false);
+    const authorizations = await admin.query(
+      `SELECT count(*)::int AS count
+       FROM docutracker_custody_events
+       WHERE handoff_id = $1 AND metadata->>'action' = 'return_to_custodian'`,
+      [HANDOFF],
+    );
+    assert.equal(authorizations.rows[0].count, 1);
+    await assert.rejects(
+      () => custody.resolveIncident(pool, supervisor, returnIncident.exception.id, {
+        action: 'cancel_transfer',
+        reason: 'Different action for the same key',
+        idempotencyKey: 'authorize-return-pg',
+      }),
+      (error) => error.status === 409,
+    );
+    const acknowledged = await custody.resolveIncident(pool, receiver, returnIncident.exception.id, {
+      action: 'acknowledge_return',
+      reason: 'I have the original',
+      idempotencyKey: 'ack-by-custodian',
+    });
+    assert.equal(acknowledged.handoff_status, 'returned_to_sender');
+    assert.equal(acknowledged.gate_cleared, false);
+    const afterReturn = await admin.query(
+      `SELECT h.status, d.physical_receipt_gate_handoff_id, d.last_confirmed_physical_custodian_id, d.status AS digital_status
+       FROM docutracker_physical_handoffs h
+       JOIN docutracker_documents d ON d.id = h.document_id
+       WHERE h.id = $1`,
+      [HANDOFF],
+    );
+    assert.equal(afterReturn.rows[0].status, 'returned_to_sender');
+    assert.equal(afterReturn.rows[0].physical_receipt_gate_handoff_id, HANDOFF);
+    assert.equal(afterReturn.rows[0].last_confirmed_physical_custodian_id, USER);
+    assert.equal(afterReturn.rows[0].digital_status, 'in_review');
+    const afterAck = await custody.resolveIncident(pool, supervisor, returnIncident.exception.id, {
+      action: 'redispatch',
+      reason: 'Custodian verified the original',
+      receiverIds: [USER],
+      identityVerified: true,
+      condition: 'signature page intact',
+      idempotencyKey: 'redispatch-after-return',
+    });
+    const stillReturned = await admin.query('SELECT status FROM docutracker_physical_handoffs WHERE id = $1', [HANDOFF]);
+    assert.equal(stillReturned.rows[0].status, 'returned_to_sender');
+    const returnGate = await admin.query('SELECT physical_receipt_gate_handoff_id FROM docutracker_documents WHERE id = $1', [DOC]);
+    assert.equal(returnGate.rows[0].physical_receipt_gate_handoff_id, afterAck.handoff_id);
+
+    const cycleA = 'a1111111-1111-4111-8111-111111111111';
+    const cycleB = 'a2222222-2222-4222-8222-222222222222';
+    const cycleC = 'a3333333-3333-4333-8333-333333333333';
+    for (const [id, number] of [[cycleA, 'DOC-CYCLE-A'], [cycleB, 'DOC-CYCLE-B'], [cycleC, 'DOC-CYCLE-C']]) {
+      await admin.query(
+        `INSERT INTO docutracker_documents (id, document_number, title, document_type, status, created_by)
+         VALUES ($1, $2, 'Cycle', 'memo', 'pending', $3)`,
+        [id, number, OTHER],
+      );
+    }
+    const cycleHandoff = {
+      [cycleA]: 'b1111111-1111-4111-8111-111111111111',
+      [cycleB]: 'b2222222-2222-4222-8222-222222222222',
+      [cycleC]: 'b3333333-3333-4333-8333-333333333333',
+    };
+    for (const [documentId, handoffId] of Object.entries(cycleHandoff)) {
+      await admin.query(
+        `INSERT INTO docutracker_physical_handoffs
+          (id, document_id, sending_user_id, destination_department_id, last_confirmed_custodian_id, status)
+         VALUES ($1, $2, $3, $4, $3, 'missing')`,
+        [handoffId, documentId, OTHER, DEPT],
+      );
+      await admin.query('UPDATE docutracker_documents SET physical_receipt_gate_handoff_id = $2 WHERE id = $1', [documentId, handoffId]);
+      await admin.query(
+        `INSERT INTO docutracker_receiving_exceptions (handoff_id, reported_by, problem)
+         VALUES ($1, $2, 'original_missing')`,
+        [handoffId, OTHER],
+      );
+    }
+    const exceptionFor = async (handoffId) => (await admin.query(
+      'SELECT id FROM docutracker_receiving_exceptions WHERE handoff_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [handoffId],
+    )).rows[0].id;
+    await custody.resolveIncident(pool, supervisor, await exceptionFor(cycleHandoff[cycleA]), {
+      action: 'link_replacement',
+      reason: 'Link A to B',
+      replacementDocumentId: cycleB,
+      idempotencyKey: 'cycle-a-b',
+    });
+    await custody.resolveIncident(pool, supervisor, await exceptionFor(cycleHandoff[cycleB]), {
+      action: 'link_replacement',
+      reason: 'Link B to C',
+      replacementDocumentId: cycleC,
+      idempotencyKey: 'cycle-b-c',
+    });
+    const cycleBackId = await exceptionFor(cycleHandoff[cycleC]);
+    await assert.rejects(
+      () => custody.resolveIncident(pool, supervisor, cycleBackId, {
+        action: 'link_replacement',
+        reason: 'Link C back to A',
+        replacementDocumentId: cycleA,
+        idempotencyKey: 'cycle-c-a',
+      }),
+      (error) => error.status === 409,
+    );
+    const longerCycle = await admin.query(
+      `WITH RECURSIVE chain AS (
+         SELECT document_id, replacement_document_id, ARRAY[document_id] AS seen
+         FROM docutracker_physical_handoffs
+         WHERE replacement_document_id IS NOT NULL
+         UNION ALL
+         SELECT h.document_id, h.replacement_document_id, c.seen || h.document_id
+         FROM docutracker_physical_handoffs h
+         JOIN chain c ON h.document_id = c.replacement_document_id
+         WHERE h.replacement_document_id IS NOT NULL AND NOT h.document_id = ANY (c.seen)
+       )
+       SELECT 1 FROM chain WHERE replacement_document_id = ANY (seen) LIMIT 1`,
+    );
+    assert.equal(longerCycle.rowCount, 0);
+
+    const raceDoc = '11111111-1111-4111-8111-111111111112';
+    const raceHandoff = '22222222-2222-4222-8222-222222222224';
+    const secondReceiver = '33333333-3333-4333-8333-333333333334';
+    await admin.query(
+      `INSERT INTO users (id, role, is_active, full_name)
+       VALUES ($1, 'employee', true, 'Second receiver')`,
+      [secondReceiver],
+    );
+    await admin.query(
+      `INSERT INTO docutracker_documents
+        (id, document_number, title, document_type, status, created_by, originating_department_id)
+       VALUES ($1, 'DOC-2026-000130', 'Two receiver race', 'memo', 'in_review', $2, $3)`,
+      [raceDoc, OTHER, DEPT],
+    );
+    await admin.query(
+      `INSERT INTO docutracker_physical_handoffs
+        (id, document_id, sending_user_id, sending_department_id, destination_department_id,
+         last_confirmed_custodian_id, dispatched_at, expected_receipt_at, status)
+       VALUES ($1, $2, $3, $4, $4, $3, now() - interval '2 hours', now() - interval '1 hour', 'awaiting_receipt')`,
+      [raceHandoff, raceDoc, OTHER, DEPT],
+    );
+    await admin.query(
+      `INSERT INTO docutracker_physical_handoff_receivers (handoff_id, user_id)
+       VALUES ($1, $2), ($1, $3)`,
+      [raceHandoff, USER, secondReceiver],
+    );
+    await admin.query(
+      'UPDATE docutracker_documents SET physical_receipt_gate_handoff_id = $2 WHERE id = $1',
+      [raceDoc, raceHandoff],
+    );
+    const receiverA = { id: USER, role: 'employee' };
+    const receiverB = { id: secondReceiver, role: 'employee' };
+    const competing = await Promise.allSettled([
+      custody.confirmPhysicalReceipt(pool, receiverA, raceDoc, raceHandoff, {
+        confirmedOriginalInHand: true,
+        method: 'qr',
+        idempotencyKey: 'two-receiver-a',
+      }),
+      custody.confirmPhysicalReceipt(pool, receiverB, raceDoc, raceHandoff, {
+        confirmedOriginalInHand: true,
+        method: 'manual',
+        reason: 'qr_missing',
+        idempotencyKey: 'two-receiver-b',
+      }),
+    ]);
+    const won = competing.filter((item) => item.status === 'fulfilled');
+    const lost = competing.filter((item) => item.status === 'rejected');
+    assert.equal(won.length, 1);
+    assert.equal(lost.length, 1);
+    assert.notEqual(won[0].value.already_received, true);
+    assert.equal(lost[0].reason.status, 409);
+    assert.equal(Object.hasOwn(won[0].value, 'received_by'), false);
+    const storedWinner = await admin.query(
+      'SELECT received_by FROM docutracker_physical_handoffs WHERE id = $1',
+      [raceHandoff],
+    );
+    const winnerId = storedWinner.rows[0].received_by;
+    const loserId = winnerId === USER ? secondReceiver : USER;
+    const receiptEvents = await admin.query(
+      `SELECT count(*)::int AS count FROM docutracker_custody_events
+       WHERE handoff_id = $1 AND event_type = 'receipt_confirmed'`,
+      [raceHandoff],
+    );
+    assert.equal(receiptEvents.rows[0].count, 1);
+    const custodian = await admin.query(
+      `SELECT h.received_by, h.status, d.last_confirmed_physical_custodian_id, d.physical_receipt_gate_handoff_id
+       FROM docutracker_physical_handoffs h
+       JOIN docutracker_documents d ON d.id = h.document_id
+       WHERE h.id = $1`,
+      [raceHandoff],
+    );
+    assert.equal(custodian.rows[0].status, 'received');
+    assert.equal(custodian.rows[0].received_by, winnerId);
+    assert.equal(custodian.rows[0].last_confirmed_physical_custodian_id, winnerId);
+    assert.equal(custodian.rows[0].physical_receipt_gate_handoff_id, null);
+    const receiptNotices = await admin.query(
+      `SELECT count(*)::int AS count FROM docutracker_notifications
+       WHERE document_id = $1 AND type = 'physical_receipt_confirmed'`,
+      [raceDoc],
+    );
+    assert.equal(receiptNotices.rows[0].count, 1);
+    await assert.rejects(
+      () => custody.confirmPhysicalReceipt(pool, { id: loserId, role: 'employee' }, raceDoc, raceHandoff, {
+        confirmedOriginalInHand: true,
+        method: 'qr',
+        idempotencyKey: 'two-receiver-loser-retry',
+      }),
+      (error) => error.status === 409,
+    );
+    const winnerRetry = await custody.confirmPhysicalReceipt(
+      pool,
+      { id: winnerId, role: 'employee' },
+      raceDoc,
+      raceHandoff,
+      {
+        confirmedOriginalInHand: true,
+        method: 'qr',
+        idempotencyKey: winnerId === USER ? 'two-receiver-a' : 'two-receiver-b',
+      },
+    );
+    assert.equal(winnerRetry.already_received, false);
+    assert.equal(Object.hasOwn(winnerRetry, 'received_by'), false);
+    assert.equal(winnerRetry.document_number, 'DOC-2026-000130');
+    const afterRetry = await admin.query(
+      `SELECT count(*)::int AS count FROM docutracker_custody_events
+       WHERE handoff_id = $1 AND event_type = 'receipt_confirmed'`,
+      [raceHandoff],
+    );
+    assert.equal(afterRetry.rows[0].count, 1);
+    const stillOneNotice = await admin.query(
+      `SELECT count(*)::int AS count FROM docutracker_notifications
+       WHERE document_id = $1 AND type = 'physical_receipt_confirmed'`,
+      [raceDoc],
+    );
+    assert.equal(stillOneNotice.rows[0].count, 1);
+    const unchanged = await admin.query(
+      'SELECT received_by FROM docutracker_physical_handoffs WHERE id = $1',
+      [raceHandoff],
+    );
+    assert.equal(unchanged.rows[0].received_by, winnerId);
+
+    await assert.rejects(
+      () => admin.query(
+        `INSERT INTO docutracker_physical_handoffs
+          (document_id, sending_user_id, destination_department_id, status)
+         VALUES ($1, $2, $3, 'awaiting_receipt')`,
+        [DOC, OTHER, DEPT],
+      ),
+      (error) => error.code === '23505',
+    );
 
     const digital = await admin.query(
       `SELECT status, physical_receipt_gate_handoff_id,

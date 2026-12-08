@@ -46,6 +46,7 @@ void main() {
                   {
                     'id': 'primary',
                     'full_name': 'Maria Santos',
+                    'current_department_id': 'finance-dept',
                     'current_department_name': 'Finance Department',
                     'current_position_name': 'Department Head',
                   },
@@ -54,6 +55,27 @@ void main() {
                     'full_name': 'Juan Dela Cruz',
                     'current_department_name': 'Human Resources',
                     'current_position_name': 'Assistant Department Head',
+                  },
+                  {
+                    'id': 'john',
+                    'full_name': 'John Cruz',
+                    'current_department_id': 'accounting-dept',
+                    'current_department_name': 'Accounting',
+                    'current_position_name': 'Accountant',
+                  },
+                  {
+                    'id': 'emma',
+                    'full_name': 'Emma Reyes',
+                    'current_department_id': 'accounting-dept',
+                    'current_department_name': 'Accounting',
+                    'current_position_name': 'Accountant',
+                  },
+                  {
+                    'id': 'hr-person',
+                    'full_name': 'Helen Ramos',
+                    'current_department_id': 'hr-dept',
+                    'current_department_name': 'Human Resources',
+                    'current_position_name': 'Staff',
                   },
                 ],
               },
@@ -126,7 +148,9 @@ void main() {
       expect(find.text('Specific people'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      final approve = find.byKey(const ValueKey('workflow-step-action-approve'));
+      final approve = find.byKey(
+        const ValueKey('workflow-step-action-approve'),
+      );
       await tester.ensureVisible(approve);
       await tester.tap(approve);
       await tester.pumpAndSettle();
@@ -134,6 +158,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(result?.userIds, ['primary', 'backup', 'older-backup']);
       expect(result?.allowedActions, ['reject']);
+      expect(result?.departmentId, 'finance-dept');
       expect(tester.takeException(), isNull);
     });
   }
@@ -275,4 +300,118 @@ void main() {
     await tester.pump();
     expect(find.text('Choose a primary assignee.'), findsOneWidget);
   });
+
+  testWidgets('physical receipt saves the shared receiving office', (
+    tester,
+  ) async {
+    WorkflowStep? result;
+    await _openEditor(
+      tester,
+      initial: const WorkflowStep(
+        stepOrder: 1,
+        assigneeType: 'user',
+        label: 'Accounting receipt',
+        userIds: ['john', 'emma'],
+        requiresPhysicalReceipt: true,
+        allowedActions: ['approve'],
+      ),
+      onResult: (step) => result = step,
+    );
+    expect(find.text('Receiving office: Accounting'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('workflow-step-save')));
+    await tester.pumpAndSettle();
+    expect(result?.departmentId, 'accounting-dept');
+    expect(result?.userIds, ['john', 'emma']);
+    expect(result?.requiresPhysicalReceipt, isTrue);
+    expect(result?.assigneeSource, 'specific_users');
+  });
+
+  testWidgets('physical receipt does not infer a mixed receiving office', (
+    tester,
+  ) async {
+    WorkflowStep? result;
+    await _openEditor(
+      tester,
+      initial: const WorkflowStep(
+        stepOrder: 1,
+        assigneeType: 'user',
+        label: 'Accounting receipt',
+        userIds: ['primary', 'hr-person'],
+        requiresPhysicalReceipt: true,
+        allowedActions: ['approve'],
+      ),
+      onResult: (step) => result = step,
+    );
+    expect(
+      find.text(
+        'Receiving office: not assigned. Designated receivers are not in the same department.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('workflow-step-save')));
+    await tester.pumpAndSettle();
+    expect(result?.departmentId, isNull);
+    expect(result?.userIds, ['primary', 'hr-person']);
+    expect(result?.requiresPhysicalReceipt, isTrue);
+  });
+
+  testWidgets('digital specific people still use the primary department', (
+    tester,
+  ) async {
+    WorkflowStep? result;
+    await _openEditor(
+      tester,
+      initial: const WorkflowStep(
+        stepOrder: 1,
+        assigneeType: 'user',
+        label: 'Department Review',
+        userIds: ['primary', 'hr-person'],
+        allowedActions: ['approve'],
+      ),
+      onResult: (step) => result = step,
+    );
+    expect(
+      find.byKey(const ValueKey('workflow-step-receiving-office')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const ValueKey('workflow-step-save')));
+    await tester.pumpAndSettle();
+    expect(result?.departmentId, 'finance-dept');
+    expect(result?.requiresPhysicalReceipt, isFalse);
+  });
+}
+
+Future<void> _openEditor(
+  WidgetTester tester, {
+  required WorkflowStep initial,
+  required void Function(WorkflowStep? step) onResult,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(900, 1200);
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) {
+          return Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                onResult(
+                  await showWorkflowStepEditor(
+                    context,
+                    title: 'Edit Step',
+                    initial: initial,
+                  ),
+                );
+              },
+              child: const Text('Open editor'),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+  await tester.tap(find.text('Open editor'));
+  await tester.pumpAndSettle();
 }

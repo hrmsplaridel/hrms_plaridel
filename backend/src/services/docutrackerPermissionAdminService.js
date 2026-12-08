@@ -1,6 +1,7 @@
 const { writeGovernanceAudit } = require('./docutrackerGovernanceAudit');
 const { defaultRolePermissions } = require('./docutrackerPermissionDefaults');
 const {
+  PHYSICAL_CUSTODY_ACTIONS,
   RELEASE_ACTION,
   SYSTEM_ACCESS_ACTIONS,
 } = require('./docutrackerSystemAccessActions');
@@ -15,7 +16,10 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BUILT_IN_DOCUMENT_TYPES = new Set(['memo', 'purchaseRequest']);
 const CANONICAL_ROLES = new Set(['admin', 'hr', 'supervisor', 'employee']);
-const SYSTEM_PERMISSION_ACTIONS = SYSTEM_ACCESS_ACTIONS;
+const SYSTEM_PERMISSION_ACTIONS = Object.freeze([
+  ...SYSTEM_ACCESS_ACTIONS,
+  ...PHYSICAL_CUSTODY_ACTIONS,
+]);
 
 class PermissionAdminError extends Error {
   constructor(message, status = 400) {
@@ -456,6 +460,21 @@ async function resetPermissionRules(pool, { actorId, body }) {
   });
 }
 
+function directPhysicalRule(rows, { roleId, documentType, action }) {
+  const row = rows.find(
+    (item) =>
+      normalizePermissionAction(item.action) === action &&
+      item.document_type === documentType &&
+      item.user_id == null &&
+      normalizeRoleId(item.role_id) === roleId
+  );
+  if (!row) return { granted: false, source: 'not_configured' };
+  return {
+    granted: row.granted === true,
+    source: 'this_document_type',
+  };
+}
+
 function permissionForScope(rows, { roleId = null, userId = null, documentType, action }) {
   const candidates = rows
     .filter((row) => normalizePermissionAction(row.action) === action)
@@ -494,8 +513,22 @@ async function getPermissionPolicy(pool, { documentType, userId = null }) {
     role_id: roleId,
     permissions: Object.fromEntries(
       SYSTEM_PERMISSION_ACTIONS.map((action) => {
-        if (roleId === 'admin' && action !== RELEASE_ACTION) {
+        if (
+          roleId === 'admin' &&
+          action !== RELEASE_ACTION &&
+          !PHYSICAL_CUSTODY_ACTIONS.includes(action)
+        ) {
           return [action, { granted: true, source: 'administrator' }];
+        }
+        if (PHYSICAL_CUSTODY_ACTIONS.includes(action)) {
+          return [
+            action,
+            directPhysicalRule(rows, {
+              roleId,
+              documentType: normalizedDocumentType,
+              action,
+            }),
+          ];
         }
         return [
           action,
@@ -672,6 +705,83 @@ function actionPreview(action, fields) {
   return { action, ...fields };
 }
 
+const PHYSICAL_PREVIEW = Object.freeze({
+  receive_physical: {
+    allow:
+      'Receive is explicitly allowed for this type. It still applies only to a handoff where this person is a designated receiver or a member of the destination department. It does not open the document list.',
+    deny: 'An explicit denial blocks physical receipt, including a handoff that would otherwise be assigned to this person.',
+    unset:
+      'No receive rule is saved. Designated receivers and destination-department members can still confirm an assigned original. A missing rule is not a denial.',
+    conditions: [
+      'The account is active.',
+      'The person is a designated receiver for this handoff, or their current department is the destination department.',
+      'The handoff is the current gate and is awaiting receipt.',
+      'This grant does not approve, sign, or open unrelated documents.',
+    ],
+  },
+  report_physical_incident: {
+    allow:
+      'Reporting is explicitly allowed for this type. It still requires a reporting relationship on that handoff. Reporting does not receive the original or resolve the incident.',
+    deny: 'An explicit denial blocks custody reports for this type.',
+    unset:
+      'No report rule is saved. The sender, creator, last confirmed custodian, or an authorized receiver can still report a problem on that handoff.',
+    conditions: [
+      'The account is active.',
+      'The person sent the handoff, created the document, last confirmed custody, or is a designated receiver or destination-department member.',
+      'A denial of physical receipt does not remove that reporting relationship.',
+    ],
+  },
+  resolve_physical_incident: {
+    allow:
+      'Resolve is explicitly allowed, but only inside this person\'s current department when that department sent the original or is its destination. The grant is not organization-wide and does not confirm possession.',
+    deny: 'An explicit denial blocks incident resolution, including for HR and administrators.',
+    unset:
+      'No resolve rule is saved. HR keeps organization-wide recovery. A supervisor or administrator can resolve only inside their current sending or destination department. An employee cannot resolve until an explicit allow is saved.',
+    conditions: [
+      'The account is active.',
+      'An explicit allow also requires a current department that matches the handoff.',
+      'Resolving does not receive the original, approve the workflow, or sign the document.',
+      'The confirmed custodian still acknowledges a physical return in their own session.',
+    ],
+  },
+  redispatch_physical: {
+    allow:
+      'Redispatch is explicitly allowed for this type. The person must also be authorized to resolve that incident. The grant does not choose an unrelated document.',
+    deny: 'An explicit denial blocks redispatch even when this person can resolve the incident.',
+    unset:
+      'No redispatch rule is saved. Someone who can already resolve the incident can redispatch it. A resolve grant alone does not add redispatch when this action is explicitly denied.',
+    conditions: [
+      'Recovery authority for this handoff is still required.',
+      'The new handoff is created in the existing recovery transaction.',
+      'The previous QR token is revoked.',
+    ],
+  },
+  reissue_physical_qr: {
+    allow:
+      'QR reissue is explicitly allowed for this type. It still applies only to one awaiting handoff this person sent, created, or is designated to receive.',
+    deny: 'An explicit denial blocks label reissue for this type.',
+    unset:
+      'No reissue rule is saved. The sender, creator, or designated receiver can still replace the label for that one awaiting handoff.',
+    conditions: [
+      'The handoff is awaiting receipt.',
+      'The previous token is revoked.',
+      'The sender, creator, designated receiver, or destination-department member can reissue unless this action is denied.',
+      'A denial of physical receipt does not remove that reissue relationship.',
+    ],
+  },
+  view_department_custody: {
+    allow:
+      'Department custody is explicitly allowed. The report includes only handoffs whose sending or destination department is this person\'s current department. It does not include document bodies, attachments, or signatures.',
+    deny: 'An explicit denial blocks the department custody report.',
+    unset:
+      'No department-custody rule is saved, so the department report stays closed. Individual handoffs this person is assigned to receive are unchanged.',
+    conditions: [
+      'The account is active and has a current department assignment.',
+      'Only handoffs in that department are returned.',
+    ],
+  },
+});
+
 function previewOneAction({ action, user, documentType, rows }) {
   const ranked = rankAccessRows(rows, {
     userId: user.id,
@@ -682,6 +792,36 @@ function previewOneAction({ action, user, documentType, rows }) {
   const winner = describeWinner(ranked[0]);
   const isAdmin = user.role === 'admin';
   const granted = ranked[0] ? ranked[0].row.granted === true : false;
+
+  if (PHYSICAL_CUSTODY_ACTIONS.includes(action)) {
+    const copy = PHYSICAL_PREVIEW[action];
+    const decision = ranked[0] ? ranked[0].row.granted === true : null;
+    if (decision === false) {
+      return actionPreview(action, {
+        ...winner,
+        outcome: 'blocked',
+        summary: copy.deny,
+        conditions: [],
+      });
+    }
+    if (decision === true) {
+      return actionPreview(action, {
+        ...winner,
+        outcome: 'conditional',
+        summary: copy.allow,
+        conditions: copy.conditions,
+      });
+    }
+    return actionPreview(action, {
+      ...winner,
+      outcome: 'conditional',
+      type_rule: 'relationship',
+      precedence:
+        'No employee exception or role rule matches. Existing physical custody relationships still apply. Administrator status does not add this action.',
+      summary: copy.unset,
+      conditions: copy.conditions,
+    });
+  }
 
   if (action === 'view') {
     const userSpecific = resolveUserSpecificPermissionFromRows(rows, {

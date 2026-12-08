@@ -2911,7 +2911,9 @@ CREATE TABLE IF NOT EXISTS docutracker_permissions (
   CONSTRAINT docutracker_permissions_action_check_prod_v1
     CHECK (action IN (
       'view', 'create', 'create_draft', 'submit', 'download', 'edit', 'delete',
-      'forward', 'approve', 'reject', 'return', 'release'
+      'forward', 'approve', 'reject', 'return', 'release',
+      'receive_physical', 'report_physical_incident', 'resolve_physical_incident',
+      'redispatch_physical', 'reissue_physical_qr', 'view_department_custody'
     )),
   CONSTRAINT docutracker_permissions_role_fk_prod_v1 FOREIGN KEY (role_id) REFERENCES docutracker_roles(role_id) DEFERRABLE INITIALLY DEFERRED,
   CONSTRAINT docutracker_permissions_scope_check_prod_v2 CHECK (((user_id IS NOT NULL) <> (role_id IS NOT NULL)))

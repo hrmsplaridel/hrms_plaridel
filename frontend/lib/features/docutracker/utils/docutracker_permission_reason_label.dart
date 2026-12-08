@@ -1,6 +1,9 @@
 import 'package:hrms_plaridel/features/docutracker/models/document_action.dart';
 import 'package:hrms_plaridel/features/docutracker/services/docutracker_permission_service.dart';
 
+const String docuTrackerPhysicalReceiptRequiredMessage =
+    'Physical receipt required. Confirm possession of the original document under Receive Physical before performing workflow actions.';
+
 /// Maps backend `reason` codes from permission-explain to user-facing text.
 String docuTrackerPermissionReasonLabel(
   DocuTrackerPermissionExplanation explanation, {
@@ -30,6 +33,7 @@ String docuTrackerPermissionReasonLabel(
       'You are on this step, but your role is not allowed to $actionName.',
     'blocked_by_workflow_rule' =>
       'You are on this step, but a workflow rule does not allow you to $actionName.',
+    'physical_receipt_required' => docuTrackerPhysicalReceiptRequiredMessage,
     'reassignment_required' =>
       'The assigned reviewer is no longer eligible for this step. An administrator must reassign this document through Admin Recovery before anyone can $actionName it.',
     'relationship_required' =>

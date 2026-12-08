@@ -5,6 +5,9 @@ const {
   MANUAL_REASONS,
   EXCEPTION_PROBLEMS,
   hashToken,
+  lookupHandoff,
+  openPhysicalHandoffForTransition,
+  HANDOFF_LOOKUP_MISS,
   confirmPhysicalReceipt,
   reissueQrLabel,
   reportException,
@@ -28,7 +31,15 @@ test('receive requires possession and a known method', () => {
   );
   assert.deepEqual(
     validateReceiveRequest({ confirmedOriginalInHand: true, method: 'qr' }),
-    { method: 'qr', reason: null, explanation: null, idempotencyKey: null },
+    {
+      method: 'qr',
+      reason: null,
+      explanation: null,
+      idempotencyKey: null,
+      alsoApprove: false,
+      approvalAcknowledged: false,
+      workflowVersion: null,
+    },
   );
 });
 
@@ -68,6 +79,27 @@ test('exception problems stay a closed list and QR tokens are hashed', () => {
   assert.equal(first, hashToken('plain-token'));
   assert.notEqual(first, 'plain-token');
   assert.equal(first.length, 64);
+});
+
+test('workflow parsing keeps a physical destination and does not invent one', () => {
+  const [kept] = parseSteps([{
+    step_order: 1,
+    assignee_type: 'user',
+    assignee_source: 'specific_users',
+    department_id: DEPT_ID,
+    requires_physical_receipt: true,
+    user_ids: [USER_ID],
+  }]);
+  assert.equal(kept.department_id, DEPT_ID);
+  assert.equal(kept.requires_physical_receipt, true);
+  const [missing] = parseSteps([{
+    step_order: 1,
+    assignee_type: 'user',
+    assignee_source: 'specific_users',
+    requires_physical_receipt: true,
+    user_ids: [USER_ID, OTHER_ID],
+  }]);
+  assert.equal(missing.department_id, null);
 });
 
 test('physical receipt defaults off so digital-only steps stay unchanged', () => {
@@ -188,7 +220,8 @@ test('confirm receipt locks the document before the handoff and does not approve
   assert.equal(harness.released(), true);
   assert.equal(result.status, 'received');
   assert.equal(harness.queries.some((query) => query.sql.includes("status = 'approved'")), false);
-  assert.equal(harness.queries.some((query) => query.sql.includes('current_step')), false);
+  assert.equal(harness.queries.some((query) => query.sql.includes('SET current_step')), false);
+  assert.equal(result.also_approved, false);
   assert.equal(
     harness.queries.some((query) => query.sql.includes('physical_receipt_gate_handoff_id = NULL')),
     true,
@@ -356,7 +389,7 @@ const EXC_ID = '66666666-6666-4666-8666-666666666666';
 const NEW_HANDOFF = '77777777-7777-4777-8777-777777777777';
 const REPLACEMENT = '88888888-8888-4888-8888-888888888888';
 
-function recoveryDb(handoff, { role = 'supervisor', departmentId = DEPT_ID, stored = null, duplicateProblem = false } = {}) {
+function recoveryDb(handoff, { role = 'supervisor', departmentId = DEPT_ID, stored = null, duplicateProblem = false, returnAuthorized = false } = {}) {
   const queries = [];
   let released = false;
   const client = {
@@ -397,6 +430,11 @@ function recoveryDb(handoff, { role = 'supervisor', departmentId = DEPT_ID, stor
       }
       if (sql.includes('FROM docutracker_receiving_exceptions')) {
         return { rows: [{ id: EXC_ID, handoff_id: HANDOFF_ID, problem: handoff.problem || 'original_missing', status: 'pending' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM docutracker_custody_events') && sql.includes('return_to_custodian')) {
+        return returnAuthorized
+          ? { rows: [{ ok: 1 }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
       }
       if (sql.includes('WITH RECURSIVE')) return { rows: [], rowCount: 0 };
       if (sql.includes('FROM docutracker_physical_handoffs') && sql.includes('count(*)')) {
@@ -713,6 +751,113 @@ test('duplicate reports and unauthorized recovery do not change custody', async 
   assert.ok(documentLock >= 0 && handoffLock > documentLock);
 });
 
+test('return authorization does not claim possession and only the custodian can acknowledge it', async () => {
+  const officer = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'missing',
+    last_confirmed_custodian_id: OTHER_ID,
+  }));
+  const authorized = await resolveIncident(officer.db, { id: USER_ID, role: 'supervisor' }, EXC_ID, {
+    action: 'return_to_custodian',
+    reason: 'Send it back to the last custodian',
+    possessionAcknowledged: true,
+    idempotencyKey: 'authorize-return',
+  });
+  assert.equal(authorized.possession_acknowledged, false);
+  assert.equal(authorized.handoff_status, 'missing');
+  assert.equal(authorized.gate_cleared, false);
+  const decision = officer.queries.find((query) => query.sql.includes('INSERT INTO docutracker_custody_events'));
+  assert.equal(decision.params[2], 'recovery_decided');
+  assert.equal(officer.queries.some((query) => query.sql.includes("status = 'returned_to_sender'")), false);
+
+  const impostor = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'missing',
+    last_confirmed_custodian_id: OTHER_ID,
+  }), { returnAuthorized: true });
+  await assert.rejects(
+    () => resolveIncident(impostor.db, { id: USER_ID, role: 'admin' }, EXC_ID, {
+      action: 'acknowledge_return',
+      reason: 'I am not holding it',
+      idempotencyKey: 'ack-impostor',
+    }),
+    (error) => error.status === 403,
+  );
+
+  const early = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'missing',
+    last_confirmed_custodian_id: USER_ID,
+  }));
+  await assert.rejects(
+    () => resolveIncident(early.db, { id: USER_ID, role: 'employee' }, EXC_ID, {
+      action: 'acknowledge_return',
+      reason: 'I have it',
+      idempotencyKey: 'ack-early',
+    }),
+    (error) => error.status === 409,
+  );
+
+  const custodian = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'missing',
+    last_confirmed_custodian_id: USER_ID,
+  }), { role: 'employee', returnAuthorized: true });
+  const acknowledged = await resolveIncident(custodian.db, { id: USER_ID, role: 'employee' }, EXC_ID, {
+    action: 'acknowledge_return',
+    reason: 'The original is in my possession',
+    idempotencyKey: 'ack-custodian',
+  });
+  assert.equal(acknowledged.handoff_status, 'returned_to_sender');
+  assert.equal(acknowledged.possession_acknowledged, true);
+  assert.equal(acknowledged.gate_cleared, false);
+  assert.equal(acknowledged.received, false);
+  const returned = custodian.queries.find((query) => query.sql.includes('INSERT INTO docutracker_custody_events'));
+  assert.equal(returned.params[2], 'returned');
+  assert.equal(returned.params[3], USER_ID);
+});
+
+test('a cancelled handoff can be redispatched after identity verification without rewriting the receipt', async () => {
+  const cancelled = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'cancelled',
+  }));
+  const again = await resolveIncident(cancelled.db, { id: USER_ID, role: 'supervisor' }, EXC_ID, {
+    action: 'redispatch',
+    reason: 'Original recovered in the sending office',
+    receiverIds: [OTHER_ID],
+    identityVerified: true,
+    condition: 'pages intact',
+    idempotencyKey: 'redispatch-cancelled',
+  });
+  assert.equal(again.handoff_id, NEW_HANDOFF);
+  assert.equal(again.gate_cleared, false);
+  assert.equal(again.received, false);
+  assert.equal(cancelled.queries.some((query) => query.sql.includes('SET status = \'cancelled\'')), false);
+  const event = cancelled.queries.find((query) => query.sql.includes('INSERT INTO docutracker_custody_events'));
+  assert.equal(event.params[2], 'recovery_decided');
+  const gate = cancelled.queries.find((query) => query.sql.includes('physical_receipt_gate_handoff_id = $2'));
+  assert.equal(gate.params[1], NEW_HANDOFF);
+  assert.equal(gate.params[2], HANDOFF_ID);
+
+  const received = recoveryDb(handoffRow({
+    physical_receipt_gate_handoff_id: HANDOFF_ID,
+    status: 'received',
+    received_at: '2026-12-01T00:00:00Z',
+  }));
+  await assert.rejects(
+    () => resolveIncident(received.db, { id: USER_ID, role: 'supervisor' }, EXC_ID, {
+      action: 'redispatch',
+      reason: 'Try to reopen a receipt',
+      receiverIds: [OTHER_ID],
+      identityVerified: true,
+      condition: 'pages intact',
+      idempotencyKey: 'redispatch-received',
+    }),
+    (error) => error.status === 409,
+  );
+});
+
 test('physical overdue uses a separate lock from digital escalation', () => {
   const source = require('node:fs').readFileSync(
     require.resolve('../src/services/docutrackerEscalationWorker.js'),
@@ -723,4 +868,95 @@ test('physical overdue uses a separate lock from digital escalation', () => {
   assert.ok(once.indexOf('processPhysicalOverdueOnce') > once.indexOf('runEscalationPass'));
   assert.equal(source.includes('907531'), true);
   assert.equal(source.includes('907532'), false);
+});
+
+function lookupDb({ handoff = null, designated = false } = {}) {
+  return {
+    async query(sql) {
+      if (sql.includes('docutracker_document_qr_tokens') || sql.includes('token_hash')) {
+        return { rows: handoff ? [handoff] : [], rowCount: handoff ? 1 : 0 };
+      }
+      if (sql.includes('FROM users')) {
+        return {
+          rows: [{ id: USER_ID, role: 'employee', is_active: true }],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('docutracker_permissions')) return { rows: [], rowCount: 0 };
+      if (sql.includes('docutracker_physical_handoff_receivers')) {
+        return { rows: designated ? [{ user_id: USER_ID }] : [], rowCount: designated ? 1 : 0 };
+      }
+      if (sql.includes('FROM assignments')) return { rows: [], rowCount: 0 };
+      return { rows: [], rowCount: 0 };
+    },
+  };
+}
+
+test('sender, revoked, and unknown QR lookups share one 404', async () => {
+  const sender = lookupDb({
+    handoff: handoffRow({
+      sending_user_id: USER_ID,
+      destination_department_id: null,
+      physical_receipt_gate_handoff_id: HANDOFF_ID,
+    }),
+  });
+  await assert.rejects(
+    () => lookupHandoff(sender, { id: USER_ID, role: 'admin' }, { token: 'active-label' }),
+    (error) => error.status === 404 && error.message === HANDOFF_LOOKUP_MISS,
+  );
+  const missing = lookupDb();
+  await assert.rejects(
+    () => lookupHandoff(missing, { id: USER_ID, role: 'employee' }, { token: 'revoked-or-unknown' }),
+    (error) => error.status === 404 && error.message === HANDOFF_LOOKUP_MISS,
+  );
+});
+
+test('an authorized receiver can identify a handoff without receiving it', async () => {
+  const db = lookupDb({
+    designated: true,
+    handoff: handoffRow({ physical_receipt_gate_handoff_id: HANDOFF_ID }),
+  });
+  const identified = await lookupHandoff(db, { id: USER_ID, role: 'employee' }, { token: 'active-label' });
+  assert.equal(identified.document_number, 'DOC-2026-000128');
+  assert.equal(identified.status, 'awaiting_receipt');
+  assert.equal(Object.hasOwn(identified, 'qr_token'), false);
+});
+
+test('handoff creation stores the workflow destination and does not invent one', async () => {
+  function openingDb() {
+    const queries = [];
+    const client = {
+      async query(sql, params = []) {
+        queries.push({ sql, params });
+        if (sql.includes('INSERT INTO docutracker_physical_handoffs')) {
+          return { rows: [{ id: HANDOFF_ID }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+      release() {},
+    };
+    return { queries, client };
+  }
+
+  const withDestination = openingDb();
+  await openPhysicalHandoffForTransition(withDestination.client, {
+    document: { id: DOC_ID, document_number: 'DOC-2026-000062' },
+    actorId: OTHER_ID,
+    receiverIds: [USER_ID],
+    destinationDepartmentId: DEPT_ID,
+    workflowTransitionAction: 'submitted',
+  });
+  const stored = withDestination.queries.find((query) => query.sql.includes('INSERT INTO docutracker_physical_handoffs'));
+  assert.equal(stored.params[3], DEPT_ID);
+
+  const withoutDestination = openingDb();
+  await openPhysicalHandoffForTransition(withoutDestination.client, {
+    document: { id: DOC_ID, document_number: 'DOC-2026-000063' },
+    actorId: OTHER_ID,
+    receiverIds: [USER_ID],
+    destinationDepartmentId: null,
+    workflowTransitionAction: 'submitted',
+  });
+  const empty = withoutDestination.queries.find((query) => query.sql.includes('INSERT INTO docutracker_physical_handoffs'));
+  assert.equal(empty.params[3], null);
 });

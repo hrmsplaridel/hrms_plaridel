@@ -11,6 +11,7 @@ import 'package:hrms_plaridel/features/docutracker/models/docutracker_permission
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_effective_access_preview.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_governance_audit_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_effective_access_preview.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_physical_access_section.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_select_field.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_responsive_body.dart';
@@ -110,6 +111,10 @@ class _DocuTrackerPermissionEditorScreenState
   Map<String, Map<String, bool>> _roleBaseline = {};
   Map<String, bool?> _overrideDraft = {};
   Map<String, bool?> _overrideBaseline = {};
+  Map<String, Map<String, bool?>> _physicalRoleDraft = {};
+  Map<String, Map<String, bool?>> _physicalRoleBaseline = {};
+  Map<String, bool?> _physicalUserDraft = {};
+  Map<String, bool?> _physicalUserBaseline = {};
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -195,9 +200,23 @@ class _DocuTrackerPermissionEditorScreenState
 
   bool get _hasUnsavedChanges => _collectChanges().isNotEmpty;
 
-  bool get _hasUnsavedEmployeeChanges => _accessActions.any(
-    (action) => _overrideDraft[action.key] != _overrideBaseline[action.key],
-  );
+  bool get _hasUnsavedEmployeeChanges =>
+      _accessActions.any(
+        (action) => _overrideDraft[action.key] != _overrideBaseline[action.key],
+      ) ||
+      docuTrackerPhysicalAccessActions.any(
+        (action) =>
+            _physicalUserDraft[action.key] != _physicalUserBaseline[action.key],
+      );
+
+  Map<String, Map<String, bool?>> _copyPhysicalRoles(
+    Map<String, Map<String, bool?>> source,
+  ) => source.map((role, values) => MapEntry(role, Map.of(values)));
+
+  bool? _directPhysical(DocuTrackerPermissionPolicyDecision? decision) {
+    if (decision == null || decision.source == 'not_configured') return null;
+    return decision.granted;
+  }
 
   Future<void> _initialise() async {
     setState(() {
@@ -251,16 +270,35 @@ class _DocuTrackerPermissionEditorScreenState
           () => {for (final action in _accessActions) action.key: false},
         );
       }
+      final physicalRoles = <String, Map<String, bool?>>{
+        for (final role in _roleOrder)
+          role: {
+            for (final action in docuTrackerPhysicalAccessActions)
+              action.key: _directPhysical(
+                policy.roleDefaults
+                    .where((item) => item.roleId == role)
+                    .firstOrNull
+                    ?.permissions[action.key],
+              ),
+          },
+      };
       if (!mounted) return;
       setState(() {
         _policy = policy;
         _roleDraft = _copyRoleValues(roleValues);
         _roleBaseline = _copyRoleValues(roleValues);
+        _physicalRoleDraft = _copyPhysicalRoles(physicalRoles);
+        _physicalRoleBaseline = _copyPhysicalRoles(physicalRoles);
         _overrideDraft = {
           for (final action in _accessActions)
             action.key: policy.userOverrides[action.key],
         };
         _overrideBaseline = Map.of(_overrideDraft);
+        _physicalUserDraft = {
+          for (final action in docuTrackerPhysicalAccessActions)
+            action.key: policy.userOverrides[action.key],
+        };
+        _physicalUserBaseline = Map.of(_physicalUserDraft);
         _savedAt = policy.updatedAt;
         _loading = false;
         _error = null;
@@ -388,11 +426,39 @@ class _DocuTrackerPermissionEditorScreenState
         }
       }
     }
+    for (final role in _roleOrder) {
+      for (final action in docuTrackerPhysicalAccessActions) {
+        final before = _physicalRoleBaseline[role]?[action.key];
+        final after = _physicalRoleDraft[role]?[action.key];
+        if (before != after) {
+          changes.add(
+            DocuTrackerPermissionPolicyChange.role(
+              roleId: role,
+              action: action.key,
+              granted: after,
+            ),
+          );
+        }
+      }
+    }
     final userId = _selectedUserId;
     if (userId != null) {
       for (final action in _accessActions) {
         final before = _overrideBaseline[action.key];
         final after = _overrideDraft[action.key];
+        if (before != after) {
+          changes.add(
+            DocuTrackerPermissionPolicyChange.user(
+              userId: userId,
+              action: action.key,
+              granted: after,
+            ),
+          );
+        }
+      }
+      for (final action in docuTrackerPhysicalAccessActions) {
+        final before = _physicalUserBaseline[action.key];
+        final after = _physicalUserDraft[action.key];
         if (before != after) {
           changes.add(
             DocuTrackerPermissionPolicyChange.user(
@@ -698,8 +764,28 @@ class _DocuTrackerPermissionEditorScreenState
           );
         }
       }
+      for (final role in _roleOrder) {
+        for (final action in docuTrackerPhysicalAccessActions) {
+          changes.add(
+            DocuTrackerPermissionPolicyChange.role(
+              roleId: role,
+              action: action.key,
+              granted: null,
+            ),
+          );
+        }
+      }
     } else {
       for (final action in _accessActions) {
+        changes.add(
+          DocuTrackerPermissionPolicyChange.user(
+            userId: _selectedUserId!,
+            action: action.key,
+            granted: null,
+          ),
+        );
+      }
+      for (final action in docuTrackerPhysicalAccessActions) {
         changes.add(
           DocuTrackerPermissionPolicyChange.user(
             userId: _selectedUserId!,
@@ -742,7 +828,9 @@ class _DocuTrackerPermissionEditorScreenState
     if (!await _confirmDiscard() || !mounted) return;
     setState(() {
       _roleDraft = _copyRoleValues(_roleBaseline);
+      _physicalRoleDraft = _copyPhysicalRoles(_physicalRoleBaseline);
       _overrideDraft = Map.of(_overrideBaseline);
+      _physicalUserDraft = Map.of(_physicalUserBaseline);
     });
   }
 
@@ -954,9 +1042,10 @@ class _DocuTrackerPermissionEditorScreenState
         const SizedBox(height: 6),
         Text(
           'Control who can open, create, submit, download, and release '
-          'documents. Create and submit are separate. An employee exception '
-          'outranks the matching role rule. Approve, forward, return, and '
-          'reject stay on each workflow step.',
+          'documents, and who can handle physical custody. Create and submit '
+          'are separate. An employee exception outranks the matching role rule. '
+          'Approve, forward, return, and reject stay on each workflow step. '
+          'Physical custody grants do not approve or sign a document.',
           style: DocuTrackerTokens.subtitleStyle(context),
         ),
       ],
@@ -1070,6 +1159,20 @@ class _DocuTrackerPermissionEditorScreenState
         ),
         const SizedBox(height: 12),
         _buildRoleCard(_selectedRole),
+        const SizedBox(height: 16),
+        DocuTrackerPhysicalAccessSection(
+          values: _physicalRoleDraft[_selectedRole] ?? const {},
+          enabled: !_saving,
+          onChanged: (action, granted) {
+            setState(() {
+              final current = Map<String, bool?>.of(
+                _physicalRoleDraft[_selectedRole] ?? const {},
+              );
+              current[action] = granted;
+              _physicalRoleDraft[_selectedRole] = current;
+            });
+          },
+        ),
       ],
     );
   }
@@ -1669,6 +1772,14 @@ class _DocuTrackerPermissionEditorScreenState
             rows: [
               for (final action in _accessActions) _buildEmployeeAction(action),
             ],
+          ),
+          const SizedBox(height: 16),
+          DocuTrackerPhysicalAccessSection(
+            values: _physicalUserDraft,
+            enabled: !_saving,
+            onChanged: (action, granted) {
+              setState(() => _physicalUserDraft[action] = granted);
+            },
           ),
         ],
       ],

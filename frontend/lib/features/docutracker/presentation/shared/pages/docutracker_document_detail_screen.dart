@@ -9,6 +9,7 @@ import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_pr
 import 'package:hrms_plaridel/features/docutracker/data/styles/docutracker_styles.dart';
 import 'package:hrms_plaridel/features/docutracker/data/dto/docutracker_api_result.dart';
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
@@ -1016,15 +1017,36 @@ class _DocuTrackerDocumentDetailScreenState
 
     if (messages.isEmpty && phase.detail == null) return null;
 
+    final receiptRequired =
+        _permissionExplanations[DocumentAction.approve.value]?.reason ==
+        'physical_receipt_required';
+
     return Padding(
       padding: const EdgeInsets.only(top: 16),
-      child: DocuTrackerDetailActionBanner(
-        title: phase.label,
-        subtitle: [
-          if (phase.detail != null) phase.detail!,
-          ...messages,
-        ].join('\n'),
-        icon: Icons.route_rounded,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DocuTrackerDetailActionBanner(
+            title: phase.label,
+            subtitle: [
+              if (phase.detail != null) phase.detail!,
+              ...messages,
+            ].join('\n'),
+            icon: Icons.route_rounded,
+          ),
+          if (receiptRequired)
+            TextButton(
+              key: const Key('detail-receive-physical'),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DocuTrackerReceivePhysicalScreen(),
+                  ),
+                );
+              },
+              child: const Text('Receive Physical'),
+            ),
+        ],
       ),
     );
   }
@@ -2214,7 +2236,7 @@ class _DocuTrackerDocumentDetailScreenState
     ];
 
     final secondaryActions = <Widget>[
-      if (canAct && canForward)
+      if (canAct && canForward && !isFinalStep)
         Tooltip(
           message: 'Send document to the next recipient',
           child: OutlinedButton.icon(
@@ -2229,7 +2251,7 @@ class _DocuTrackerDocumentDetailScreenState
                     isFinalStep: isFinalStep,
                   ),
             icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-            label: const Text('Forward Without Approval'),
+            label: const Text('Forward to Next Step'),
             style: DocuTrackerStyles.secondaryButtonStyle(),
           ),
         ),

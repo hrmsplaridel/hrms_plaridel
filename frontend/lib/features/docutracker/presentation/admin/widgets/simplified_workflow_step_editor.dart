@@ -136,6 +136,49 @@ class _SimplifiedWorkflowStepEditorState
   bool get _usesFixedDepartmentHead =>
       _assigneeMode == _AssigneeMode.fixedDepartmentHead;
 
+  List<String> get _selectedUserIds => <String>[
+    if (_primaryUserId != null) _primaryUserId!,
+    if (_backupUserId != null && _backupUserId != _primaryUserId)
+      _backupUserId!,
+    for (final id in _legacyAdditionalBackupIds)
+      if (id != _primaryUserId && id != _backupUserId) id,
+  ];
+
+  /// Physical receipt stores a destination only when every designated
+  /// receiver has the same current department. Mixed or missing departments
+  /// stay unassigned; specific people can still receive the original.
+  String? _sharedReceivingDepartmentId(List<String> userIds) {
+    final departments = <String>{};
+    for (final id in userIds) {
+      final departmentId = _directory[id]?.departmentId?.trim() ?? '';
+      if (departmentId.isEmpty) return null;
+      departments.add(departmentId);
+      if (departments.length > 1) return null;
+    }
+    return departments.length == 1 ? departments.single : null;
+  }
+
+  String _receivingOfficeReview(List<String> userIds) {
+    final shared = _sharedReceivingDepartmentId(userIds);
+    if (shared == null) {
+      final known = userIds
+          .map((id) => _directory[id]?.departmentId?.trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      if (known.length > 1) {
+        return 'Receiving office: not assigned. Designated receivers are not in the same department.';
+      }
+      return 'Receiving office: not assigned. Every designated receiver needs the same current department before a destination is saved.';
+    }
+    final name = userIds
+        .map((id) => _directory[id])
+        .where((entry) => (entry?.departmentId?.trim() ?? '') == shared)
+        .map((entry) => entry?.departmentName?.trim() ?? '')
+        .firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    if (name.isEmpty) return 'Receiving office: shared current department';
+    return 'Receiving office: $name';
+  }
+
   Future<void> _configureReviewers() => showWorkflowReviewerConfiguration(
     context,
     source: _usesSubmitterDepartmentHead
@@ -176,13 +219,7 @@ class _SimplifiedWorkflowStepEditorState
       return;
     }
 
-    final userIds = <String>[
-      if (_primaryUserId != null) _primaryUserId!,
-      if (_backupUserId != null && _backupUserId != _primaryUserId)
-        _backupUserId!,
-      for (final id in _legacyAdditionalBackupIds)
-        if (id != _primaryUserId && id != _backupUserId) id,
-    ];
+    final userIds = _selectedUserIds;
     final primaryDepartmentId = _primaryUserId == null
         ? null
         : _directory[_primaryUserId!]?.departmentId;
@@ -201,7 +238,9 @@ class _SimplifiedWorkflowStepEditorState
         savedUserIds = const [];
       case _AssigneeMode.specificPeople:
         assigneeSource = 'specific_users';
-        departmentId = primaryDepartmentId;
+        departmentId = _requiresPhysicalReceipt
+            ? _sharedReceivingDepartmentId(userIds)
+            : primaryDepartmentId;
         savedUserIds = userIds;
       case _AssigneeMode.finalHr:
         assigneeSource = 'final_hr_reviewers';
@@ -651,7 +690,10 @@ class _SimplifiedWorkflowStepEditorState
                       ),
                       subtitle: Text(
                         'Digital forwarding does not count as receiving the paper. '
-                        'This step stays blocked until an authorized employee confirms the original is in hand.',
+                        'This step stays blocked until an authorized employee confirms the original is in hand. '
+                        'Specific people can receive without a destination department. '
+                        'Department recovery then depends on the document\'s sending office, '
+                        'unless HR recovery is still unconfigured.',
                         style: TextStyle(color: muted, fontSize: 12),
                       ),
                       value: _requiresPhysicalReceipt,
@@ -659,6 +701,15 @@ class _SimplifiedWorkflowStepEditorState
                       onChanged: (value) =>
                           setState(() => _requiresPhysicalReceipt = value),
                     ),
+                    if (_usesSpecificPeople && _requiresPhysicalReceipt)
+                      Padding(
+                        key: const Key('workflow-step-receiving-office'),
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          _receivingOfficeReview(_selectedUserIds),
+                          style: TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ),
                     if (!widget.approvalOnly)
                       Theme(
                         data: Theme.of(

@@ -800,12 +800,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(savedPayload?['document_type'], 'memo');
     final changes = (savedPayload!['changes'] as List).cast<Map>();
-    expect(changes, hasLength(15));
-    expect(changes.map((change) => change['role_id']).toSet(), {
-      'hr',
-      'supervisor',
-      'employee',
-    });
+    expect(changes, hasLength(39));
+    expect(
+      changes
+          .where((change) => change['action'] == 'view')
+          .map((change) => change['role_id'])
+          .toSet(),
+      {'hr', 'supervisor', 'employee'},
+    );
+    expect(
+      changes
+          .where((change) => change['action'] == 'receive_physical')
+          .map((change) => change['role_id'])
+          .toSet(),
+      {'admin', 'hr', 'supervisor', 'employee'},
+    );
     expect(changes.every((change) => change['granted'] == null), isTrue);
   });
 

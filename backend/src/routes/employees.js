@@ -433,7 +433,8 @@ router.get('/', protect, async (req, res) => {
                   u.employment_type, u.salary_grade, u.date_hired, u.separation_date,
                   u.leave_credit_eligible_until,
                   u.employment_status, u.leave_credit_eligible,
-                  cur.current_department_name, cur.current_position_name,
+                  cur.current_department_id, cur.current_department_name,
+                  cur.current_position_id, cur.current_position_name,
                   cur.current_shift_punch_mode
            FROM users u
            ${employeeListLateralCurSql()}
@@ -502,7 +503,8 @@ router.get('/', protect, async (req, res) => {
               u.employment_type, u.salary_grade, u.date_hired, u.separation_date,
               u.leave_credit_eligible_until,
               u.employment_status, u.leave_credit_eligible,
-              cur.current_department_name, cur.current_position_name,
+              cur.current_department_id, cur.current_department_name,
+              cur.current_position_id, cur.current_position_name,
               cur.current_shift_punch_mode
        ${fromSql}
        ORDER BY ${orderBy}${limitSql}`,
@@ -752,7 +754,8 @@ router.get('/:id', protect, async (req, res) => {
               u.employment_type, u.salary_grade, u.date_hired, u.separation_date,
               u.leave_credit_eligible_until,
               u.employment_status, u.leave_credit_eligible,
-              cur.current_department_name, cur.current_position_name,
+              cur.current_department_id, cur.current_department_name,
+              cur.current_position_id, cur.current_position_name,
               cur.current_shift_punch_mode
        FROM users u
        ${employeeListLateralCurSql()}
@@ -798,7 +801,9 @@ router.get('/:id', protect, async (req, res) => {
       leave_credit_eligible_until: r.leave_credit_eligible_until,
       employment_status: r.employment_status ?? 'active',
       leave_credit_eligible: r.leave_credit_eligible !== false,
+      current_department_id: r.current_department_id ?? null,
       current_department_name: r.current_department_name ?? null,
+      current_position_id: r.current_position_id ?? null,
       current_position_name: r.current_position_name ?? null,
     });
   } catch (err) {

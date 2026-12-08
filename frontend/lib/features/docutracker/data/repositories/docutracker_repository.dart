@@ -1782,6 +1782,9 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String? reason,
     String? explanation,
     String? idempotencyKey,
+    bool alsoApprove = false,
+    bool approvalAcknowledged = false,
+    int? workflowVersion,
   }) async {
     final res = await ApiClient.instance.post<Map<String, dynamic>>(
       '$_base/documents/$documentId/handoffs/$handoffId/receive',
@@ -1791,6 +1794,9 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         if (reason != null) 'reason': reason,
         if (explanation != null) 'explanation': explanation,
         if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
+        if (alsoApprove) 'alsoApprove': true,
+        if (alsoApprove) 'approvalAcknowledged': approvalAcknowledged,
+        if (workflowVersion != null) 'workflowVersion': workflowVersion,
       },
     );
     return Map<String, dynamic>.from(res.data?['handoff'] as Map? ?? const {});

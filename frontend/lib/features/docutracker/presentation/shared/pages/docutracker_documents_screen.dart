@@ -18,6 +18,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_library_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_rsp_signature_request_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_physical_recovery_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_module_header.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_status_badge.dart';
@@ -243,6 +244,40 @@ class _DocuTrackerDocumentsScreenState
     }
   }
 
+  Widget _physicalCustodyActions(BuildContext context) {
+    return Wrap(
+      key: const Key('physical-custody-actions'),
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        TextButton.icon(
+          key: const Key('receive-physical-entry'),
+          onPressed: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const DocuTrackerReceivePhysicalScreen(),
+              ),
+            );
+          },
+          icon: const Icon(Icons.qr_code_scanner),
+          label: const Text('Receive physical'),
+        ),
+        TextButton.icon(
+          key: const Key('recovery-review-entry'),
+          onPressed: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const DocuTrackerPhysicalRecoveryScreen(),
+              ),
+            );
+          },
+          icon: const Icon(Icons.fact_check_outlined),
+          label: const Text('Recovery review'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<DocuTrackerProvider>();
@@ -276,19 +311,12 @@ class _DocuTrackerDocumentsScreenState
             subtitle: widget.isAdmin
                 ? 'All routed documents in the organization.'
                 : 'Documents you created, hold, or are assigned to review.',
-            trailing: TextButton.icon(
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const DocuTrackerReceivePhysicalScreen(),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('Receive physical'),
-            ),
+            trailing: _physicalCustodyActions(context),
           ),
           const SizedBox(height: 16),
+        ] else ...[
+          _physicalCustodyActions(context),
+          const SizedBox(height: 12),
         ],
         if (provider.sourceSignatureRequestsLoading ||
             requiredDocuments.isNotEmpty ||
@@ -999,68 +1027,120 @@ class _RequiredActionsPanelState
         ),
         if (modules.length > 1 || forms.length > 1) ...[
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              FilterChip(
-                label: const Text('All modules'),
-                selected: _moduleFilter == null,
-                onSelected: (_) => setState(() {
-                  _moduleFilter = null;
-                  _page = 1;
-                }),
-              ),
-              ...modules.map(
-                (module) => FilterChip(
-                  label: Text(module),
-                  selected: _moduleFilter == module,
-                  onSelected: (selected) {
-                    setState(() {
-                      _moduleFilter = selected ? module : null;
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxWidth = constraints.maxWidth;
+              final dropdownWidth = maxWidth < 240 ? maxWidth : 240.0;
+              Widget moduleChip({
+                required String label,
+                required bool selected,
+                required ValueChanged<bool> onSelected,
+              }) {
+                return FilterChip(
+                  label: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxWidth - 48),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  selected: selected,
+                  onSelected: onSelected,
+                );
+              }
+
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  moduleChip(
+                    label: 'All modules',
+                    selected: _moduleFilter == null,
+                    onSelected: (_) => setState(() {
+                      _moduleFilter = null;
                       _page = 1;
-                      if (_formFilter != null &&
-                          !allEntries.any(
-                            (e) =>
-                                _moduleKey(e) == _moduleFilter &&
-                                _formKey(e) == _formFilter,
-                          )) {
-                        _formFilter = null;
-                      }
-                      if (_moduleFilter != null) _showSecondary = true;
-                    });
-                  },
-                ),
-              ),
-              if (forms.length > 1)
-                DropdownButtonHideUnderline(
-                  child: DropdownButton<String?>(
-                    value: _formFilter,
-                    hint: const Text('All form types'),
-                    isDense: true,
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('All form types'),
-                      ),
-                      ...forms.map(
-                        (form) => DropdownMenuItem<String?>(
-                          value: form,
-                          child: Text(form),
+                    }),
+                  ),
+                  ...modules.map(
+                    (module) => moduleChip(
+                      label: module,
+                      selected: _moduleFilter == module,
+                      onSelected: (selected) {
+                        setState(() {
+                          _moduleFilter = selected ? module : null;
+                          _page = 1;
+                          if (_formFilter != null &&
+                              !allEntries.any(
+                                (e) =>
+                                    _moduleKey(e) == _moduleFilter &&
+                                    _formKey(e) == _formFilter,
+                              )) {
+                            _formFilter = null;
+                          }
+                          if (_moduleFilter != null) _showSecondary = true;
+                        });
+                      },
+                    ),
+                  ),
+                  if (forms.length > 1)
+                    SizedBox(
+                      width: dropdownWidth,
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String?>(
+                          value: _formFilter,
+                          isDense: true,
+                          isExpanded: true,
+                          hint: const Text(
+                            'All form types',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          selectedItemBuilder: (context) => [
+                            for (final form in <String?>[null, ...forms])
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  form ?? 'All form types',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          items: [
+                            const DropdownMenuItem<String?>(
+                              value: null,
+                              child: Text(
+                                'All form types',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            ...forms.map(
+                              (form) => DropdownMenuItem<String?>(
+                                value: form,
+                                child: Text(
+                                  form,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (value) {
+                            setState(() {
+                              _formFilter = value;
+                              _page = 1;
+                              if (value != null) _showSecondary = true;
+                            });
+                          },
                         ),
                       ),
-                    ],
-                    onChanged: (value) {
-                      setState(() {
-                        _formFilter = value;
-                        _page = 1;
-                        if (value != null) _showSecondary = true;
-                      });
-                    },
-                  ),
-                ),
-            ],
+                    ),
+                ],
+              );
+            },
           ),
         ],
       ],

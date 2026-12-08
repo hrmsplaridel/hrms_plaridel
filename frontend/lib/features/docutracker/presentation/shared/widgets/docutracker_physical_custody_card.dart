@@ -1,7 +1,73 @@
 import 'package:flutter/material.dart';
 
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_document_detail_ui.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_permission_reason_label.dart';
+
+String physicalQrLabelStatus(bool active) =>
+    active ? 'Active' : 'No active label';
+
+String physicalStatusLabel(Object? status) {
+  switch (status?.toString()) {
+    case 'received':
+      return 'Received';
+    case 'awaiting_receipt':
+      return 'Awaiting receipt';
+    case null:
+    case '':
+      return 'No pending transfer';
+    default:
+      return status.toString();
+  }
+}
+
+String physicalReceiptGateLabel({
+  required bool gateActive,
+  required bool received,
+}) {
+  if (gateActive) return 'Waiting for the original';
+  if (received) return 'Cleared';
+  return 'Not waiting';
+}
+
+List<String> physicalCustodyDetailLines(Map<String, dynamic> summary) {
+  final status = summary['physical_status'];
+  final received = status == 'received';
+  final gateActive = summary['receipt_gate_active'] == true;
+  final message = gateActive
+      ? docuTrackerPhysicalReceiptRequiredMessage
+      : summary['custody_message']?.toString();
+  return [
+    'Digital status: ${summary['digital_status'] ?? '—'}',
+    'Physical status: ${physicalStatusLabel(status)}',
+    'Last confirmed custodian: ${summary['last_confirmed_custodian_name'] ?? 'Not confirmed'}',
+    if (summary['received_at'] != null)
+      'Receipt date and time: ${summary['received_at']}',
+    'Expected destination: ${summary['expected_destination_name'] ?? 'Not assigned'}',
+    'QR label: ${physicalQrLabelStatus(summary['qr_label_active'] == true)}',
+    'Designated receivers: ${physicalReceiverNames(summary['designated_receiver_names'])}',
+    'Dispatched: ${summary['dispatched_at'] ?? '—'}',
+    'Physical receipt deadline: ${summary['expected_receipt_at'] ?? '—'}',
+    'Receipt gate: ${physicalReceiptGateLabel(gateActive: gateActive, received: received)}',
+    if (message != null && message.isNotEmpty) message,
+    if (summary['signature_required'] == true)
+      summary['signature_complete'] == true
+          ? 'Required signature: Complete'
+          : 'Required signature: Still needed',
+    if (summary['release_required'] == true) 'Release: Still required',
+  ];
+}
+
+String physicalReceiverNames(Object? names) {
+  final values = names is List
+      ? names
+            .map((name) => name.toString().trim())
+            .where((name) => name.isNotEmpty)
+      : const Iterable<String>.empty();
+  final joined = values.join(', ');
+  return joined.isEmpty ? 'Not assigned' : joined;
+}
 
 /// Shows physical custody separately from the digital workflow status.
 class DocuTrackerPhysicalCustodyCard extends StatefulWidget {
@@ -51,23 +117,19 @@ class _DocuTrackerPhysicalCustodyCardState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Digital status: ${summary['digital_status'] ?? '—'}'),
-            Text(
-              'Physical status: ${summary['physical_status'] ?? 'No pending transfer'}',
-            ),
-            Text(
-              'Last confirmed custodian: ${summary['last_confirmed_custodian_name'] ?? 'Not confirmed'}',
-            ),
-            Text(
-              'Expected destination: ${summary['expected_destination_name'] ?? 'Not assigned'}',
-            ),
-            Text('Dispatched: ${summary['dispatched_at'] ?? '—'}'),
-            Text(
-              'Physical receipt deadline: ${summary['expected_receipt_at'] ?? '—'}',
-            ),
-            Text(
-              'Receipt gate: ${summary['receipt_gate_active'] == true ? 'Waiting for the original' : 'Not waiting'}',
-            ),
+            for (final line in physicalCustodyDetailLines(summary)) Text(line),
+            if (summary['receipt_gate_active'] == true)
+              TextButton(
+                key: const Key('custody-card-receive-physical'),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const DocuTrackerReceivePhysicalScreen(),
+                    ),
+                  );
+                },
+                child: const Text('Receive Physical'),
+              ),
             if (summary['incident'] is Map)
               Text(
                 'Incident: ${(summary['incident'] as Map)['problem'] ?? ''}',

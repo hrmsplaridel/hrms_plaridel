@@ -474,6 +474,21 @@ class _DocuTrackerWorkflowEditorScreenState
             '$stepLabel must include a department scope for selected users.',
           );
         }
+        if (s.requiresPhysicalReceipt &&
+            s.assigneeSource == 'specific_users' &&
+            userIds.isEmpty &&
+            !usesDynamicDepartmentAssignees) {
+          errors.add(
+            '$stepLabel requires physical receipt but has no designated receiver.',
+          );
+        }
+        if (s.requiresPhysicalReceipt &&
+            s.assigneeSource == 'department_reviewers' &&
+            (s.departmentId ?? '').trim().isEmpty) {
+          errors.add(
+            '$stepLabel needs a destination department before physical receipt can be published.',
+          );
+        }
       }
 
       if (s.assigneeType.trim().toLowerCase() == 'department' &&

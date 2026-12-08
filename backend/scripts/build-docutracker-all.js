@@ -48,6 +48,7 @@ const postSections = [
   ["37 - DOCUMENT PRINTED FORM SNAPSHOT (per-document freeze)", "migrate-docutracker-document-print-form-snapshot-v1.sql"],
   ["38 - PHYSICAL CUSTODY (QR, receiving, chain of custody)", "migrate-docutracker-physical-custody-v1.sql"],
   ["39 - PHYSICAL RECOVERY (missing, disputed, redispatch, overdue)", "migrate-docutracker-physical-recovery-v1.sql"],
+  ["40 - PHYSICAL CUSTODY ACCESS (permission actions, no seeded grants)", "migrate-docutracker-physical-access-v1.sql"],
 ];
 
 function readBody(file) {
@@ -114,10 +115,10 @@ const applyOnceOut = `-- =======================================================
 ${applyOnceBody}
 `;
 
-// --- Phase 3: post production hardening (10-39)
+// --- Phase 3: post production hardening (10-40)
 const postToc = postSections.map(([t]) => t);
 const postOut = buildRollup({
-  title: "HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-39)",
+  title: "HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-40)",
   descriptionLines: [
     "PREREQUISITE: phase 1 complete AND docutracker-install-production-hardening-apply-once.sql applied.",
     "Section 10 drops/replaces *_prod_v1 status constraints created in production hardening.",
@@ -146,6 +147,7 @@ const postOut = buildRollup({
     "Section 37 freezes each document's printed form so later type-layout edits do not rewrite old documents.",
     "Section 38 adds physical handoffs, QR token hashes, receiving exceptions, and the physical receipt gate.",
     "Section 39 adds physical recovery events, incident problems, a replacement-document link, and the physical_missing notification.",
+    "Section 40 adds physical custody permission actions without seeding grants or denials.",
   ],
   tocLines: postToc,
   sections: postSections,
@@ -161,7 +163,7 @@ const orchestratorOut = `-- ====================================================
 -- This file uses psql \\ir (include relative to this file) to run, in order:
 --   1) docutracker-install-core.sql                    (sections 01-08)
 --   2) docutracker-install-production-hardening-apply-once.sql
---   3) docutracker-install-post-production-hardening.sql (sections 10-39)
+--   3) docutracker-install-post-production-hardening.sql (sections 10-40)
 --
 -- USAGE (from repo root; path must point at this file - \\ir resolves next to it):
 --   psql -d hrms_plaridel -v ON_ERROR_STOP=1 -f backend/scripts/migrations/docutracker/docutracker-install-all-in-order.sql
@@ -175,7 +177,7 @@ const orchestratorOut = `-- ====================================================
 \\ir docutracker-install-core.sql
 \\echo 'DocuTracker phase 2/3: production hardening (apply once)...'
 \\ir docutracker-install-production-hardening-apply-once.sql
-\\echo 'DocuTracker phase 3/3: post production hardening (10-39)...'
+\\echo 'DocuTracker phase 3/3: post production hardening (10-40)...'
 \\ir docutracker-install-post-production-hardening.sql
 \\echo 'DocuTracker install finished.'
 `;

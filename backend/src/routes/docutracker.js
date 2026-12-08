@@ -1949,6 +1949,10 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
       if (s.assignee_type === 'department' && !s.department_id) {
         return res.status(400).json({ error: `Department step ${s.step_order} must include department_id.` });
       }
+      const physicalIssue = physicalCustody.physicalReceiptConfigurationError(s);
+      if (physicalIssue) {
+        return res.status(400).json({ error: physicalIssue });
+      }
     }
 
     const client = await pool.connect();
@@ -2013,6 +2017,16 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
             department_id: deptId,
           });
         }
+      }
+
+      const physicalReceiptError = await physicalCustody.assertPublishablePhysicalReceipt(
+        client,
+        normalizedSteps,
+        document_type,
+      );
+      if (physicalReceiptError) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: physicalReceiptError });
       }
 
       const nextVersionRes = await client.query(
@@ -3060,6 +3074,14 @@ function sendPhysicalError(res, error, logLabel) {
     error: status >= 500 ? 'Could not update physical custody.' : error.message,
   });
 }
+
+router.get('/physical-handoffs/department', protect, async (req, res) => {
+  try {
+    return res.json({ handoffs: await physicalCustody.listDepartmentCustody(pool, req.user) });
+  } catch (error) {
+    return sendPhysicalError(res, error, '[docutracker physical department]');
+  }
+});
 
 router.get('/physical-handoffs/pending', protect, async (req, res) => {
   try {

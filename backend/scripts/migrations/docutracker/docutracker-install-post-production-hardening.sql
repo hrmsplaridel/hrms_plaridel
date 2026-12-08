@@ -1,5 +1,5 @@
 -- =============================================================================
--- HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-39)
+-- HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-40)
 -- =============================================================================
 -- PREREQUISITE: phase 1 complete AND docutracker-install-production-hardening-apply-once.sql applied.
 -- Section 10 drops/replaces *_prod_v1 status constraints created in production hardening.
@@ -28,6 +28,7 @@
 -- Section 37 freezes each document's printed form so later type-layout edits do not rewrite old documents.
 -- Section 38 adds physical handoffs, QR token hashes, receiving exceptions, and the physical receipt gate.
 -- Section 39 adds physical recovery events, incident problems, a replacement-document link, and the physical_missing notification.
+-- Section 40 adds physical custody permission actions without seeding grants or denials.
 --
 -- TABLE OF CONTENTS
 --   10 - STATUS SEMANTICS V2 (drop forwarded as document status)
@@ -60,6 +61,7 @@
 --   37 - DOCUMENT PRINTED FORM SNAPSHOT (per-document freeze)
 --   38 - PHYSICAL CUSTODY (QR, receiving, chain of custody)
 --   39 - PHYSICAL RECOVERY (missing, disputed, redispatch, overdue)
+--   40 - PHYSICAL CUSTODY ACCESS (permission actions, no seeded grants)
 --
 -- =============================================================================
 
@@ -19418,5 +19420,32 @@ ALTER TABLE docutracker_notifications
     'physical_receipt_overdue', 'physical_exception_reported', 'physical_exception_decided',
     'physical_disputed', 'physical_missing'
   ));
+
+COMMIT;
+
+
+-- #############################################################################
+-- 40 - PHYSICAL CUSTODY ACCESS (permission actions, no seeded grants)
+-- Source file: migrate-docutracker-physical-access-v1.sql
+-- #############################################################################
+
+-- Migration 40: physical custody System Access actions.
+-- Extends the permission action check only. Existing rows are unchanged.
+-- No grants or denials are seeded. A missing row keeps relationship behavior.
+
+BEGIN;
+
+ALTER TABLE docutracker_permissions
+  DROP CONSTRAINT IF EXISTS docutracker_permissions_action_check_prod_v1;
+ALTER TABLE docutracker_permissions
+  ADD CONSTRAINT docutracker_permissions_action_check_prod_v1
+  CHECK (action IN (
+    'view', 'create', 'create_draft', 'submit', 'download', 'edit', 'delete',
+    'forward', 'approve', 'reject', 'return', 'release',
+    'receive_physical', 'report_physical_incident', 'resolve_physical_incident',
+    'redispatch_physical', 'reissue_physical_qr', 'view_department_custody'
+  )) NOT VALID;
+ALTER TABLE docutracker_permissions
+  VALIDATE CONSTRAINT docutracker_permissions_action_check_prod_v1;
 
 COMMIT;

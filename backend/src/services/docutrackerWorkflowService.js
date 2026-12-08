@@ -5,6 +5,7 @@ const { resolveActiveMayor } = require('./officialSignatoryService');
 const { ensureTrainingDailyReportColumns } = require('../utils/trainingDailyReportSchema');
 const {
   GENERAL_PERMISSION_ACTIONS,
+  PHYSICAL_CUSTODY_ACTIONS,
   RELEASE_ACTION,
 } = require('./docutrackerSystemAccessActions');
 const {
@@ -1955,8 +1956,11 @@ async function canUserPerformDocumentAction(client, { user, document, action }) 
   ) {
     return false;
   }
+  if (PHYSICAL_CUSTODY_ACTIONS.includes(action)) return false;
   const relationship = getRelationshipFlags(document, user);
-  if (relationship.isAdmin && !WORKFLOW_STEP_ACTIONS.has(action)) return true;
+  if (relationship.isAdmin && !WORKFLOW_STEP_ACTIONS.has(action) && action !== RELEASE_ACTION) {
+    return true;
+  }
 
   const status = normalizeStatus(document.status);
   const isWip = isDraftOrWipDocument(document, status);
@@ -2111,7 +2115,8 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
   if (
     relationship.isAdmin &&
     !WORKFLOW_STEP_ACTIONS.has(canonicalAction) &&
-    canonicalAction !== RELEASE_ACTION
+    canonicalAction !== RELEASE_ACTION &&
+    !PHYSICAL_CUSTODY_ACTIONS.includes(canonicalAction)
   ) {
     return {
       scope: scopeType,
@@ -2161,7 +2166,10 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
           ? 'not_assigned_to_step'
           : !allowedByAssignedRule
               ? 'assigned_but_action_not_allowed'
-              : 'blocked_by_workflow_rule';
+              : document.physical_receipt_gate_handoff_id
+                  && TRANSITION_ALLOWED_FROM[canonicalAction]?.has(normalizeStatus(document.status))
+                  ? 'physical_receipt_required'
+                  : 'blocked_by_workflow_rule';
     return {
       scope: scopeType,
       action: canonicalAction,
@@ -2900,10 +2908,78 @@ function previousStepFromConfig(config, currentStep) {
   return null;
 }
 
-async function transitionDocument(pool, user, documentId, action, payload = {}) {
-  const client = await pool.connect();
+/**
+ * Whether this user may approve the document's stored workflow step.
+ * Final-step eligibility comes from that version's next enabled step.
+ * A physical-receipt gate is ignored here so a combined receipt can decide
+ * before it clears the gate. This does not grant approval.
+ */
+async function describePhysicalApproval(client, user, document) {
+  const blocked = {
+    final_step: false,
+    can_approve: false,
+    approval_block: 'not_reviewer',
+    signature_required: false,
+    signature_complete: true,
+    release_follows_approval: false,
+  };
+  if (!document?.id || !user?.id || document.source_module) return blocked;
+  const config = await getRoutingConfig(
+    client,
+    document.document_type,
+    document.workflow_version || null,
+  );
+  const steps = parseSteps(config?.steps || []);
+  const stepOrder = Number(document.current_step || 1);
+  const current = getStepByOrder(steps, stepOrder);
+  const next = nextStepFromConfig(config, stepOrder);
+  const finalStep = Boolean(current) && !next;
+  const signatureRequired = current?.requires_signature === true;
+  const signatureComplete = !signatureRequired || await hasUserSignedDocument(client, {
+    documentId: document.id,
+    userId: user.id,
+  });
+  const assignee = await getWorkflowStepAssigneeRecord(client, {
+    document,
+    userId: user.id,
+  });
+  const actionAllowed = assigneeAllowsAction(assignee, 'approve');
+  const status = normalizeStatus(document.status);
+  const statusOk = TRANSITION_ALLOWED_FROM.approve.has(status);
+  let mayorBlocked = false;
+  if (
+    finalStep
+    && MAYOR_FINAL_AUTHORITY_TYPES.has(String(document.document_type || ''))
+  ) {
+    const memoFinal = await isMayorFinalApproval(client, { document, config });
+    if (memoFinal) mayorBlocked = !(await isActiveMayor(client, user.id));
+  }
+  let approvalBlock = null;
+  if (!statusOk) approvalBlock = 'status';
+  else if (!actionAllowed) approvalBlock = 'not_reviewer';
+  else if (!signatureComplete) approvalBlock = 'signature';
+  else if (mayorBlocked) approvalBlock = 'mayor';
+  const releaseFollows = finalStep
+    ? await typeRequiresRelease(client, document.document_type)
+    : false;
+  return {
+    final_step: finalStep,
+    can_approve: approvalBlock == null,
+    approval_block: approvalBlock,
+    signature_required: signatureRequired,
+    signature_complete: signatureComplete,
+    release_follows_approval: releaseFollows,
+  };
+}
+
+async function transitionDocument(pool, user, documentId, action, payload = {}, options = {}) {
+  const joined = options.joinTransaction === true;
+  if (joined && !options.client) {
+    throw validationError('A joined workflow transition requires the current database client.');
+  }
+  const client = joined ? options.client : await pool.connect();
   try {
-    await client.query('BEGIN');
+    if (!joined) await client.query('BEGIN');
     const docRes = await client.query(
       'SELECT * FROM docutracker_documents WHERE id = $1 FOR UPDATE',
       [documentId]
@@ -2939,7 +3015,7 @@ async function transitionDocument(pool, user, documentId, action, payload = {}) 
         if (previous.actor_id && previous.actor_id !== user.id) {
           throw forbiddenError('Idempotency key already used by a different actor');
         }
-        await client.query('COMMIT');
+        if (!joined) await client.query('COMMIT');
         return previous.response_payload || mapDocumentRow(doc);
       }
     }
@@ -3473,13 +3549,14 @@ async function transitionDocument(pool, user, documentId, action, payload = {}) 
     }
 
 
-    await client.query('COMMIT');
+    if (!joined) await client.query('COMMIT');
     return mapDocumentRow(updated);
   } catch (error) {
+    if (joined) throw error;
     await client.query('ROLLBACK');
     throw wrapDatabaseError(error, 'Unable to process workflow transition due to a database error');
   } finally {
-    client.release();
+    if (!joined) client.release();
   }
 }
 
@@ -3885,6 +3962,7 @@ module.exports = {
   mapSourceStatusToDocuTracker,
   isReviewedSourceCompletion,
   getRoleVariants,
+  fetchPermissionRows,
   permissionPriority,
   resolvePermissionDecisionFromRows,
   resolveUserSpecificPermissionFromRows,
@@ -3908,6 +3986,7 @@ module.exports = {
   getDocumentBundle,
   createDocument,
   deleteOwnDraft,
+  describePhysicalApproval,
   transitionDocument,
   insertNotificationIfNotRecent,
   updateDocumentMetadata,
