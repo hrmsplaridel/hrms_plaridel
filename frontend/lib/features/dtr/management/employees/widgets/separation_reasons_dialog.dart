@@ -61,8 +61,9 @@ class _SeparationReasonsDialogState extends State<SeparationReasonsDialog> {
     }
   }
 
-  void _showMessage(String text) =>
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+  void _showMessage(String text) => ScaffoldMessenger.maybeOf(
+    context,
+  )?.showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _add() async {
     final label = _label.text.trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -113,41 +114,124 @@ class _SeparationReasonsDialogState extends State<SeparationReasonsDialog> {
   @override
   Widget build(BuildContext context) {
     final mobile = MediaQuery.sizeOf(context).width < 600;
-    return AlertDialog(
+    return Dialog(
+      backgroundColor: AppTheme.dashPanelOf(context),
+      surfaceTintColor: Colors.transparent,
       insetPadding: EdgeInsets.symmetric(
         horizontal: mobile ? 12 : 40,
         vertical: 24,
       ),
-      title: const Text('Separation reasons'),
-      content: SizedBox(
-        width: 520,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 720),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Reasons offered when ending employment. Turn a reason off to '
-              'hide it from new separations; employees who already have it keep it.',
-              style: TextStyle(
-                color: AppTheme.dashTextSecondaryOf(context),
-                fontSize: AppTheme.smallSize,
+            _buildHeader(),
+            Divider(height: 1, color: AppTheme.dashHairlineOf(context)),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.all(mobile ? 16 : 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildAddForm(mobile),
+                    const SizedBox(height: 24),
+                    _buildList(),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 16),
-            _buildAddForm(mobile),
-            const SizedBox(height: 16),
-            Flexible(child: _buildList()),
+            Divider(height: 1, color: AppTheme.dashHairlineOf(context)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Done'),
+                ),
+              ),
+            ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
     );
   }
+
+  Widget _buildHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 18, 12, 16),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: AppTheme.primaryNavy.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(Icons.rule_rounded, color: AppTheme.primaryNavy),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Separation reasons',
+                style: TextStyle(
+                  color: AppTheme.dashTextPrimaryOf(context),
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Choices shown when ending employment. Hidden reasons stay on '
+                'employees who already have them.',
+                style: TextStyle(
+                  color: AppTheme.dashTextSecondaryOf(context),
+                  fontSize: 13,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: 'Close',
+          onPressed: () => Navigator.of(context).pop(),
+          icon: Icon(
+            Icons.close_rounded,
+            color: AppTheme.dashTextSecondaryOf(context),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _sectionLabel(String text, {Widget? trailing}) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              color: AppTheme.dashTextPrimaryOf(context),
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        ?trailing,
+      ],
+    ),
+  );
 
   Widget _buildAddForm(bool mobile) {
     final field = TextField(
@@ -155,128 +239,277 @@ class _SeparationReasonsDialogState extends State<SeparationReasonsDialog> {
       controller: _label,
       enabled: !_saving,
       maxLength: 60,
-      decoration: InputDecoration(
-        labelText: 'New reason',
-        errorText: _labelError,
-        counterText: '',
-      ),
+      textCapitalization: TextCapitalization.sentences,
+      decoration: AppTheme.dashInputDecoration(
+        context,
+        labelText: 'Reason name',
+        hintText: 'e.g. Dropped from the rolls',
+        radius: 8,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
+      ).copyWith(errorText: _labelError, counterText: ''),
       onSubmitted: (_) => _add(),
     );
-    final button = FilledButton(
+    final button = FilledButton.icon(
       onPressed: _saving ? null : _add,
-      child: const Text('Add'),
+      icon: _saving
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.add_rounded, size: 20),
+      label: const Text('Add'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(96, 46),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (mobile) ...[
-          field,
-          const SizedBox(height: 8),
-        ] else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: field),
-              const SizedBox(width: 12),
-              Padding(padding: const EdgeInsets.only(top: 8), child: button),
-            ],
-          ),
-        CheckboxListTile(
-          key: const Key('separation_reason_allows_return'),
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          value: _allowsReturn,
-          onChanged: _saving
-              ? null
-              : (v) => setState(() => _allowsReturn = v ?? true),
-          title: const Text('Employee can return to service'),
+    return Material(
+      color: AppTheme.dashMutedSurfaceOf(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppTheme.dashHairlineOf(context)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _sectionLabel('Add a reason'),
+            if (mobile)
+              field
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: field),
+                  const SizedBox(width: 12),
+                  button,
+                ],
+              ),
+            const SizedBox(height: 4),
+            CheckboxListTile(
+              key: const Key('separation_reason_allows_return'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _allowsReturn,
+              onChanged: _saving
+                  ? null
+                  : (v) => setState(() => _allowsReturn = v ?? true),
+              title: Text(
+                'Employee can return to service',
+                style: TextStyle(
+                  color: AppTheme.dashTextPrimaryOf(context),
+                  fontSize: 14,
+                ),
+              ),
+              subtitle: Text(
+                'Untick for final reasons such as Deceased.',
+                style: TextStyle(
+                  color: AppTheme.dashTextSecondaryOf(context),
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            if (mobile) ...[const SizedBox(height: 8), button],
+          ],
         ),
-        if (mobile) button,
-      ],
+      ),
     );
   }
+
+  Widget _badge(String text, Color color, IconData icon) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: color),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _buildList() {
     if (_loading) {
       return Column(
-        mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < 4; i++)
             const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: SkeletonBone(height: 40),
+              padding: EdgeInsets.only(bottom: 8),
+              child: SkeletonBone(height: 60, borderRadius: 10),
             ),
         ],
       );
     }
     if (_loadError != null) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(_loadError!, textAlign: TextAlign.center),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _load,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Retry'),
-          ),
-        ],
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.dashHairlineOf(context)),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              Icons.cloud_off_rounded,
+              color: AppTheme.dashTextSecondaryOf(context),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _loadError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.dashTextSecondaryOf(context)),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ],
+        ),
       );
     }
     final reasons = _reasons;
-    if (reasons.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Text('No reasons yet. Add the first one above.'),
-      );
-    }
-    return ListView.separated(
-      shrinkWrap: true,
-      itemCount: reasons.length,
-      separatorBuilder: (_, _) =>
-          Divider(height: 1, color: AppTheme.dashHairlineOf(context)),
-      itemBuilder: (context, index) {
-        final reason = reasons[index];
-        final busy = _busy.contains(reason.code);
-        final notes = [
-          if (!reason.allowsReturn) 'Final, no return',
-          if (!reason.isEnabled) 'Hidden',
-        ];
-        return ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(
-            reason.label,
-            style: TextStyle(
-              color: reason.isEnabled
-                  ? AppTheme.dashTextPrimaryOf(context)
-                  : AppTheme.dashTextSecondaryOf(context),
+    final hidden = reasons.where((r) => !r.isEnabled).length;
+    final dark = AppTheme.dashIsDark(context);
+    final finalColor = dark ? const Color(0xFFEF9A9A) : const Color(0xFFC62828);
+    final returnColor = dark
+        ? const Color(0xFFA5D6A7)
+        : const Color(0xFF2E7D32);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionLabel(
+          'Reasons (${reasons.length})',
+          trailing: hidden == 0
+              ? null
+              : Text(
+                  '$hidden hidden',
+                  style: TextStyle(
+                    color: AppTheme.dashTextSecondaryOf(context),
+                    fontSize: 12,
+                  ),
+                ),
+        ),
+        if (reasons.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              'No reasons yet. Add the first one above.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.dashTextSecondaryOf(context)),
             ),
           ),
-          subtitle: notes.isEmpty ? null : Text(notes.join(' · ')),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: 'Rename ${reason.label}',
-                onPressed: busy ? null : () => _rename(reason),
-                icon: const Icon(Icons.edit_outlined),
-              ),
-              Tooltip(
-                message: reason.isEnabled
-                    ? 'Hide ${reason.label}'
-                    : 'Show ${reason.label}',
-                child: Switch(
-                  key: Key('separation_reason_enabled_${reason.code}'),
-                  value: reason.isEnabled,
-                  onChanged: busy
-                      ? null
-                      : (v) => _update(reason.code, {'is_enabled': v}),
-                ),
-              ),
-            ],
+        for (final reason in reasons)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _buildReasonRow(reason, finalColor, returnColor),
           ),
-        );
-      },
+      ],
+    );
+  }
+
+  Widget _buildReasonRow(
+    EmploymentStatusOption reason,
+    Color finalColor,
+    Color returnColor,
+  ) {
+    final busy = _busy.contains(reason.code);
+    final secondary = AppTheme.dashTextSecondaryOf(context);
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 150),
+      opacity: reason.isEnabled ? 1 : 0.6,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        decoration: BoxDecoration(
+          color: reason.isEnabled
+              ? AppTheme.dashPanelOf(context)
+              : AppTheme.dashMutedSurfaceOf(context),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppTheme.dashHairlineOf(context)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    reason.label,
+                    style: TextStyle(
+                      color: AppTheme.dashTextPrimaryOf(context),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      reason.allowsReturn
+                          ? _badge(
+                              'Can return',
+                              returnColor,
+                              Icons.replay_rounded,
+                            )
+                          : _badge(
+                              'Final, no return',
+                              finalColor,
+                              Icons.block_rounded,
+                            ),
+                      if (!reason.isEnabled)
+                        _badge(
+                          'Hidden',
+                          secondary,
+                          Icons.visibility_off_outlined,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Rename ${reason.label}',
+              onPressed: busy ? null : () => _rename(reason),
+              icon: Icon(Icons.edit_outlined, color: secondary),
+            ),
+            Tooltip(
+              message: reason.isEnabled
+                  ? 'Hide ${reason.label}'
+                  : 'Show ${reason.label}',
+              child: Switch(
+                key: Key('separation_reason_enabled_${reason.code}'),
+                value: reason.isEnabled,
+                onChanged: busy
+                    ? null
+                    : (v) => _update(reason.code, {'is_enabled': v}),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

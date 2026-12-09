@@ -24,6 +24,7 @@ import 'package:hrms_plaridel/features/dtr/attendance/data/repositories/biometri
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_list_request_guard.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_profile_update_fields.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employment_status_options.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/widgets/end_employment_dialog.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/widgets/separation_reasons_dialog.dart';
 import 'package:hrms_plaridel/features/dtr/reports/data/dtr_share.dart';
 import 'package:hrms_plaridel/core/theme/app_theme.dart';
@@ -2527,8 +2528,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
   Future<void> _confirmEndEmployment(_EmployeeProfile profile) async {
     await EmploymentStatusCatalog.load();
     if (!mounted) return;
-    var reasons = EmploymentStatusCatalog.selectableSeparationReasons();
-    if (reasons.isEmpty) {
+    if (EmploymentStatusCatalog.selectableSeparationReasons().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Add a separation reason before ending employment.'),
@@ -2536,112 +2536,12 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       );
       return;
     }
-    String status = reasons.first.code;
-    DateTime? lastDay;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final decision = await showDialog<({String status, DateTime lastDay})>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: const Text('End employment'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(profile.fullName),
-                const SizedBox(height: 16),
-                // Rebuilt when the reason list changes so the value stays valid.
-                KeyedSubtree(
-                  key: ValueKey(reasons.map((r) => '${r.code}:${r.label}').join('|')),
-                  child: DropdownButtonFormField<String>(
-                    key: const Key('end_employment_reason'),
-                    initialValue: status,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Reason'),
-                    items: [
-                      for (final reason in reasons)
-                        DropdownMenuItem(
-                          value: reason.code,
-                          child: Text(reason.label),
-                        ),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) update(() => status = value);
-                    },
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: () async {
-                      await showSeparationReasonsDialog(ctx);
-                      final next =
-                          EmploymentStatusCatalog.selectableSeparationReasons();
-                      if (next.isEmpty) return;
-                      update(() {
-                        reasons = next;
-                        if (!next.any((r) => r.code == status)) {
-                          status = next.first.code;
-                        }
-                      });
-                    },
-                    icon: const Icon(Icons.tune_rounded, size: 18),
-                    label: const Text('Manage reasons'),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final hireDate = profile.dateHired;
-                    final hired = hireDate == null
-                        ? null
-                        : DateTime(hireDate.year, hireDate.month, hireDate.day);
-                    final firstDate =
-                        hired != null && hired.isAfter(DateTime(1900))
-                        ? hired
-                        : DateTime(1900);
-                    if (firstDate.isAfter(today)) return;
-                    final picked = await showDatePicker(
-                      context: ctx,
-                      initialDate: lastDay ?? today,
-                      firstDate: firstDate,
-                      lastDate: today,
-                    );
-                    if (picked != null) update(() => lastDay = picked);
-                  },
-                  icon: const Icon(Icons.event_outlined),
-                  label: Text(
-                    lastDay == null
-                        ? 'Select last day of service'
-                        : _employeeDateText(lastDay!),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Login will be disabled and assignments will end on this date. Earlier attendance and leave history will remain.',
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: lastDay == null
-                  ? null
-                  : () => Navigator.of(
-                      ctx,
-                    ).pop((status: status, lastDay: lastDay!)),
-              child: const Text('End employment'),
-            ),
-          ],
-        ),
-      ),
+    final assignment = profile.assignmentDisplay;
+    final decision = await showEndEmploymentDialog(
+      context,
+      employeeName: profile.fullName,
+      subtitle: assignment == '—' ? null : assignment,
+      dateHired: profile.dateHired,
     );
     if (decision == null || !mounted) return;
     try {
