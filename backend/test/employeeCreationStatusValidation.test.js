@@ -11,6 +11,8 @@ const valid = {
   password: 'StrongPass12!',
 };
 
+const KNOWN_STATUSES = ['active', 'inactive', 'resigned', 'retired', 'terminated', 'deceased', 'contract_expired', 'awol'];
+
 async function create(body) {
   const queries = [];
   let connections = 0;
@@ -38,7 +40,14 @@ async function create(body) {
     withMockedModule('../src/config/db', {
       pool: {
         async connect() { connections++; return client; },
-        async query() { throw new Error('Creation must use its transaction client'); },
+        async query(sql, params = []) {
+          // Only the status lookup may run before the creation transaction.
+          if (sql.includes('FROM employment_statuses')) {
+            return { rows: KNOWN_STATUSES.includes(params[0])
+              ? [{ code: params[0], kind: 'x', allows_return: true, is_enabled: true }] : [] };
+          }
+          throw new Error('Creation must use its transaction client');
+        },
       },
     }),
     withMockedModule('bcrypt', {
@@ -83,11 +92,11 @@ for (const status of ['resgined', 'unknown', '', '  ', 'ACTIVE', ' active ', nul
   });
 }
 
-for (const status of [undefined, 'active', 'inactive', 'resigned', 'retired', 'terminated', 'deceased', 'contract_expired']) {
+for (const status of [undefined, 'active', 'inactive', 'resigned', 'retired', 'terminated', 'deceased', 'contract_expired', 'awol']) {
   test(`account creation preserves ${status === undefined ? 'omitted status active default' : status}`, async () => {
     const body = { ...valid };
     if (status !== undefined) body.employment_status = status;
-    if (['resigned', 'retired', 'terminated', 'deceased', 'contract_expired'].includes(status)) body.separation_date = '2021-01-01';
+    if (['resigned', 'retired', 'terminated', 'deceased', 'contract_expired', 'awol'].includes(status)) body.separation_date = '2021-01-01';
     const { res, queries, hashes, emails } = await create(body);
     const expectedStatus = status ?? 'active';
     const active = expectedStatus === 'active';

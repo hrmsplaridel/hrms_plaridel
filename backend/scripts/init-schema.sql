@@ -35,6 +35,29 @@ $$ LANGUAGE plpgsql;
 -- =========================================
 -- USERS / EMPLOYEES
 -- =========================================
+-- Employment statuses: active/inactive plus admin-managed separation reasons.
+CREATE TABLE IF NOT EXISTS employment_statuses (
+  code TEXT PRIMARY KEY CHECK (code ~ '^[a-z][a-z0-9_]{1,39}$'),
+  label TEXT NOT NULL CHECK (char_length(btrim(label)) BETWEEN 2 AND 60),
+  kind TEXT NOT NULL CHECK (kind IN ('active', 'inactive', 'separation')),
+  allows_return BOOLEAN NOT NULL DEFAULT true,
+  is_enabled BOOLEAN NOT NULL DEFAULT true,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS employment_statuses_label_key
+  ON employment_statuses (lower(btrim(label)));
+INSERT INTO employment_statuses (code, label, kind, allows_return, sort_order) VALUES
+  ('active', 'Active', 'active', true, 0),
+  ('inactive', 'Inactive', 'inactive', true, 1),
+  ('resigned', 'Resigned', 'separation', true, 10),
+  ('retired', 'Retired', 'separation', true, 20),
+  ('terminated', 'Terminated', 'separation', true, 30),
+  ('deceased', 'Deceased', 'separation', false, 40),
+  ('contract_expired', 'Contract expired', 'separation', true, 50)
+ON CONFLICT (code) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS users (
   attendance_tracking_start_date DATE,
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -69,7 +92,7 @@ CREATE TABLE IF NOT EXISTS users (
   salary_grade TEXT,
   date_hired DATE,
   employment_status TEXT DEFAULT 'active'
-    CHECK (employment_status IN ('active', 'inactive', 'resigned', 'retired', 'terminated', 'deceased', 'contract_expired')),
+    CONSTRAINT users_employment_status_fkey REFERENCES employment_statuses(code),
   leave_credit_eligible BOOLEAN NOT NULL DEFAULT true,
   separation_date DATE,
   leave_credit_eligible_until DATE,
@@ -134,7 +157,7 @@ CREATE TABLE IF NOT EXISTS employee_service_returns (
   separated_on DATE NOT NULL,
   returned_on DATE NOT NULL,
   prior_employment_status TEXT NOT NULL
-    CHECK (prior_employment_status IN ('resigned', 'retired', 'terminated', 'contract_expired')),
+    CONSTRAINT employee_service_returns_prior_employment_status_fkey REFERENCES employment_statuses(code),
   leave_credit_eligible BOOLEAN NOT NULL,
   reason TEXT NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 5 AND 2000),
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,

@@ -23,6 +23,23 @@ test('deceased account cannot be reactivated or reclassified to bypass return re
   assert.equal(unchanged.changed, false);
 });
 
+test('a reason marked as not allowing return locks the account like deceased', async () => {
+  const db = { query: async () => ({ rowCount: 1, rows: [targetRow({
+    employment_status: 'dropped_from_rolls', is_active: false,
+    status_allows_return: false, status_label: 'Dropped from rolls',
+  })] }) };
+  await assert.rejects(lockAndValidateAccountTransition(db, { actorId: OTHER_ADMIN_ID, targetId: ADMIN_ID, nextEmploymentStatus: 'active' }),
+    error => error.statusCode === 409 && /Dropped from rolls/.test(error.message));
+});
+
+test('a returnable reason does not lock the account', async () => {
+  const db = { query: async () => ({ rowCount: 1, rows: [targetRow({
+    employment_status: 'deceased', is_active: false, status_allows_return: true,
+  })] }) };
+  const result = await lockAndValidateAccountTransition(db, { actorId: OTHER_ADMIN_ID, targetId: ADMIN_ID, nextEmploymentStatus: 'resigned' });
+  assert.equal(result.changed, true);
+});
+
 function targetRow(overrides = {}) {
   return {
     id: ADMIN_ID,

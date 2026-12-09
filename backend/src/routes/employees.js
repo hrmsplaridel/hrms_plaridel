@@ -14,14 +14,18 @@ const {
   normalizeEmploymentStatus,
   accountIsActiveForEmploymentStatus,
   leaveCreditEligibleForEmploymentStatus,
+  isSeparationEmploymentStatus,
 } = require('../utils/employeeStatus');
+const {
+  EmploymentStatusError,
+  findSelectableEmploymentStatus,
+} = require('../services/employmentStatuses');
 const {
   validateCreateEmployeePayload,
   validateUpdateEmployeePayload,
   EmployeeProfileValidationError,
   validateEmploymentType,
   validateEmployeeSeparationDates,
-  SEPARATION_EMPLOYMENT_STATUSES,
 } = require('../utils/employeeAccountValidation');
 const {
   EmployeeSetupValidationError,
@@ -838,6 +842,10 @@ router.get('/:id', protect, async (req, res) => {
 router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess, async (req, res) => {
   try {
     const { email, password, first_name, full_name, last_name, role = 'employee', middle_name, suffix, sex, date_of_birth, contact_number, address, civil_status, nationality, employment_type, salary_grade, date_hired, separation_date, employment_status, biometric_user_id, leave_credit_eligible, setup } = req.body;
+    // Check the status exists first so a mistyped reason is not reported as a date error.
+    if (employment_status !== undefined) {
+      await findSelectableEmploymentStatus(pool, employment_status);
+    }
     const validationError = validateCreateEmployeePayload(req.body);
     if (validationError) {
       return res.status(400).json({ error: validationError });
@@ -872,7 +880,7 @@ router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess
         boolField(leave_credit_eligible, true)
       );
     const leaveCreditEligibleUntil =
-      SEPARATION_EMPLOYMENT_STATUSES.has(normalizedEmploymentStatus) &&
+      isSeparationEmploymentStatus(normalizedEmploymentStatus) &&
       boolField(leave_credit_eligible, true)
         ? separation_date
         : null;
@@ -1005,7 +1013,7 @@ router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess
       ...(skipAccountEmail ? {} : { temporary_password: temporaryPassword }),
     });
   } catch (err) {
-    if (err instanceof EmployeeSetupValidationError) {
+    if (err instanceof EmployeeSetupValidationError || err instanceof EmploymentStatusError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
     if (err.code === '22P02' || err.code === '23503') {
@@ -1073,8 +1081,14 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     }
     const profileError = validateUpdateEmployeePayload(req.body, existingRes.rows[0]);
     if (profileError) return res.status(400).json({ error: profileError });
-    if (employment_status === 'active' && SEPARATION_EMPLOYMENT_STATUSES.has(existingRes.rows[0].employment_status)) {
+    if (employment_status === 'active' && isSeparationEmploymentStatus(existingRes.rows[0].employment_status)) {
       return res.status(409).json({ error: 'Use Return to service to reactivate a separated employee and preserve their service history.' });
+    }
+    if (typeof employment_status === 'string' && employment_status &&
+        employment_status !== existingRes.rows[0].employment_status) {
+      await findSelectableEmploymentStatus(pool, employment_status, {
+        currentCode: existingRes.rows[0].employment_status,
+      });
     }
     const employmentTypeError = validateEmploymentType(employment_type, existingRes.rows[0].employment_type);
     if (employmentTypeError) return res.status(400).json({ error: employmentTypeError });
@@ -1110,7 +1124,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     const suppliedSeparationDate = separation_date === null || separation_date === ''
       ? null
       : separation_date;
-    const effectiveSeparationDate = SEPARATION_EMPLOYMENT_STATUSES.has(
+    const effectiveSeparationDate = isSeparationEmploymentStatus(
       effectiveEmploymentStatus
     )
       ? (separation_date !== undefined
@@ -1147,7 +1161,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
       existingRes.rows[0].leave_credit_eligible !== false ||
       Boolean(existingRes.rows[0].leave_credit_eligible_until);
     const effectiveLeaveCreditEligibleUntil =
-      SEPARATION_EMPLOYMENT_STATUSES.has(effectiveEmploymentStatus) &&
+      isSeparationEmploymentStatus(effectiveEmploymentStatus) &&
       (wasEligibleForAccrual || requestedLeaveCreditEligible)
         ? effectiveSeparationDate
         : null;
@@ -1285,7 +1299,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
         nextEmploymentStatus: effectiveEmploymentStatus,
       });
       if (effectiveEmploymentStatus === 'active' &&
-          SEPARATION_EMPLOYMENT_STATUSES.has(accountTransition.previous?.employment_status)) {
+          isSeparationEmploymentStatus(accountTransition.previous?.employment_status)) {
         throw new EmployeeProfileValidationError('Use Return to service to reactivate a separated employee.', 409);
       }
       if (date_of_birth !== undefined || date_hired !== undefined) {
@@ -1314,7 +1328,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
 
       if (
         shouldUpdateSeparation &&
-        SEPARATION_EMPLOYMENT_STATUSES.has(effectiveEmploymentStatus)
+        isSeparationEmploymentStatus(effectiveEmploymentStatus)
       ) {
         await closeEmployeeAssignmentsForSeparation(
           client,
@@ -1348,7 +1362,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     invalidateAttendancePolicyCache({ employeeId: id });
     res.json({ ...result.rows[0], updated_setup: updatedSetup });
   } catch (err) {
-    if (err instanceof EmployeeProfileValidationError) {
+    if (err instanceof EmployeeProfileValidationError || err instanceof EmploymentStatusError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
     if (err instanceof EmployeeAccountSecurityError) {

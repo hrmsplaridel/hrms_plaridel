@@ -157,6 +157,9 @@ test(`ending employment (${separationStatus}) closes dated assignments and disab
           leave_credit_eligible_until: null,
         }] };
       }
+      if (String(sql).includes('FROM employment_statuses')) {
+        return { rowCount: 1, rows: [{ code: separationStatus, kind: 'separation', allows_return: true, is_enabled: true }] };
+      }
       throw new Error(`Unexpected pool query: ${sql}`);
     },
   };

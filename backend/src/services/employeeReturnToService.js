@@ -1,6 +1,7 @@
 'use strict';
 
-const { isValidIsoDate, manilaTodayDate, SEPARATION_EMPLOYMENT_STATUSES } = require('../utils/employeeAccountValidation');
+const { isValidIsoDate, manilaTodayDate } = require('../utils/employeeAccountValidation');
+const { isSeparationEmploymentStatus } = require('../utils/employeeStatus');
 const { normalizeEmployeeSetup, applyEmployeeSetup } = require('./employeeSetupTransaction');
 const { lockAndValidateAccountTransition, revokeActiveRefreshTokens } = require('./employeeAccountSecurity');
 const { invalidateAttendancePolicyCache } = require('./attendancePolicyCache');
@@ -45,7 +46,7 @@ async function returnEmployeeToService(pool, { employeeId, actorId, payload, tod
          FROM users WHERE id=$1::uuid FOR UPDATE`, [employeeId]
     )).rows[0];
     if (!previous) fail('Employee not found.', 404);
-    if (!SEPARATION_EMPLOYMENT_STATUSES.has(previous.employment_status)) fail('Only separated employees can return to service.', 409);
+    if (!isSeparationEmploymentStatus(previous.employment_status)) fail('Only separated employees can return to service.', 409);
     if (!previous.date_hired || !previous.separation_date) fail('Set valid hire and separation dates before returning this employee.', 409);
     if (payload.returned_on <= previous.separation_date) fail('Return date must be after the previous last day of service.');
     if (payload.leave_credit_eligible && ['job_order', 'contract_of_service'].includes(previous.employment_type)) {

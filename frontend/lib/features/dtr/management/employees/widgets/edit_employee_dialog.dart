@@ -830,16 +830,20 @@ class _EditEmployeeDialogState extends State<_EditEmployeeDialog> {
             items: [
               if (!_requiresSeparationDate(_profile.employmentStatus)) 'active',
               if (_profile.employmentStatus == 'inactive') 'inactive',
-              'resigned',
-              'retired',
-              'terminated',
-              'deceased',
-              'contract_expired',
+              for (final reason
+                  in EmploymentStatusCatalog.selectableSeparationReasons(
+                    keep: _profile.employmentStatus,
+                  ))
+                reason.code,
             ].map((o) => DropdownMenuItem(
               value: o,
               child: Text(_employmentStatusLabel(o)),
             )).toList(),
-            onChanged: _profile.employmentStatus == 'deceased'
+            // A final reason (e.g. Deceased) cannot be changed.
+            onChanged: _requiresSeparationDate(_profile.employmentStatus) &&
+                    !EmploymentStatusCatalog.allowsReturn(
+                      _profile.employmentStatus,
+                    )
                 ? null
                 : (v) => setState(() {
               _employmentStatus = v ?? 'active';

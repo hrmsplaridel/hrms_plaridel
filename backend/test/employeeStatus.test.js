@@ -20,10 +20,17 @@ test('only active employment status enables a newly created account', () => {
   }
 });
 
-test('unknown or missing employment status retains the active default', () => {
+test('missing or malformed employment status retains the active default', () => {
   assert.equal(normalizeEmploymentStatus(undefined), 'active');
-  assert.equal(normalizeEmploymentStatus('unknown'), 'active');
+  assert.equal(normalizeEmploymentStatus(''), 'active');
+  assert.equal(normalizeEmploymentStatus('Not A Code'), 'active');
   assert.equal(accountIsActiveForEmploymentStatus(undefined), true);
+});
+
+test('admin-added separation reasons are preserved and never enable login', () => {
+  assert.equal(normalizeEmploymentStatus('awol'), 'awol');
+  assert.equal(accountIsActiveForEmploymentStatus('awol'), false);
+  assert.equal(leaveCreditEligibleForEmploymentStatus('awol', true), false);
 });
 
 test('leave credits are disabled for every non-active employment status', () => {

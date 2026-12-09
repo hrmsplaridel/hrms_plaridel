@@ -23,6 +23,8 @@ import 'package:hrms_plaridel/features/dtr/dtr_provider.dart';
 import 'package:hrms_plaridel/features/dtr/attendance/data/repositories/biometric_import_repository.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_list_request_guard.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_profile_update_fields.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/data/employment_status_options.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/widgets/separation_reasons_dialog.dart';
 import 'package:hrms_plaridel/features/dtr/reports/data/dtr_share.dart';
 import 'package:hrms_plaridel/core/theme/app_theme.dart';
 
@@ -30,22 +32,12 @@ part '../widgets/edit_employee_dialog.dart';
 part '../widgets/add_employee_form.dart';
 part '../widgets/biometric_employee_dialogs.dart';
 
-const Set<String> _separationEmploymentStatuses = {
-  'resigned',
-  'retired',
-  'terminated',
-  'deceased',
-  'contract_expired',
-};
-
+// Separation reasons come from EmploymentStatusCatalog (admin-managed).
 bool _requiresSeparationDate(String? status) =>
-    _separationEmploymentStatuses.contains(status);
+    isSeparationEmploymentStatus(status);
 
-String _employmentStatusLabel(String status) => switch (status) {
-  'deceased' => 'Deceased',
-  'contract_expired' => 'Contract expired',
-  _ => status,
-};
+String _employmentStatusLabel(String status) =>
+    EmploymentStatusCatalog.labelFor(status);
 
 bool _supportsBiometricUserManagement(dynamic rawDevice) {
   if (rawDevice is! Map) return false;
@@ -249,7 +241,12 @@ class ManageEmployee extends StatefulWidget {
   State<ManageEmployee> createState() => _ManageEmployeeState();
 }
 
-enum _EmployeeToolbarAction { importFromDevice, biometricRoster, exportAllCsv }
+enum _EmployeeToolbarAction {
+  importFromDevice,
+  biometricRoster,
+  separationReasons,
+  exportAllCsv,
+}
 
 class _ManageEmployeeState extends State<ManageEmployee> {
   static const _kSearchDebounceMs = 350;
@@ -317,6 +314,9 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       _loadDepartmentOptions();
       _loadBiometricDevicesForFilter();
       _loadEmployees();
+      EmploymentStatusCatalog.load().then((_) {
+        if (mounted) setState(() {});
+      });
     });
   }
 
@@ -1239,6 +1239,8 @@ class _ManageEmployeeState extends State<ManageEmployee> {
                 if (widget.canCreateAccount) _showImportDialog(context);
               case _EmployeeToolbarAction.biometricRoster:
                 _showBiometricRosterDialog(context);
+              case _EmployeeToolbarAction.separationReasons:
+                _openSeparationReasons();
               case _EmployeeToolbarAction.exportAllCsv:
                 _exportCsv();
             }
@@ -1258,6 +1260,13 @@ class _ManageEmployeeState extends State<ManageEmployee> {
               child: _toolbarMenuItem(
                 icon: Icons.badge_outlined,
                 label: 'Biometric roster',
+              ),
+            ),
+            PopupMenuItem(
+              value: _EmployeeToolbarAction.separationReasons,
+              child: _toolbarMenuItem(
+                icon: Icons.rule_rounded,
+                label: 'Separation reasons',
               ),
             ),
             const PopupMenuDivider(),
@@ -2386,7 +2395,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
           ],
           if (hasSelection &&
               _requiresSeparationDate(sel.employmentStatus) &&
-              sel.employmentStatus != 'deceased') ...[
+              EmploymentStatusCatalog.allowsReturn(sel.employmentStatus)) ...[
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -2510,8 +2519,24 @@ class _ManageEmployeeState extends State<ManageEmployee> {
     dtr.loadEmployees(forceRefresh: true);
   }
 
+  Future<void> _openSeparationReasons() async {
+    await showSeparationReasonsDialog(context);
+    if (mounted) setState(() {});
+  }
+
   Future<void> _confirmEndEmployment(_EmployeeProfile profile) async {
-    String status = 'resigned';
+    await EmploymentStatusCatalog.load();
+    if (!mounted) return;
+    var reasons = EmploymentStatusCatalog.selectableSeparationReasons();
+    if (reasons.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Add a separation reason before ending employment.'),
+        ),
+      );
+      return;
+    }
+    String status = reasons.first.code;
     DateTime? lastDay;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -2528,30 +2553,44 @@ class _ManageEmployeeState extends State<ManageEmployee> {
               children: [
                 Text(profile.fullName),
                 const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  key: const Key('end_employment_reason'),
-                  initialValue: status,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Reason'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'resigned',
-                      child: Text('Resigned'),
-                    ),
-                    DropdownMenuItem(value: 'retired', child: Text('Retired')),
-                    DropdownMenuItem(
-                      value: 'terminated',
-                      child: Text('Terminated'),
-                    ),
-                    DropdownMenuItem(value: 'deceased', child: Text('Deceased')),
-                    DropdownMenuItem(
-                      value: 'contract_expired',
-                      child: Text('Contract expired'),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) update(() => status = value);
-                  },
+                // Rebuilt when the reason list changes so the value stays valid.
+                KeyedSubtree(
+                  key: ValueKey(reasons.map((r) => '${r.code}:${r.label}').join('|')),
+                  child: DropdownButtonFormField<String>(
+                    key: const Key('end_employment_reason'),
+                    initialValue: status,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Reason'),
+                    items: [
+                      for (final reason in reasons)
+                        DropdownMenuItem(
+                          value: reason.code,
+                          child: Text(reason.label),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) update(() => status = value);
+                    },
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      await showSeparationReasonsDialog(ctx);
+                      final next =
+                          EmploymentStatusCatalog.selectableSeparationReasons();
+                      if (next.isEmpty) return;
+                      update(() {
+                        reasons = next;
+                        if (!next.any((r) => r.code == status)) {
+                          status = next.first.code;
+                        }
+                      });
+                    },
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: const Text('Manage reasons'),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 OutlinedButton.icon(

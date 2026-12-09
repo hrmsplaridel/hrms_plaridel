@@ -1180,11 +1180,11 @@ class _AddEmployeeFormState extends State<AddEmployeeForm> {
             decoration: _fieldDecoration('Employment Status'),
             items: [
               'active',
-              'resigned',
-              'retired',
-              'terminated',
-              'deceased',
-              'contract_expired',
+              for (final reason
+                  in EmploymentStatusCatalog.selectableSeparationReasons(
+                    keep: _employmentStatus,
+                  ))
+                reason.code,
             ].map((o) => DropdownMenuItem(
               value: o,
               child: Text(_employmentStatusLabel(o)),

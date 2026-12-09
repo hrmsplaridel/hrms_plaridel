@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hrms_plaridel/core/api/client.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/data/employment_status_options.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/pages/manage_employee.dart';
 
 void main() {
@@ -13,6 +14,7 @@ void main() {
     submitted = null;
     returned = false;
     employmentStatus = 'resigned';
+    EmploymentStatusCatalog.resetForTest();
     ApiClient.instance.dio.interceptors.clear();
     ApiClient.instance.dio.interceptors.add(
       InterceptorsWrapper(
@@ -42,6 +44,25 @@ void main() {
                 'employment_type': 'permanent',
                 'leave_credit_eligible': false,
               },
+            ];
+          } else if (options.path == '/api/employment-statuses') {
+            data = [
+              for (final s in [
+                ['active', 'Active', 'active', true],
+                ['resigned', 'Resigned', 'separation', true],
+                ['deceased', 'Deceased', 'separation', false],
+                ['contract_expired', 'Contract expired', 'separation', true],
+                ['awol', 'AWOL', 'separation', true],
+                ['dropped', 'Dropped from rolls', 'separation', false],
+              ])
+                {
+                  'code': s[0],
+                  'label': s[1],
+                  'kind': s[2],
+                  'allows_return': s[3],
+                  'is_enabled': true,
+                  'sort_order': 0,
+                },
             ];
           } else if (options.path == '/api/departments') {
             data = [
@@ -138,6 +159,32 @@ void main() {
     expect(find.text('Contract expired'), findsOneWidget);
     await tester.tap(find.text('Deceased'));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('end employment offers reasons added by an admin', (
+    tester,
+  ) async {
+    employmentStatus = 'active';
+    await open(tester, 390, openReturn: false);
+    await tester.ensureVisible(find.text('End employment'));
+    await tester.tap(find.text('End employment'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('end_employment_reason')));
+    await tester.pumpAndSettle();
+    expect(find.text('AWOL'), findsWidgets); // first reason is also the selected value
+    expect(find.text('Dropped from rolls'), findsOneWidget);
+    expect(find.text('Retired'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a final admin-added reason has no return-to-service action', (
+    tester,
+  ) async {
+    employmentStatus = 'dropped';
+    await open(tester, 390, openReturn: false);
+    expect(find.text('Return to service'), findsNothing);
+    expect(find.text('End employment'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

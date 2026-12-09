@@ -1,17 +1,18 @@
-const EMPLOYMENT_STATUSES = new Set([
-  'active',
-  'inactive',
-  'resigned',
-  'retired',
-  'terminated',
-  'deceased',
-  'contract_expired',
-]);
+// Statuses live in the employment_statuses table; every code other than
+// active/inactive is a separation reason. The database FK guarantees existence.
+const EMPLOYMENT_STATUS_CODE = /^[a-z][a-z0-9_]{1,39}$/;
+const NON_SEPARATION_STATUSES = new Set(['active', 'inactive']);
+
+function isEmploymentStatusCode(value) {
+  return typeof value === 'string' && EMPLOYMENT_STATUS_CODE.test(value);
+}
+
+function isSeparationEmploymentStatus(value) {
+  return isEmploymentStatusCode(value) && !NON_SEPARATION_STATUSES.has(value);
+}
 
 function normalizeEmploymentStatus(value) {
-  return typeof value === 'string' && EMPLOYMENT_STATUSES.has(value)
-    ? value
-    : 'active';
+  return isEmploymentStatusCode(value) ? value : 'active';
 }
 
 function accountIsActiveForEmploymentStatus(employmentStatus) {
@@ -29,6 +30,9 @@ function leaveCreditEligibleForEmploymentStatus(
 }
 
 module.exports = {
+  EMPLOYMENT_STATUS_CODE,
+  isEmploymentStatusCode,
+  isSeparationEmploymentStatus,
   normalizeEmploymentStatus,
   accountIsActiveForEmploymentStatus,
   leaveCreditEligibleForEmploymentStatus,
