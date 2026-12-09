@@ -1438,14 +1438,8 @@ class _BiometricAttendanceCard extends StatelessWidget {
         final isHoliday =
             record != null &&
             (record.status == 'holiday' || record.holidayId != null);
-        final hasAmIn = record != null && record.timeIn != null;
-        final hasAmOut = record != null && record.breakOut != null;
-        final hasPmIn = record != null && record.breakIn != null;
-        final hasPmOut = record != null && record.timeOut != null;
-        final isAfternoonOnly = hasPmIn && !hasAmIn;
-        final isComplete =
-            (hasAmIn && hasAmOut && hasPmIn && hasPmOut) ||
-            (isAfternoonOnly && hasPmOut);
+        final isComplete = record != null && isShiftPunchComplete(record);
+        final punchSummary = record == null ? null : todayPunchSummary(record);
         final latestPunch =
             record?.timeOut ??
             record?.breakIn ??
@@ -1507,13 +1501,10 @@ class _BiometricAttendanceCard extends StatelessWidget {
                   height: 1.35,
                 ),
               ),
-              if (record != null &&
-                  (record.timeIn != null || record.breakIn != null)) ...[
+              if (record != null && punchSummary != null) ...[
                 const SizedBox(height: 6),
                 Text(
-                  record.timeIn != null
-                      ? 'AM In: ${_formatTime(record.timeIn)}  AM Out: ${_formatTime(record.breakOut)}  PM In: ${_formatTime(record.breakIn)}  PM Out: ${_formatTime(record.timeOut)}'
-                      : 'AM: Absent  PM In: ${_formatTime(record.breakIn)}  PM Out: ${_formatTime(record.timeOut)}',
+                  punchSummary,
                   style: TextStyle(
                     color: AppTheme.dashTextSecondaryOf(context),
                     fontSize: detailFontSize,
