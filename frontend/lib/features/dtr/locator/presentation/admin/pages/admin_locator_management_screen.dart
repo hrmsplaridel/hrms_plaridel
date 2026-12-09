@@ -955,6 +955,8 @@ class _AdminLocatorManagementScreenState
             item.monthEndReconciliationRequired,
         'service_month': item.serviceMonthLabel,
         'hr_remarks': item.hrRemarks,
+        'hr_reviewed_at': item.hrReviewedAt?.toIso8601String(),
+        'paper_approval_record': item.paperApprovalRecord,
         'dept_head_remarks': item.deptHeadRemarks,
         'retroactive_correction_reason': item.retroactiveCorrectionReason,
       },
