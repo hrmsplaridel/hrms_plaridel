@@ -5,7 +5,9 @@ import 'package:hrms_plaridel/features/docutracker/models/document_action.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
 import 'package:hrms_plaridel/features/docutracker/services/docutracker_permission_service.dart';
+import 'package:hrms_plaridel/features/docutracker/models/workflow_step.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_permission_reason_label.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_workflow_step_choice.dart';
 
 void main() {
   test('receipt gate copy names Receive Physical', () {
@@ -106,6 +108,7 @@ void main() {
       await pump({
         'final_step': true,
         'can_approve_current_step': true,
+        'combined_action_available': true,
         'signature_required': false,
       }, theme);
       expect(find.text('Confirm Receipt & Approve'), findsOneWidget);
@@ -133,6 +136,7 @@ void main() {
     await pump({
       'final_step': true,
       'can_approve_current_step': true,
+      'combined_action_available': false,
       'signature_required': true,
       'signature_complete': false,
     }, AppTheme.lightTheme);
@@ -157,6 +161,7 @@ void main() {
                   handoff: const {
                     'final_step': true,
                     'can_approve_current_step': true,
+                    'combined_action_available': true,
                   },
                   inHand: inHand,
                   approvalAcknowledged: approvedAck,
@@ -216,6 +221,7 @@ void main() {
               handoff: {
                 'final_step': true,
                 'can_approve_current_step': true,
+                'combined_action_available': true,
                 'release_follows_approval': true,
               },
               inHand: true,
@@ -248,15 +254,94 @@ void main() {
         'also_approved': true,
         'document_status': 'approved',
       }),
-      'Physical receipt confirmed and the final step was approved.',
+      'Physical receipt confirmed. Workflow status: approved.',
+    );
+    expect(
+      physicalReceiptResultMessage(const {
+        'document_status': 'in_review',
+      }, requestedApproval: true),
+      'Physical receipt confirmed. Final approval was not recorded. Workflow status: in_review.',
     );
     expect(
       physicalReceiptResultMessage(const {
         'also_approved': true,
+        'document_status': 'approved',
         'release_required': true,
       }),
-      'Physical receipt confirmed. The workflow is approved. Release is still required.',
+      'Physical receipt confirmed. Workflow status: approved. Release is still required.',
     );
+  });
+
+  test('an older handoff without the capability flag stays receipt-only', () {
+    expect(
+      physicalReceiptCanCombine(const {
+        'final_step': true,
+        'can_approve_current_step': true,
+      }),
+      isFalse,
+    );
+    expect(
+      physicalReceiptCanCombine(const {'combined_action_available': false}),
+      isFalse,
+    );
+    expect(
+      physicalReceiptCanCombine(const {'combined_action_available': true}),
+      isTrue,
+    );
+  });
+
+  test('action labels follow the document workflow version', () {
+    const stored = [
+      WorkflowStep(stepOrder: 1, assigneeType: 'user', requiresSignature: true),
+    ];
+    const newer = [
+      WorkflowStep(stepOrder: 1, assigneeType: 'user'),
+      WorkflowStep(stepOrder: 2, assigneeType: 'user'),
+    ];
+    final historical = docuTrackerWorkflowStepChoice(
+      documentVersion: 1,
+      loadedVersion: 1,
+      currentStep: 1,
+      steps: stored,
+    );
+    expect(historical.finalStep, isTrue);
+    expect(historical.hasNextStep, isFalse);
+    expect(historical.requiresSignature, isTrue);
+    expect(docuTrackerApproveActionLabel(historical), 'Approve and Complete');
+    expect(
+      docuTrackerShowForward(canForward: true, choice: historical),
+      isFalse,
+    );
+
+    final publishedLater = docuTrackerWorkflowStepChoice(
+      documentVersion: 1,
+      loadedVersion: 2,
+      currentStep: 1,
+      steps: newer,
+    );
+    expect(publishedLater.configKnown, isFalse);
+    expect(publishedLater.hasNextStep, isFalse);
+    expect(publishedLater.finalStep, isFalse);
+    expect(docuTrackerApproveActionLabel(publishedLater), 'Approve');
+    expect(
+      docuTrackerShowForward(canForward: true, choice: publishedLater),
+      isTrue,
+    );
+    expect(
+      docuTrackerShowForward(canForward: false, choice: publishedLater),
+      isFalse,
+    );
+
+    final middle = docuTrackerWorkflowStepChoice(
+      documentVersion: 2,
+      loadedVersion: 2,
+      currentStep: 1,
+      steps: newer,
+    );
+    expect(middle.finalStep, isFalse);
+    expect(middle.hasNextStep, isTrue);
+    expect(docuTrackerApproveActionLabel(middle), 'Approve and Continue');
+    expect(docuTrackerShowForward(canForward: true, choice: middle), isTrue);
   });
 
   testWidgets('a failed receipt notice stays on the receiving screen', (

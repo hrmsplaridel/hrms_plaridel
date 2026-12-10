@@ -485,6 +485,7 @@ async function receiptApprovalFields(db, user, row) {
     current_step: row.current_step ?? null,
     final_step: false,
     can_approve_current_step: false,
+    combined_action_available: false,
     signature_required: false,
     signature_complete: false,
     release_follows_approval: false,
@@ -503,6 +504,7 @@ async function receiptApprovalFields(db, user, row) {
     });
     fields.final_step = approval.final_step === true;
     fields.can_approve_current_step = approval.can_approve === true;
+    fields.combined_action_available = combinedActionAvailable(row, approval);
     fields.signature_required = approval.signature_required === true;
     fields.signature_complete = approval.signature_complete === true;
     fields.release_follows_approval = approval.release_follows_approval === true;
@@ -511,6 +513,14 @@ async function receiptApprovalFields(db, user, row) {
     // Lookup still identifies the handoff when approval context cannot be read.
   }
   return fields;
+}
+
+function combinedActionAvailable(row, approval) {
+  if (!row || !approval) return false;
+  if (approval.final_step !== true || approval.can_approve !== true) return false;
+  if (approval.signature_required === true && approval.signature_complete !== true) return false;
+  if (row.status !== 'awaiting_receipt') return false;
+  return sameEntityId(row.physical_receipt_gate_handoff_id, row.id);
 }
 
 function custodyFollowUpMessage({
@@ -655,18 +665,6 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
     if (!handoff || !sameEntityId(handoff.document_id, documentId)) {
       throw fail(404, 'Handoff not found');
     }
-    if (
-      handoff.physical_receipt_gate_handoff_id &&
-      !sameEntityId(handoff.physical_receipt_gate_handoff_id, handoff.id)
-    ) {
-      throw fail(409, 'This handoff is not the current physical transfer.');
-    }
-    if (
-      parsed.alsoApprove
-      && !sameEntityId(handoff.physical_receipt_gate_handoff_id, handoff.id)
-    ) {
-      throw fail(409, 'This handoff is not the current physical transfer.');
-    }
     if (!(await userMayReceive(client, user, handoff))) {
       throw fail(403, 'You are not authorized to receive this physical document.');
     }
@@ -683,6 +681,18 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
         await client.query('COMMIT');
         return stored;
       }
+    }
+    if (
+      handoff.physical_receipt_gate_handoff_id &&
+      !sameEntityId(handoff.physical_receipt_gate_handoff_id, handoff.id)
+    ) {
+      throw fail(409, 'This handoff is not the current physical transfer.');
+    }
+    if (
+      parsed.alsoApprove
+      && !sameEntityId(handoff.physical_receipt_gate_handoff_id, handoff.id)
+    ) {
+      throw fail(409, 'This handoff is not the current physical transfer.');
     }
     if (parsed.alsoApprove && handoff.status === 'received') {
       throw fail(409, 'Physical receipt was already confirmed. Final approval stays a separate workflow action.');
@@ -2001,6 +2011,7 @@ module.exports = {
   validateReceiveRequest,
   hashToken,
   requestFingerprint,
+  combinedActionAvailable,
   receiveRequestFingerprint,
   incidentRequestFingerprint,
   resolveRequestFingerprint,

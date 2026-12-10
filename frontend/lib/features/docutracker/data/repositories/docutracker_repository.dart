@@ -262,6 +262,35 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
+  /// The published workflow for one document version.
+  /// A response for a different version is ignored.
+  Future<DocumentRoutingConfig?> getRoutingConfigVersion({
+    required String documentType,
+    required int version,
+  }) async {
+    try {
+      final res = await ApiClient.instance.get<List<dynamic>>(
+        '$_base/routing-configs',
+        queryParameters: {'document_type': documentType, 'version': '$version'},
+      );
+      final rows = (res.data ?? const [])
+          .whereType<Map>()
+          .map(
+            (row) =>
+                DocumentRoutingConfig.fromJson(Map<String, dynamic>.from(row)),
+          )
+          .where(
+            (config) =>
+                config.version == version &&
+                config.documentType.value == documentType,
+          )
+          .toList();
+      return rows.isEmpty ? null : rows.first;
+    } catch (error) {
+      _throwRequestError(error);
+    }
+  }
+
   Future<List<DocumentRoutingConfig>> getRoutingConfigs() async {
     final published = await _getPublishedRoutingConfigs();
     return published.isEmpty ? DocumentRoutingConfig.defaults : published;

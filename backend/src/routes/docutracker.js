@@ -1771,6 +1771,25 @@ router.patch('/documents/:id', protect, requireAdmin, async (req, res) => {
 router.get('/routing-configs', protect, async (req, res) => {
   try {
     const { document_type } = req.query;
+    const versionRaw = req.query.version;
+    if (versionRaw != null && String(versionRaw).trim() !== '') {
+      const version = Number(versionRaw);
+      if (!document_type || !Number.isInteger(version) || version < 1) {
+        return res.status(400).json({ error: 'document_type and a workflow version are required' });
+      }
+      const pinned = await pool.query(
+        `SELECT v.document_type,
+                v.steps,
+                v.review_deadline_hours,
+                v.version,
+                v.shared_workflow_id
+         FROM docutracker_routing_config_versions v
+         WHERE v.document_type = $1
+           AND v.version = $2`,
+        [document_type, version]
+      );
+      return res.json(pinned.rows);
+    }
     const params = [];
     let where = '';
     if (document_type) {

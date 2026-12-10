@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -28,6 +27,7 @@ import 'package:hrms_plaridel/features/docutracker/services/docutracker_permissi
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_open_attachment.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_permission_reason_label.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_workflow_step_choice.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_source_status_text.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_workflow_phase.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_activity_timeline.dart';
@@ -94,6 +94,7 @@ class _DocuTrackerDocumentDetailScreenState
   List<DocumentRoutingRecord> _routingRecords = const [];
   bool _routingLoading = true;
   bool? _typeRequiresRelease;
+  DocumentRoutingConfig? _documentWorkflow;
 
   DocuTrackerDocument _resolveDocForView(DocuTrackerProvider provider) {
     final docId = widget.document.id;
@@ -625,6 +626,7 @@ class _DocuTrackerDocumentDetailScreenState
         await provider.refreshDocument(docId);
       }
       await provider.loadRoutingConfigs();
+      await _loadPinnedWorkflow(_resolveDocForView(provider));
       // Keep shared notification badges in sync while this screen is open.
       await provider.loadNotifications();
       final effectiveDoc = _resolveDocForView(provider);
@@ -1784,11 +1786,39 @@ class _DocuTrackerDocumentDetailScreenState
     );
   }
 
+  Future<void> _loadPinnedWorkflow(DocuTrackerDocument doc) async {
+    final version = doc.workflowVersion;
+    if (version == null) {
+      if (mounted) setState(() => _documentWorkflow = null);
+      return;
+    }
+    try {
+      final config = await DocuTrackerRepository.instance
+          .getRoutingConfigVersion(
+            documentType: doc.documentType,
+            version: version,
+          );
+      if (!mounted) return;
+      setState(() => _documentWorkflow = config);
+    } catch (_) {
+      if (mounted) setState(() => _documentWorkflow = null);
+    }
+  }
+
   DocumentRoutingConfig? _routingConfigFor(
     DocuTrackerProvider provider,
     DocuTrackerDocument doc,
   ) {
     final dt = documentTypeFromString(doc.documentType);
+    if (doc.workflowVersion != null) {
+      final pinned = _documentWorkflow;
+      if (pinned != null &&
+          pinned.version == doc.workflowVersion &&
+          pinned.documentType.value == dt.value) {
+        return pinned;
+      }
+      return null;
+    }
     final fromProvider = provider.getRoutingConfigForType(dt);
     if (fromProvider != null) return fromProvider;
     for (final c in DocumentRoutingConfig.defaults) {
@@ -2146,19 +2176,18 @@ class _DocuTrackerDocumentDetailScreenState
     required bool canReject,
     required bool canReturn,
   }) {
-    final enabledSteps =
-        _routingConfigFor(
-          provider,
-          doc,
-        )?.steps.where((step) => step.enabled).toList() ??
-        const <WorkflowStep>[];
-    final isFinalStep =
-        enabledSteps.isNotEmpty &&
-        doc.currentStep ==
-            enabledSteps.map((step) => step.stepOrder).reduce(max);
-    final currentStepRequiresSignature = enabledSteps.any(
-      (step) => step.stepOrder == doc.currentStep && step.requiresSignature,
+    final routed = _routingConfigFor(provider, doc);
+    final choice = docuTrackerWorkflowStepChoice(
+      documentVersion: doc.workflowVersion,
+      loadedVersion: routed?.version,
+      currentStep: doc.currentStep ?? 1,
+      steps: routed?.steps ?? const <WorkflowStep>[],
     );
+    final isFinalStep = choice.finalStep;
+    final currentStepRequiresSignature = choice.requiresSignature;
+    final enabledStepCount = choice.configKnown
+        ? (routed?.steps.where((step) => step.enabled).length ?? 0)
+        : 0;
     final actionBusy =
         provider.loading || provider.isWorkflowActionLocked(doc.id);
     final primaryActions = <Widget>[
@@ -2223,9 +2252,7 @@ class _DocuTrackerDocumentDetailScreenState
                     isFinalStep: isFinalStep,
                   ),
             icon: const Icon(Icons.check_circle_rounded, size: 18),
-            label: Text(
-              isFinalStep ? 'Approve and Complete' : 'Approve and Continue',
-            ),
+            label: Text(docuTrackerApproveActionLabel(choice)),
             style: DocuTrackerStyles.approveButtonStyle().copyWith(
               padding: WidgetStateProperty.all(
                 const EdgeInsets.symmetric(vertical: 14),
@@ -2235,8 +2262,11 @@ class _DocuTrackerDocumentDetailScreenState
         ),
     ];
 
+    final showForward =
+        canAct &&
+        docuTrackerShowForward(canForward: canForward, choice: choice);
     final secondaryActions = <Widget>[
-      if (canAct && canForward && !isFinalStep)
+      if (showForward)
         Tooltip(
           message: 'Send document to the next recipient',
           child: OutlinedButton.icon(
@@ -2382,7 +2412,7 @@ class _DocuTrackerDocumentDetailScreenState
 
     final isDraft = DocuTrackerDocumentVisibility.isWorkInProgressDraft(doc);
     final showQuickAccess = (_canEdit && isDraft) || _canDownloadAttachment;
-    final forwardActions = canForward
+    final forwardActions = showForward
         ? secondaryActions.take(1).toList(growable: false)
         : const <Widget>[];
     final moreWorkflowActions = secondaryActions
@@ -2397,10 +2427,10 @@ class _DocuTrackerDocumentDetailScreenState
       icon: Icons.touch_app_outlined,
       title: 'Workflow Actions',
       subtitle: 'Available actions for this workflow step',
-      trailing: enabledSteps.isEmpty || isDraft
+      trailing: enabledStepCount == 0 || isDraft
           ? null
           : Text(
-              'Step ${doc.currentStep ?? 1}/${enabledSteps.length}',
+              'Step ${doc.currentStep ?? 1}/$enabledStepCount',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,

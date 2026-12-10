@@ -310,7 +310,14 @@ class _DocuTrackerReceivePhysicalScreenState
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(physicalReceiptResultMessage(result))),
+        SnackBar(
+          content: Text(
+            physicalReceiptResultMessage(
+              result,
+              requestedApproval: alsoApprove,
+            ),
+          ),
+        ),
       );
       setState(() {
         _mode = 'home';
@@ -742,23 +749,36 @@ class PhysicalReceivingNoticeView extends StatelessWidget {
   }
 }
 
-String physicalReceiptResultMessage(Map<String, dynamic> result) {
-  if (result['also_approved'] == true && result['release_required'] == true) {
-    return 'Physical receipt confirmed. The workflow is approved. Release is still required.';
-  }
+String physicalReceiptResultMessage(
+  Map<String, dynamic> result, {
+  bool requestedApproval = false,
+}) {
+  final status = result['document_status']?.toString().trim() ?? '';
   if (result['also_approved'] == true) {
-    return 'Physical receipt confirmed and the final step was approved.';
+    final recorded = status.isEmpty
+        ? 'The workflow approval was recorded.'
+        : 'Workflow status: $status.';
+    if (result['release_required'] == true) {
+      return 'Physical receipt confirmed. $recorded Release is still required.';
+    }
+    return 'Physical receipt confirmed. $recorded';
+  }
+  if (requestedApproval) {
+    final recorded = status.isEmpty
+        ? 'Final approval was not recorded.'
+        : 'Final approval was not recorded. Workflow status: $status.';
+    return 'Physical receipt confirmed. $recorded';
+  }
+  if (status.isNotEmpty) {
+    return 'Physical receipt confirmed. Workflow status: $status.';
   }
   return 'Physical receipt confirmed.';
 }
 
+/// Combined approval is offered only when this response explicitly allows it.
+/// An older API that omits the flag stays receipt-only.
 bool physicalReceiptCanCombine(Map<String, dynamic> handoff) {
-  final signatureMissing =
-      handoff['signature_required'] == true &&
-      handoff['signature_complete'] != true;
-  return handoff['final_step'] == true &&
-      handoff['can_approve_current_step'] == true &&
-      !signatureMissing;
+  return handoff['combined_action_available'] == true;
 }
 
 class PhysicalReceiptDecision extends StatelessWidget {

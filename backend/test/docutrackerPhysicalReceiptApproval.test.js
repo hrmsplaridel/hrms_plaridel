@@ -6,6 +6,7 @@ const {
   transitionDocument,
 } = require('../src/services/docutrackerWorkflowService');
 const {
+  combinedActionAvailable,
   confirmPhysicalReceipt,
   receiveRequestFingerprint,
 } = require('../src/services/docutrackerPhysicalCustodyService');
@@ -76,6 +77,33 @@ const document = {
 };
 
 describe('physical receipt and final approval', { concurrency: 1 }, () => {
+  test('combined approval is available only from an explicit server result', () => {
+    const row = {
+      id: HANDOFF_ID,
+      status: 'awaiting_receipt',
+      physical_receipt_gate_handoff_id: HANDOFF_ID,
+    };
+    const ready = {
+      final_step: true,
+      can_approve: true,
+      signature_required: false,
+      signature_complete: true,
+    };
+    assert.equal(combinedActionAvailable(row, ready), true);
+    assert.equal(combinedActionAvailable(row, { ...ready, can_approve: false }), false);
+    assert.equal(combinedActionAvailable(row, { ...ready, final_step: false }), false);
+    assert.equal(combinedActionAvailable(row, {
+      ...ready,
+      signature_required: true,
+      signature_complete: false,
+    }), false);
+    assert.equal(combinedActionAvailable({ ...row, status: 'received' }, ready), false);
+    assert.equal(combinedActionAvailable({
+      ...row,
+      physical_receipt_gate_handoff_id: null,
+    }, ready), false);
+  });
+
   test('final-step eligibility comes from the stored workflow version', async () => {
     const eligible = await describePhysicalApproval(
       approvalClient(),
