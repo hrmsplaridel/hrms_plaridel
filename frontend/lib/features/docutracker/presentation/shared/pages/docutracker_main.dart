@@ -4,6 +4,7 @@ import 'package:hrms_plaridel/features/docutracker/data/routes/docutracker_route
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_admin_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_documents_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_responsive_body.dart';
+import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
 /// Main DocuTracker module entry.
 /// Opens Documents directly and exposes Administration only to admins.
@@ -49,20 +50,24 @@ class _DocuTrackerMainState extends State<DocuTrackerMain> {
   @override
   Widget build(BuildContext context) {
     final useSidebarNav = widget.section != null;
+    final showInlineSectionNav = !useSidebarNav && widget.isAdmin;
+    final narrow = MediaQuery.sizeOf(context).width < 600;
     return ColoredBox(
       color: AppTheme.dashCanvasOf(context),
       child: DocuTrackerResponsiveBody(
-        maxWidth: 1680,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        maxWidth: 1440,
+        padding: EdgeInsets.symmetric(
+          horizontal: narrow ? 16 : 28,
+          vertical: narrow ? 16 : 24,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            KeyedSubtree(key: widget.tutorialHeaderKey, child: _buildHeader()),
-            if (!useSidebarNav && widget.isAdmin) ...[
-              const SizedBox(height: 20),
-              _buildSectionNav(),
-            ],
-            const SizedBox(height: 20),
+            KeyedSubtree(
+              key: widget.tutorialHeaderKey,
+              child: _buildHeader(showSectionNav: showInlineSectionNav),
+            ),
+            SizedBox(height: narrow ? 16 : 24),
             KeyedSubtree(
               key: widget.tutorialContentKey,
               child: _buildContent(),
@@ -73,36 +78,58 @@ class _DocuTrackerMainState extends State<DocuTrackerMain> {
     );
   }
 
-  Widget _buildHeader() => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(
-        child: Column(
+  Widget _buildHeader({required bool showSectionNav}) {
+    final titleColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'DocuTracker',
+          style: TextStyle(
+            color: AppTheme.dashTextPrimaryOf(context),
+            fontSize: 26,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
+            height: 1.15,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Create, route, and track official documents.',
+          style: TextStyle(
+            color: AppTheme.dashTextSecondaryOf(context),
+            fontSize: 14,
+            height: 1.4,
+          ),
+        ),
+      ],
+    );
+
+    if (!showSectionNav) return titleColumn;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 680;
+        if (wide) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: titleColumn),
+              const SizedBox(width: 20),
+              _buildSectionNav(),
+            ],
+          );
+        }
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'DocuTracker',
-              style: TextStyle(
-                color: AppTheme.dashTextPrimaryOf(context),
-                fontSize: 24,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.3,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Create, route, and track official documents.',
-              style: TextStyle(
-                color: AppTheme.dashTextSecondaryOf(context),
-                fontSize: 14,
-                height: 1.4,
-              ),
-            ),
+            titleColumn,
+            const SizedBox(height: 14),
+            _buildSectionNav(),
           ],
-        ),
-      ),
-    ],
-  );
+        );
+      },
+    );
+  }
 
   Widget _buildSectionNav() {
     final sections = <DocuTrackerSection>[
@@ -111,47 +138,57 @@ class _DocuTrackerMainState extends State<DocuTrackerMain> {
     ];
     if (sections.length <= 1) return const SizedBox.shrink();
 
-    final dark = AppTheme.dashIsDark(context);
-    return Wrap(
-      spacing: 12,
-      runSpacing: 8,
-      children: sections.map((section) {
-        final selected = _currentSection == section;
-        final background = selected
-            ? AppTheme.primaryNavy.withValues(alpha: dark ? 0.38 : 0.12)
-            : (dark
-                  ? AppTheme.dashMutedSurfaceOf(context)
-                  : AppTheme.lightGray);
-        final foreground = selected
-            ? (dark ? Colors.white : AppTheme.primaryNavy)
-            : AppTheme.dashTextPrimaryOf(context);
-        return Material(
-          color: background,
-          borderRadius: BorderRadius.circular(8),
-          child: InkWell(
-            onTap: () => setState(() => _currentSection = section),
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_iconForSection(section), size: 20, color: foreground),
-                  const SizedBox(width: 8),
-                  Text(
-                    section.title,
-                    style: TextStyle(
-                      color: foreground,
-                      fontSize: 14,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.surfaceOf(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: sections.map((section) {
+          final selected = _currentSection == section;
+          final background = selected
+              ? DocuTrackerTokens.brand
+              : Colors.transparent;
+          final foreground = selected
+              ? Colors.white
+              : DocuTrackerTokens.textSecondaryOf(context);
+          return Material(
+            color: background,
+            borderRadius: BorderRadius.circular(9),
+            child: InkWell(
+              onTap: () => setState(() => _currentSection = section),
+              borderRadius: BorderRadius.circular(9),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(_iconForSection(section), size: 18, color: foreground),
+                    const SizedBox(width: 8),
+                    Text(
+                      section.title,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 13.5,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      }).toList(),
+          );
+        }).toList(),
+      ),
     );
   }
 

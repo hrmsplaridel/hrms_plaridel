@@ -7,17 +7,17 @@ import 'package:hrms_plaridel/features/docutracker/services/employee_directory_l
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
 const _actionLabels = <String, String>{
-  'view': 'View',
-  'create_draft': 'Create draft',
-  'submit': 'Submit',
-  'download': 'Download',
-  'release': 'Release',
-  'receive_physical': 'Receive Physical Documents',
-  'report_physical_incident': 'Report Custody Incidents',
-  'resolve_physical_incident': 'Resolve Custody Incidents',
-  'redispatch_physical': 'Authorize Redispatch',
-  'reissue_physical_qr': 'Reissue QR Labels',
-  'view_department_custody': 'View Department Custody',
+  'view': 'View documents',
+  'create_draft': 'Create new documents',
+  'submit': 'Submit drafts',
+  'download': 'Download files',
+  'release': 'Release approved documents',
+  'receive_physical': 'Receive paper documents',
+  'report_physical_incident': 'Report missing or damaged papers',
+  'resolve_physical_incident': 'Resolve paper delivery issues',
+  'redispatch_physical': 'Resend recovered papers',
+  'reissue_physical_qr': 'Reprint QR tracking labels',
+  'view_department_custody': 'View office paper tracker',
 };
 
 const _actionIcons = <String, IconData>{
@@ -26,6 +26,12 @@ const _actionIcons = <String, IconData>{
   'submit': Icons.send_outlined,
   'download': Icons.download_outlined,
   'release': Icons.outbox_outlined,
+  'receive_physical': Icons.qr_code_scanner_rounded,
+  'report_physical_incident': Icons.report_problem_outlined,
+  'resolve_physical_incident': Icons.fact_check_outlined,
+  'redispatch_physical': Icons.local_shipping_outlined,
+  'reissue_physical_qr': Icons.qr_code_2_rounded,
+  'view_department_custody': Icons.inventory_2_outlined,
 };
 
 /// Read-only preview of one employee's saved System Access.
@@ -77,21 +83,16 @@ class DocuTrackerEffectiveAccessPreviewCard extends StatelessWidget {
     final isPhone = MediaQuery.sizeOf(context).width < 600;
     return Container(
       key: const ValueKey('effective-access-preview'),
-      padding: EdgeInsets.fromLTRB(
-        isPhone ? 14 : 22,
-        isPhone ? 16 : 22,
-        isPhone ? 14 : 22,
-        isPhone ? 18 : 24,
-      ),
+      padding: EdgeInsets.all(isPhone ? 14 : 16),
       decoration: DocuTrackerTokens.cardDecoration(context: context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const _PreviewHeader(),
-          SizedBox(height: isPhone ? 14 : 20),
+          const SizedBox(height: 12),
           LayoutBuilder(
             builder: (context, constraints) {
-              final stacked = constraints.maxWidth < 600;
+              final stacked = constraints.maxWidth < 500;
               final employee = _EmployeeAccessPicker(
                 employees: employees,
                 selectedUserId: employees.any((e) => e.id == selectedUserId)
@@ -132,7 +133,7 @@ class DocuTrackerEffectiveAccessPreviewCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         employee,
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         documentTypeField,
                       ],
                     )
@@ -140,7 +141,7 @@ class DocuTrackerEffectiveAccessPreviewCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: employee),
-                        const SizedBox(width: 20),
+                        const SizedBox(width: 14),
                         Expanded(child: documentTypeField),
                       ],
                     );
@@ -150,7 +151,7 @@ class DocuTrackerEffectiveAccessPreviewCard extends StatelessWidget {
                 children: [
                   selectors,
                   if (selected != null) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     _SelectedEmployeeSummary(
                       employee: selected,
                       roleLabel: roleLabel,
@@ -162,25 +163,27 @@ class DocuTrackerEffectiveAccessPreviewCard extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           const _PrecedencePanel(),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
             hasUnsavedChanges
-                ? 'This preview is the last saved policy. It does not include the unsaved edits on this screen.'
-                : 'This preview is the last saved policy.',
+                ? 'Shows the last saved settings. Unsaved changes on this page are not included yet.'
+                : 'Shows the last saved settings.',
             key: const ValueKey('effective-access-basis'),
             style: muted.copyWith(
+              fontSize: 11.5,
               color: hasUnsavedChanges
                   ? DocuTrackerTokens.brand
                   : DocuTrackerTokens.textSecondaryOf(context),
               fontWeight: hasUnsavedChanges ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 14),
           _PermissionResultsSection(
             selected: selected,
             documentTypeLabel: typeLabel,
+            roleLabel: roleLabel,
             loading: loading,
             error: error,
             preview: preview,
@@ -233,27 +236,28 @@ class _PreviewHeader extends StatelessWidget {
       children: [
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 8,
+          spacing: 8,
+          runSpacing: 6,
           children: [
             Text(
-              'Effective access preview',
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              'Check employee access',
+              style: TextStyle(
+                fontSize: 16,
                 fontWeight: FontWeight.w800,
                 color: primary,
-                height: 1.15,
+                height: 1.2,
               ),
             ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: DocuTrackerTokens.brandSoftOf(context),
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                'Read-only preview',
+                'View only',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 11,
                   fontWeight: FontWeight.w700,
                   color: DocuTrackerTokens.toneOf(
                     context,
@@ -264,12 +268,10 @@ class _PreviewHeader extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
         Text(
-          'See the effective document permissions for an employee based on '
-          'role, document type, and exception rules. This is a read-only '
-          'preview and does not change any settings.',
-          style: TextStyle(fontSize: 13.5, height: 1.45, color: muted),
+          'See what one employee can currently do based on their saved role and individual rules.',
+          style: TextStyle(fontSize: 12.5, height: 1.35, color: muted),
         ),
       ],
     );
@@ -283,10 +285,10 @@ class _PrecedencePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final tone = DocuTrackerTokens.toneOf(context, DocuTrackerTokens.brand);
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
-        color: DocuTrackerTokens.brandSoftOf(context),
-        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
         border: Border.all(
           color: DocuTrackerTokens.highlightPeachBorderOf(context),
         ),
@@ -294,20 +296,22 @@ class _PrecedencePanel extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline_rounded, size: 20, color: tone),
-          const SizedBox(width: 10),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(Icons.info_outline_rounded, size: 16, color: tone),
+          ),
+          const SizedBox(width: 8),
           Expanded(
             child: Text.rich(
               TextSpan(
                 style: TextStyle(
-                  fontSize: 13,
-                  height: 1.45,
+                  fontSize: 12,
+                  height: 1.35,
                   color: DocuTrackerTokens.textSecondaryOf(context),
                 ),
                 children: [
                   TextSpan(
-                    text: 'Precedence rules (how the effective access is '
-                        'computed): ',
+                    text: 'How rules apply: ',
                     style: TextStyle(
                       fontWeight: FontWeight.w800,
                       color: DocuTrackerTokens.textPrimaryOf(context),
@@ -315,10 +319,7 @@ class _PrecedencePanel extends StatelessWidget {
                   ),
                   const TextSpan(
                     text:
-                        'Employee exceptions override role permissions, and '
-                        'document-type settings override both. The result '
-                        'below shows the final, effective access for the '
-                        'selected employee and document type.',
+                        'Individual staff rules take priority over role rules, and specific document rules take priority over All document types.',
                   ),
                 ],
               ),
@@ -356,55 +357,66 @@ class _SelectedEmployeeSummary extends StatelessWidget {
         : roleLabel(DocuTrackerRoles.normalize(roleRaw));
     final department = employee.departmentName?.trim();
     final position = employee.positionName?.trim();
-    final subtitle = [
-      if (department != null && department.isNotEmpty) department,
-      if (position != null && position.isNotEmpty) position,
-    ].join(' · ');
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: DocuTrackerTokens.surfaceOf(context),
+        color: DocuTrackerTokens.insetOf(context),
         borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
         border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _EmployeeAvatar(name: name, large: true),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: DocuTrackerTokens.textPrimaryOf(context),
-                  ),
+          Row(
+            children: [
+              _EmployeeAvatar(name: name),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: DocuTrackerTokens.textPrimaryOf(context),
+                      ),
+                    ),
+                    if (position != null && position.isNotEmpty) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        position,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: DocuTrackerTokens.metaStyle(
+                          context,
+                        ).copyWith(fontSize: 12),
+                      ),
+                    ],
+                  ],
                 ),
-                if (subtitle.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: DocuTrackerTokens.metaStyle(context)),
-                ],
-              ],
-            ),
+              ),
+            ],
           ),
-          if (department != null && department.isNotEmpty) ...[
-            _SummaryDivider(),
-            _SummaryFact(
-              icon: Icons.apartment_outlined,
-              label: 'Department',
-              value: department,
-            ),
-          ],
-          if (role != null) ...[
-            _SummaryDivider(),
-            _SummaryFact(
-              icon: Icons.work_outline_rounded,
-              label: 'Role',
-              value: role,
+          if ((department != null && department.isNotEmpty) ||
+              role != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (department != null && department.isNotEmpty)
+                  _SummaryChip(
+                    icon: Icons.apartment_outlined,
+                    label: department,
+                  ),
+                if (role != null)
+                  _SummaryChip(icon: Icons.badge_outlined, label: role),
+              ],
             ),
           ],
         ],
@@ -413,59 +425,41 @@ class _SelectedEmployeeSummary extends StatelessWidget {
   }
 }
 
-class _SummaryDivider extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 1,
-      height: 36,
-      margin: const EdgeInsets.symmetric(horizontal: 14),
-      color: DocuTrackerTokens.borderSubtleOf(context),
-    );
-  }
-}
-
-class _SummaryFact extends StatelessWidget {
-  const _SummaryFact({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
+class _SummaryChip extends StatelessWidget {
+  const _SummaryChip({required this.icon, required this.label});
 
   final IconData icon;
   final String label;
-  final String value;
 
   @override
   Widget build(BuildContext context) {
     final muted = DocuTrackerTokens.textMutedOf(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 16, color: muted),
-        const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.surfaceOf(context),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: muted),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: muted,
-              ),
-            ),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 13,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w700,
                 color: DocuTrackerTokens.textPrimaryOf(context),
               ),
             ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -474,6 +468,7 @@ class _PermissionResultsSection extends StatelessWidget {
   const _PermissionResultsSection({
     required this.selected,
     required this.documentTypeLabel,
+    required this.roleLabel,
     required this.loading,
     required this.error,
     required this.preview,
@@ -482,6 +477,7 @@ class _PermissionResultsSection extends StatelessWidget {
 
   final EmployeeDirectoryEntry? selected;
   final String documentTypeLabel;
+  final String Function(String roleId) roleLabel;
   final bool loading;
   final String? error;
   final DocuTrackerEffectiveAccessPreview? preview;
@@ -496,7 +492,7 @@ class _PermissionResultsSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Permission results',
+          'What this person can do',
           style: Theme.of(context).textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w800,
             color: DocuTrackerTokens.textPrimaryOf(context),
@@ -505,8 +501,8 @@ class _PermissionResultsSection extends StatelessWidget {
         const SizedBox(height: 4),
         Text(
           hasSelection
-              ? 'Effective access for $name on $documentTypeLabel.'
-              : 'Select an employee to preview effective access.',
+              ? 'Saved access for $name on $documentTypeLabel.'
+              : 'Choose an employee above to see what they can do.',
           style: muted,
         ),
         const SizedBox(height: 14),
@@ -530,17 +526,24 @@ class _PermissionResultsSection extends StatelessWidget {
         else
           LayoutBuilder(
             builder: (context, constraints) {
-              const gap = 12.0;
-              final minCardWidth =
-                  constraints.maxWidth < 600 ? 160.0 : 200.0;
               final width = constraints.maxWidth;
-              final columns = width < minCardWidth
-                  ? 1
-                  : (width + gap) ~/ (minCardWidth + gap);
-              final safeColumns = columns.clamp(1, width < 600 ? 2 : 5);
-              final cardWidth = safeColumns == 1
-                  ? width
-                  : (width - gap * (safeColumns - 1)) / safeColumns;
+              final useTwoColumns = width >= 600;
+              const gap = 10.0;
+              if (!useTwoColumns) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < preview!.actions.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 8),
+                      _PermissionResultCard(
+                        action: preview!.actions[i],
+                        roleLabel: roleLabel,
+                      ),
+                    ],
+                  ],
+                );
+              }
+              final cardWidth = (width - gap) / 2;
               return Wrap(
                 spacing: gap,
                 runSpacing: gap,
@@ -548,7 +551,10 @@ class _PermissionResultsSection extends StatelessWidget {
                   for (final action in preview!.actions)
                     SizedBox(
                       width: cardWidth,
-                      child: _PermissionResultCard(action: action),
+                      child: _PermissionResultCard(
+                        action: action,
+                        roleLabel: roleLabel,
+                      ),
                     ),
                 ],
               );
@@ -559,17 +565,26 @@ class _PermissionResultsSection extends StatelessWidget {
   }
 }
 
-class _PermissionResultCard extends StatelessWidget {
-  const _PermissionResultCard({required this.action});
+class _PermissionResultCard extends StatefulWidget {
+  const _PermissionResultCard({required this.action, required this.roleLabel});
 
   final DocuTrackerEffectiveAccessAction action;
+  final String Function(String roleId) roleLabel;
+
+  @override
+  State<_PermissionResultCard> createState() => _PermissionResultCardState();
+}
+
+class _PermissionResultCardState extends State<_PermissionResultCard> {
+  bool _showAllConditions = false;
 
   @override
   Widget build(BuildContext context) {
+    final action = widget.action;
     final label = _actionLabels[action.action] ?? action.action;
     final outcomeLabel = switch (action.outcome) {
       'allowed' => 'Allowed',
-      'blocked' => 'Blocked',
+      'blocked' => 'Not allowed',
       _ => 'Depends on document',
     };
     final outcomeColor = switch (action.outcome) {
@@ -587,143 +602,191 @@ class _PermissionResultCard extends StatelessWidget {
       'blocked' => Icons.cancel_rounded,
       _ => Icons.info_rounded,
     };
+    final matchedRole = action.matchedRoleId == null
+        ? null
+        : widget.roleLabel(DocuTrackerRoles.normalize(action.matchedRoleId));
     final source = switch (action.sourceKind) {
-      'employee' => 'Employee exception',
-      'role' =>
-        'Role rule${action.matchedRoleId == null ? '' : ' (${action.matchedRoleId})'}',
+      'employee' => 'Individual rule',
+      'role' => 'Role rule${matchedRole == null ? '' : ' ($matchedRole)'}',
       'administrator' => 'Administrator',
-      _ => 'No matching rule',
+      _ => 'No rule set',
     };
+    final tintBg = DocuTrackerTokens.tintOf(
+      context,
+      light: outcomeFill,
+      accent: outcomeColor,
+    );
+    final tintFg = DocuTrackerTokens.toneOf(context, outcomeColor);
+
+    final statusPill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: tintBg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(outcomeIcon, size: 12.5, color: tintFg),
+          const SizedBox(width: 4),
+          Text(
+            outcomeLabel,
+            key: ValueKey('effective-access-${action.action}'),
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: tintFg,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final collapsibleConditions = action.conditions.length > 2;
+    final visibleConditions = collapsibleConditions && !_showAllConditions
+        ? const <String>[]
+        : action.conditions;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
         color: DocuTrackerTokens.surfaceOf(context),
-        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
         border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 34,
-                height: 34,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final iconBox = Container(
+                width: 28,
+                height: 28,
                 decoration: BoxDecoration(
-                  color: DocuTrackerTokens.insetOf(context),
-                  borderRadius: BorderRadius.circular(10),
+                  color: tintBg,
+                  borderRadius: BorderRadius.circular(8),
                 ),
                 child: Icon(
                   _actionIcons[action.action] ?? Icons.policy_outlined,
-                  size: 18,
-                  color: DocuTrackerTokens.textSecondaryOf(context),
+                  size: 16,
+                  color: tintFg,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: DocuTrackerTokens.textPrimaryOf(context),
-                  ),
+              );
+              final titleText = Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                  height: 1.2,
                 ),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Align(
-                  alignment: Alignment.topRight,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: DocuTrackerTokens.tintOf(
-                        context,
-                        light: outcomeFill,
-                        accent: outcomeColor,
-                      ),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+              );
+              if (constraints.maxWidth < 260) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Icon(
-                          outcomeIcon,
-                          size: 13,
-                          color: DocuTrackerTokens.toneOf(
-                            context,
-                            outcomeColor,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            outcomeLabel,
-                            key: ValueKey(
-                              'effective-access-${action.action}',
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: DocuTrackerTokens.toneOf(
-                                context,
-                                outcomeColor,
-                              ),
-                            ),
-                          ),
-                        ),
+                        iconBox,
+                        const SizedBox(width: 9),
+                        Expanded(child: titleText),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    statusPill,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  iconBox,
+                  const SizedBox(width: 9),
+                  Expanded(child: titleText),
+                  const SizedBox(width: 8),
+                  statusPill,
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+          Text.rich(
+            TextSpan(
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.3,
+                color: DocuTrackerTokens.textMutedOf(context),
+              ),
+              children: [
+                const TextSpan(
+                  text: 'From: ',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                TextSpan(
+                  text: source,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: DocuTrackerTokens.textSecondaryOf(context),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           if (action.summary.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 4),
             Text(
               action.summary,
               style: DocuTrackerTokens.metaStyle(
                 context,
-              ).copyWith(height: 1.4, fontSize: 12.5),
+              ).copyWith(height: 1.35, fontSize: 12),
             ),
           ],
-          for (final condition in action.conditions) ...[
+          if (collapsibleConditions) ...[
             const SizedBox(height: 4),
-            Text('• $condition', style: DocuTrackerTokens.metaStyle(context)),
-          ],
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            decoration: BoxDecoration(
-              color: DocuTrackerTokens.insetOf(context),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text.rich(
-              TextSpan(
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.35,
-                  color: DocuTrackerTokens.textSecondaryOf(context),
+            InkWell(
+              onTap: () =>
+                  setState(() => _showAllConditions = !_showAllConditions),
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _showAllConditions
+                          ? 'Hide details'
+                          : 'Show ${action.conditions.length} rules',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: DocuTrackerTokens.brand,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      _showAllConditions
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 16,
+                      color: DocuTrackerTokens.brand,
+                    ),
+                  ],
                 ),
-                children: [
-                  const TextSpan(
-                    text: 'Source: ',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  TextSpan(text: source),
-                ],
               ),
             ),
-          ),
+          ],
+          for (final condition in visibleConditions) ...[
+            const SizedBox(height: 3),
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(
+                '• $condition',
+                style: DocuTrackerTokens.metaStyle(
+                  context,
+                ).copyWith(fontSize: 11.5, height: 1.3),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -897,9 +960,7 @@ class _EmployeeAccessPickerState extends State<_EmployeeAccessPicker> {
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
-                                color: DocuTrackerTokens.textPrimaryOf(
-                                  context,
-                                ),
+                                color: DocuTrackerTokens.textPrimaryOf(context),
                               ),
                             ),
                     ),
@@ -1088,14 +1149,13 @@ class _EmployeePickerRow extends StatelessWidget {
 }
 
 class _EmployeeAvatar extends StatelessWidget {
-  const _EmployeeAvatar({required this.name, this.large = false});
+  const _EmployeeAvatar({required this.name});
 
   final String name;
-  final bool large;
 
   @override
   Widget build(BuildContext context) {
-    final size = large ? 44.0 : 36.0;
+    const size = 36.0;
     return Container(
       width: size,
       height: size,
@@ -1110,7 +1170,7 @@ class _EmployeeAvatar extends StatelessWidget {
       child: Text(
         _initials(name),
         style: TextStyle(
-          fontSize: large ? 14 : 12,
+          fontSize: 12,
           fontWeight: FontWeight.w800,
           color: DocuTrackerTokens.toneOf(context, DocuTrackerTokens.brand),
         ),

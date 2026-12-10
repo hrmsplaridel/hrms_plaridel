@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -10,6 +11,9 @@ const {
   transitionDocument,
   addDocumentRemark,
   createDocument: createDocumentEngine,
+  getRegistrationContext,
+  checkDuplicateOfficialNumber,
+  registerExternalDocument,
   deleteOwnDraft,
   getEffectivePermissionExplanation,
   listDocuments,
@@ -452,6 +456,110 @@ router.get('/reviewed-departments', protect, async (req, res) => {
     res.status(500).json({ error: 'Failed to load reviewed departments' });
   }
 });
+
+/** GET /api/docutracker/registration-context - authenticated user's read-only originating office. */
+router.get('/registration-context', protect, async (req, res) => {
+  try {
+    res.json(await getRegistrationContext(pool, req.user));
+  } catch (err) {
+    console.error('[docutracker GET /registration-context]', err);
+    res.status(500).json({ error: 'Failed to load registration context' });
+  }
+});
+
+/**
+ * GET /api/docutracker/documents/check-duplicate
+ * Read-only, non-disclosing duplicate official reference check.
+ */
+router.get('/documents/check-duplicate', protect, async (req, res) => {
+  try {
+    const result = await checkDuplicateOfficialNumber(pool, req.user, {
+      officialDocumentNumber: req.query.official_document_number,
+      documentType: req.query.document_type,
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('[docutracker GET /documents/check-duplicate]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(mapped.status).json({ error: mapped.error });
+  }
+});
+
+function optionalRegistrationUploadMw(req, res, next) {
+  if (req.is('multipart/form-data')) {
+    return uploadDocutrackerAttachmentMw(req, res, next);
+  }
+  return next();
+}
+
+/**
+ * POST /api/docutracker/documents/register
+ * Registers an externally created document (physical, digital, or both).
+ * Supports multipart/form-data (with optional/required file) or JSON (physical_only).
+ */
+router.post(
+  '/documents/register',
+  protect,
+  optionalRegistrationUploadMw,
+  async (req, res) => {
+    let uploadedRelPath = null;
+    try {
+      const b = req.body || {};
+      let filePath = null;
+      let fileName = null;
+      let fileMimeType = null;
+      let fileSize = null;
+      let fileChecksum = null;
+
+      if (req.file) {
+        uploadedRelPath = `${DOCUTRACKER_ATTACHMENT_SUBDIR}/${req.file.filename}`;
+        filePath = uploadedRelPath;
+        fileName = req.file.originalname || req.file.filename;
+        fileMimeType = req.file.mimetype || null;
+        fileSize = req.file.size;
+        try {
+          const bytes = fs.readFileSync(req.file.path);
+          fileChecksum = crypto.createHash('sha256').update(bytes).digest('hex');
+        } catch (_) {
+          fileChecksum = null;
+        }
+      }
+
+      const result = await registerExternalDocument(pool, req.user, {
+        document_type: b.document_type,
+        title: b.title,
+        description: b.description,
+        official_document_number: b.official_document_number,
+        document_format: b.document_format,
+        original_document_date: b.original_document_date,
+        physical_page_count: b.physical_page_count,
+        physical_condition: b.physical_condition,
+        physical_condition_notes: b.physical_condition_notes,
+        supporting_attachments_summary: b.supporting_attachments_summary,
+        registration_acknowledged: b.registration_acknowledged,
+        idempotency_key: b.idempotency_key || b.registration_idempotency_key,
+        file_path: filePath,
+        file_name: fileName,
+        file_mime_type: fileMimeType,
+        file_size: fileSize,
+        file_checksum: fileChecksum,
+      });
+
+      if (result.idempotent_replay && uploadedRelPath) {
+        unlinkUploadedDocuTrackerFile(uploadedRelPath);
+      }
+      uploadedRelPath = null;
+      return res.status(result.idempotent_replay ? 200 : 201).json(result.document);
+    } catch (err) {
+      if (uploadedRelPath) {
+        unlinkUploadedDocuTrackerFile(uploadedRelPath);
+      }
+      console.error('[docutracker POST /documents/register]', err);
+      const mapped = mapWorkflowServiceError(err);
+      return res.status(mapped.status).json({ error: mapped.error });
+    }
+  }
+);
 
 /**
  * POST /api/docutracker/documents
@@ -1614,10 +1722,12 @@ router.get('/documents/:id', protect, async (req, res) => {
     const docResult = await pool.query(
       `SELECT d.*,
               creator.full_name AS creator_name,
-              holder.full_name AS assignee_name
+              holder.full_name AS assignee_name,
+              orig_dept.name AS originating_department_name
        FROM docutracker_documents d
        LEFT JOIN users creator ON creator.id = d.created_by
        LEFT JOIN users holder ON holder.id = d.current_holder_id
+       LEFT JOIN departments orig_dept ON orig_dept.id = d.originating_department_id
        WHERE d.id = $1`,
       [id]
     );
@@ -3126,6 +3236,7 @@ router.get('/physical-handoffs/search', protect, async (req, res) => {
   try {
     const handoffs = await physicalCustody.searchPending(pool, req.user, {
       documentType: req.query.document_type,
+      q: req.query.q,
       destinationDepartmentId: req.query.destination_department_id,
       sendingDepartmentId: req.query.sending_department_id,
       from: req.query.from,

@@ -70,6 +70,20 @@ Before editing, identify the intended file paths and check each against this gat
 
 Also report unapproved external changes discovered in the working tree without claiming ownership of them.
 
+## F. Permanent testing, runtime, and live-verification policy
+
+This policy applies to all current and future DocuTracker tasks:
+
+- **No live UI, browser, or computer-use testing:** Do not perform live UI testing, browser automation, or computer-use testing.
+- **No Flutter process control:** Do not start or restart Flutter. The user handles Flutter directly.
+- **No account sign-in:** Do not log into employee or administrator accounts.
+- **No live test records or workflow actions:** Do not create live test documents or perform live workflow actions.
+- **Allowed automated checks only:** Run only relevant unit tests, widget tests, syntax checks, and static analysis.
+- **PostgreSQL integration tests:** Require separate explicit user approval and an isolated database.
+- **Backend restarts:** Require explicit user approval before restarting the backend.
+- **Manual verification handoff:** After every implementation, provide simple manual testing instructions and expected results.
+- **Live acceptance reporting:** Report live acceptance as `PENDING USER VERIFICATION`. The user personally handles all live testing and will provide screenshots or bug reports when necessary.
+
 ---
 
 # 1. PROJECT IDENTITY
@@ -1485,7 +1499,10 @@ What was actually run:
 - manual checks
 - database/rollup parity checks (where applicable)
 
-Separate PASS, FAIL, BLOCKED, and NOT RUN. Never claim live UI or database verification from widget/API tests alone.
+Separate PASS, FAIL, BLOCKED, NOT RUN, and `PENDING USER VERIFICATION`. Never claim live UI or database verification from widget/API tests alone.
+
+### Manual Testing Instructions & Expected Results
+Per Section 0.F, provide simple manual testing steps and expected results for the user to execute, and explicitly report live acceptance as `PENDING USER VERIFICATION`.
 
 ### Git / Environment Safety
 Confirm no commit, push, merge, deploy, shared backend restart, or live database write was performed unless individually approved.

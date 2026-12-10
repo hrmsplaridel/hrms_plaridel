@@ -13,7 +13,7 @@ import 'package:hrms_plaridel/features/docutracker/services/docutracker_document
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/data/styles/docutracker_styles.dart';
 import 'package:hrms_plaridel/features/docutracker/data/navigation/docutracker_document_navigation.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_document_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_mode_selector.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_delete_draft_button.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_library_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_rsp_signature_request_dialog.dart';
@@ -78,6 +78,9 @@ bool docuTrackerDocumentMatchesSearch(
   ).displayName.toLowerCase();
   return document.title.toLowerCase().contains(q) ||
       (document.documentNumber?.toLowerCase().contains(q) ?? false) ||
+      (document.officialDocumentNumber?.toLowerCase().contains(q) ?? false) ||
+      (document.originatingDepartmentName?.toLowerCase().contains(q) ??
+          false) ||
       (document.creatorName?.toLowerCase().contains(q) ?? false) ||
       (document.createdBy?.toLowerCase().contains(q) ?? false) ||
       (document.assigneeName?.toLowerCase().contains(q) ?? false) ||
@@ -244,37 +247,105 @@ class _DocuTrackerDocumentsScreenState
     }
   }
 
-  Widget _physicalCustodyActions(BuildContext context) {
-    return Wrap(
+  Widget _physicalCustodyActions(BuildContext context, {bool framed = false}) {
+    final buttons = Wrap(
       key: const Key('physical-custody-actions'),
-      spacing: 8,
-      runSpacing: 4,
+      spacing: 10,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        TextButton.icon(
+        OutlinedButton.icon(
           key: const Key('receive-physical-entry'),
-          onPressed: () {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerReceivePhysicalScreen(),
-              ),
-            );
+          style: DocuTrackerTokens.brandOutlinedStyle(
+            context: context,
+          ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
+          onPressed: () async {
+            final changed = await openDocuTrackerReceivePhysical(context);
+            if (!changed || !mounted) return;
+            await _refresh();
           },
-          icon: const Icon(Icons.qr_code_scanner),
+          icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
           label: const Text('Receive physical'),
         ),
-        TextButton.icon(
+        OutlinedButton.icon(
           key: const Key('recovery-review-entry'),
-          onPressed: () {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerPhysicalRecoveryScreen(),
-              ),
-            );
+          style: DocuTrackerTokens.sectionNavStyle(
+            context,
+          ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
+          onPressed: () async {
+            final changed = await openDocuTrackerPhysicalRecovery(context);
+            if (!changed || !mounted) return;
+            await _refresh();
           },
-          icon: const Icon(Icons.fact_check_outlined),
+          icon: const Icon(Icons.fact_check_outlined, size: 17),
           label: const Text('Recovery review'),
         ),
       ],
+    );
+    if (!framed) return buttons;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.surfaceOf(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final label = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.brandSoftOf(context),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.inventory_2_outlined,
+                  size: 16,
+                  color: DocuTrackerTokens.brand,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Physical custody',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: DocuTrackerTokens.textPrimaryOf(context),
+                      ),
+                    ),
+                    Text(
+                      'Confirm paper receipt or review delivery issues',
+                      style: DocuTrackerTokens.metaStyle(context),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+          if (constraints.maxWidth >= 680) {
+            return Row(
+              children: [
+                Expanded(child: label),
+                const SizedBox(width: 16),
+                buttons,
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [label, const SizedBox(height: 10), buttons],
+          );
+        },
+      ),
     );
   }
 
@@ -313,10 +384,10 @@ class _DocuTrackerDocumentsScreenState
                 : 'Documents you created, hold, or are assigned to review.',
             trailing: _physicalCustodyActions(context),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
         ] else ...[
-          _physicalCustodyActions(context),
-          const SizedBox(height: 12),
+          _physicalCustodyActions(context, framed: true),
+          const SizedBox(height: 20),
         ],
         if (provider.sourceSignatureRequestsLoading ||
             requiredDocuments.isNotEmpty ||
@@ -338,17 +409,17 @@ class _DocuTrackerDocumentsScreenState
               onReturned: _refresh,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
         ],
         _buildDocumentToolbar(provider, auth),
         if (provider.error != null) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           DocuTrackerErrorBanner(
             message: provider.error!,
             onDismiss: () => provider.clearError(),
           ),
         ],
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         if (provider.loading && visibleDocuments.isEmpty)
           const Center(
             child: Padding(
@@ -427,11 +498,12 @@ class _DocuTrackerDocumentsScreenState
   Future<void> _openCreateDialog(
     AuthProvider auth,
     DocuTrackerProvider provider,
-  ) => showDocuTrackerCreateDocumentDialog(
+  ) => showDocuTrackerAddDocumentSelector(
     context,
     auth: auth,
     provider: provider,
     allowedDocumentTypes: _creatableDocumentTypes,
+    isAdmin: widget.isAdmin,
     onCreated: _refresh,
   );
 
@@ -484,6 +556,7 @@ class _DocuTrackerDocumentsScreenState
       _warmDropdown(
         context,
         key: const ValueKey('docutracker-filter-type'),
+        width: 164,
         DropdownButton<String?>(
           value: selectedFilterType,
           hint: const Text('Type'),
@@ -509,6 +582,7 @@ class _DocuTrackerDocumentsScreenState
       _warmDropdown(
         context,
         key: const ValueKey('docutracker-filter-status'),
+        width: 152,
         DropdownButton<DocumentStatus?>(
           value: _filterStatus,
           hint: const Text('Status'),
@@ -534,6 +608,7 @@ class _DocuTrackerDocumentsScreenState
       _warmDropdown(
         context,
         key: const ValueKey('docutracker-sort'),
+        width: 156,
         DropdownButton<bool>(
           value: _sortByDeadline,
           underline: const SizedBox.shrink(),
@@ -557,19 +632,29 @@ class _DocuTrackerDocumentsScreenState
             onPressed: provider.loading
                 ? null
                 : () => _openCreateDialog(auth, provider),
-            icon: const Icon(Icons.note_add_rounded, size: 19),
+            icon: const Icon(Icons.note_add_rounded, size: 18),
             label: const Text('Create Draft'),
-            style: DocuTrackerStyles.primaryBrandButtonStyle(context),
+            style: DocuTrackerStyles.primaryBrandButtonStyle(
+              context,
+            ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 42))),
           )
         : null;
 
     final refreshButton = IconButton.outlined(
       tooltip: 'Refresh documents',
+      style: IconButton.styleFrom(
+        minimumSize: const Size(42, 42),
+        side: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
       onPressed: provider.loading ? null : _refresh,
-      icon: const Icon(Icons.refresh_rounded),
+      icon: const Icon(Icons.refresh_rounded, size: 19),
     );
     final signaturesButton = OutlinedButton.icon(
       key: const ValueKey('docutracker-my-signatures'),
+      style: DocuTrackerTokens.sectionNavStyle(
+        context,
+      ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 42))),
       onPressed: provider.loading
           ? null
           : () => showDocuTrackerSignatureLibraryDialog(
@@ -633,8 +718,8 @@ class _DocuTrackerDocumentsScreenState
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: AppTheme.dashSurfaceCard(context, radius: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: AppTheme.dashSurfaceCard(context, radius: 14),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final search = TextField(
@@ -663,12 +748,12 @@ class _DocuTrackerDocumentsScreenState
                         ),
                 ),
           );
-          if (constraints.maxWidth < 820) {
+          if (constraints.maxWidth < 760) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 search,
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -680,6 +765,7 @@ class _DocuTrackerDocumentsScreenState
                         () => _showMobileFilters = !_showMobileFilters,
                       ),
                       style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 42),
                         foregroundColor: hasActiveControls
                             ? DocuTrackerTokens.brand
                             : null,
@@ -704,8 +790,8 @@ class _DocuTrackerDocumentsScreenState
                   ],
                 ),
                 if (_showMobileFilters) ...[
-                  const SizedBox(height: 10),
-                  Wrap(spacing: 8, runSpacing: 8, children: filterControls),
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 10, runSpacing: 10, children: filterControls),
                 ],
                 activeFilterBar,
               ],
@@ -715,20 +801,50 @@ class _DocuTrackerDocumentsScreenState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(child: search),
-                  const SizedBox(width: 10),
-                  ...filterControls.expand(
-                    (control) => [control, const SizedBox(width: 8)],
-                  ),
+                  const SizedBox(width: 14),
                   refreshButton,
                   const SizedBox(width: 8),
                   signaturesButton,
                   if (createButton != null) ...[
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 10),
                     createButton,
                   ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              Divider(
+                height: 1,
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.tune_rounded,
+                        size: 16,
+                        color: DocuTrackerTokens.textMutedOf(context),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Filter & sort',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: DocuTrackerTokens.textMutedOf(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                  ...filterControls,
                 ],
               ),
               activeFilterBar,
@@ -933,6 +1049,8 @@ class _RequiredActionsPanelState
       _moduleKey(entry),
       _formKey(entry),
       entry.document?.documentNumber ?? '',
+      entry.document?.officialDocumentNumber ?? '',
+      entry.document?.originatingDepartmentName ?? '',
       entry.document?.creatorName ?? '',
     ].join(' ').toLowerCase();
     return haystack.contains(q);
@@ -2330,24 +2448,28 @@ class _DocumentTable extends StatelessWidget {
                 flex: _documentTableFlex.title,
                 child: Text('Document', style: headerStyle),
               ),
+              const SizedBox(width: 12),
               Expanded(
                 flex: _documentTableFlex.type,
                 child: Text('Type', style: headerStyle),
               ),
+              const SizedBox(width: 12),
               Expanded(
                 flex: _documentTableFlex.status,
                 child: Text('Status', style: headerStyle),
               ),
+              const SizedBox(width: 12),
               Expanded(
                 flex: _documentTableFlex.deadline,
                 child: Text('Deadline', style: headerStyle),
               ),
+              const SizedBox(width: 12),
               SizedBox(width: 168, child: Text('Assignee', style: headerStyle)),
               const SizedBox(width: 64),
             ],
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         for (final doc in documents)
           _DocumentTableRow(
             doc: doc,
@@ -2490,7 +2612,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Material(
         color: background,
         borderRadius: BorderRadius.circular(12),
@@ -2500,7 +2622,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
           onTap: _opening ? null : _open,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
@@ -2563,6 +2685,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
                   Expanded(
                     flex: _documentTableFlex.type,
                     child: Align(
@@ -2595,6 +2718,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 12),
                   Expanded(
                     flex: _documentTableFlex.status,
                     child: Column(
@@ -2625,6 +2749,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
                   Expanded(
                     flex: _documentTableFlex.deadline,
                     child: Text(
@@ -2650,6 +2775,7 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 12),
                   SizedBox(
                     width: 168,
                     child: Row(
@@ -2942,6 +3068,21 @@ class _DocumentRowCardState extends State<_DocumentRowCard> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
+                            if ((doc.officialDocumentNumber ?? '')
+                                .trim()
+                                .isNotEmpty)
+                              Text(
+                                'Ref: ${doc.officialDocumentNumber!.trim()}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: DocuTrackerTokens.textSecondaryOf(
+                                    context,
+                                  ),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             Text(
                               docTypeName,
                               style: TextStyle(
@@ -3017,6 +3158,26 @@ class _DocumentRowCardState extends State<_DocumentRowCard> {
                                       color: mutedText,
                                     ),
                                   ),
+                                  if ((doc.officialDocumentNumber ?? '')
+                                      .trim()
+                                      .isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        '(${doc.officialDocumentNumber!.trim()})',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color:
+                                              DocuTrackerTokens.textSecondaryOf(
+                                                context,
+                                              ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   const SizedBox(width: 8),
                                   Text(
                                     '•',

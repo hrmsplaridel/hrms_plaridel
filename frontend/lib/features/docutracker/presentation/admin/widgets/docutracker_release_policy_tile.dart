@@ -90,45 +90,86 @@ class _DocuTrackerReleasePolicyTileState
   Widget build(BuildContext context) {
     final value = _requiresRelease;
     final muted = DocuTrackerTokens.textMutedOf(context);
-    return Material(
-      color: DocuTrackerTokens.surfaceOf(context),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
-        side: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SwitchListTile(
-            key: const ValueKey('docutracker-release-policy-switch'),
-            secondary: const Icon(Icons.outbox_outlined),
-            isThreeLine: true,
-            title: const Text(
-              'Require release after final approval',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.surfaceOf(context),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusLg),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(
+              alpha: DocuTrackerTokens.isDark(context) ? 0.18 : 0.03,
             ),
-            subtitle: Text(
-              'Approved documents wait until an authorized user releases them '
-              'to a department. Applies to documents approved from now on.',
-              style: TextStyle(fontSize: 12, height: 1.35, color: muted),
-            ),
-            value: value ?? false,
-            onChanged: value == null || _saving ? null : _toggle,
+            blurRadius: 10,
+            offset: const Offset(0, 2),
           ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                _error!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusLg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwitchListTile(
+              key: const ValueKey('docutracker-release-policy-switch'),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 6,
+              ),
+              secondary: Container(
+                width: 30,
+                height: 30,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.brandSoftOf(context),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.outbox_outlined,
+                  size: 16,
+                  color: DocuTrackerTokens.brand,
                 ),
               ),
+              activeThumbColor: DocuTrackerTokens.brand,
+              isThreeLine: true,
+              title: Text(
+                'Require release after final approval',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                ),
+              ),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  'Approved documents wait until an authorized user releases them '
+                  'to a department. Applies to documents approved from now on.',
+                  style: TextStyle(fontSize: 12, height: 1.35, color: muted),
+                ),
+              ),
+              value: value ?? false,
+              onChanged: value == null || _saving ? null : _toggle,
             ),
-        ],
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: Text(
+                  _error!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

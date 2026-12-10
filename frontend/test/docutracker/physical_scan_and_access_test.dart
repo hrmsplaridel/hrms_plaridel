@@ -248,10 +248,10 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Receive Physical Documents'), findsOneWidget);
-    expect(find.text('Resolve Custody Incidents'), findsOneWidget);
+    expect(find.text('Receive paper documents'), findsOneWidget);
+    expect(find.text('Resolve paper delivery issues'), findsOneWidget);
     expect(find.textContaining('not proof'), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Explicit allow').first);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Allow').first);
     await tester.pump();
     expect(changed, 'receive_physical');
     expect(granted, isTrue);
@@ -312,7 +312,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Receive Physical Documents'), findsOneWidget);
+    expect(find.text('Receive paper documents'), findsOneWidget);
     expect(find.text('Depends on document'), findsOneWidget);
     expect(find.textContaining('Designated receivers'), findsOneWidget);
     expect(tester.takeException(), isNull);

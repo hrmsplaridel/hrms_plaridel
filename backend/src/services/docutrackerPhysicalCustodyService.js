@@ -447,8 +447,17 @@ function receivingHandoff(row, extras = {}) {
     id: row.id,
     document_id: row.document_id,
     document_number: row.document_number || null,
+    official_document_number: row.official_document_number || null,
     document_title: row.title || row.document_title || null,
     document_type: row.document_type || null,
+    registration_mode: row.registration_mode || 'native',
+    document_format: row.document_format || 'digital_only',
+    physical_page_count:
+      row.physical_page_count != null ? Number(row.physical_page_count) : null,
+    physical_condition: row.physical_condition || null,
+    physical_condition_notes: row.physical_condition_notes || null,
+    supporting_attachments_summary: row.supporting_attachments_summary || null,
+    has_reference_attachment: row.has_reference_attachment === true,
     digital_status: row.digital_status || null,
     status: row.status,
     sending_department_id: row.sending_department_id || null,
@@ -465,7 +474,11 @@ const RECEIVING_HANDOFF_SQL = `
   h.id, h.document_id, h.status, h.sending_department_id, h.destination_department_id,
   h.dispatched_at, h.expected_receipt_at, h.sending_user_id,
   h.last_confirmed_custodian_id, h.received_by, h.received_at, h.workflow_action,
-  d.document_number, d.title, d.document_type, d.status AS digital_status,
+  d.document_number, d.official_document_number, d.title, d.document_type,
+  d.registration_mode, d.document_format, d.physical_page_count,
+  d.physical_condition, d.physical_condition_notes, d.supporting_attachments_summary,
+  (d.file_path IS NOT NULL AND btrim(d.file_path) <> '') AS has_reference_attachment,
+  d.status AS digital_status,
   d.created_by, d.last_confirmed_physical_custodian_id, d.confidentiality_level,
   d.physical_receipt_gate_handoff_id, d.workflow_version, d.current_step, d.source_module,
   sending_office.name AS sending_department_name,
@@ -919,6 +932,13 @@ async function searchPending(db, user, query) {
   if (query.documentType) {
     params.push(String(query.documentType).trim());
     where.push(`d.document_type = $${params.length}`);
+  }
+  if (query.q && String(query.q).trim()) {
+    params.push(`%${String(query.q).trim()}%`);
+    const p = params.length;
+    where.push(
+      `(COALESCE(d.document_number, '') ILIKE $${p} OR COALESCE(d.official_document_number, '') ILIKE $${p} OR COALESCE(d.title, '') ILIKE $${p})`,
+    );
   }
   if (query.destinationDepartmentId && isUuid(query.destinationDepartmentId)) {
     params.push(query.destinationDepartmentId);

@@ -38,13 +38,13 @@ class DocuTrackerSummaryCard extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final useCompact = compact || constraints.maxWidth < 165;
-        final iconSize = useCompact ? 17.0 : 22.0;
-        final iconPad = useCompact ? 7.0 : 10.0;
+        final useCompact = compact || constraints.maxWidth < 175;
+        final iconSize = useCompact ? 16.0 : 18.0;
+        final iconBox = useCompact ? 30.0 : 34.0;
 
         return Container(
           padding: useCompact
-              ? const EdgeInsets.all(12)
+              ? const EdgeInsets.fromLTRB(12, 12, 12, 12)
               : const EdgeInsets.fromLTRB(18, 16, 18, 16),
           decoration: BoxDecoration(
             color: dark ? const Color(0xFF1F2937) : backgroundColor,
@@ -56,72 +56,51 @@ class DocuTrackerSummaryCard extends StatelessWidget {
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.25 : 0.04),
-                blurRadius: 12,
-                offset: const Offset(0, 3),
+                color: Colors.black.withValues(alpha: dark ? 0.22 : 0.03),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
               ),
             ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              if (useCompact)
-                Row(
-                  children: [
-                    Container(
-                      padding: EdgeInsets.all(iconPad),
-                      decoration: BoxDecoration(
-                        color: iconColor.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(icon, size: iconSize, color: iconColor),
-                    ),
-                    const Spacer(),
-                    if (badge != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: (badgeColor ?? DocuTrackerTokens.alertOrange)
-                              .withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          badge!,
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: badgeColor ?? DocuTrackerTokens.alertOrange,
-                          ),
-                        ),
-                      ),
-                  ],
-                )
-              else
-                Container(
-                  padding: EdgeInsets.all(iconPad),
-                  decoration: BoxDecoration(
-                    color: iconColor.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(icon, size: iconSize, color: iconColor),
-                ),
-              SizedBox(height: useCompact ? 9 : 14),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: DocuTrackerStyles.cardLabelStyle(
-                  color: dark
-                      ? Colors.white
-                      : DocuTrackerTokens.textPrimaryOf(context),
-                ).copyWith(fontSize: useCompact ? 10.5 : 11.5),
-              ),
-              SizedBox(height: useCompact ? 4 : 6),
               Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          DocuTrackerStyles.cardLabelStyle(
+                            color: dark
+                                ? Colors.white.withValues(alpha: 0.9)
+                                : DocuTrackerTokens.textSecondaryOf(context),
+                          ).copyWith(
+                            fontSize: useCompact ? 11.5 : 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: iconBox,
+                    height: iconBox,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: iconColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, size: iconSize, color: iconColor),
+                  ),
+                ],
+              ),
+              SizedBox(height: useCompact ? 8 : 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Text(
                     displayValue,
@@ -129,26 +108,27 @@ class DocuTrackerSummaryCard extends StatelessWidget {
                       color: dark
                           ? Colors.white
                           : DocuTrackerTokens.textPrimaryOf(context),
-                    ).copyWith(fontSize: useCompact ? 23 : 28),
+                    ).copyWith(fontSize: useCompact ? 22 : 28, height: 1.05),
                   ),
-                  if (!useCompact && badge != null) ...[
+                  if (badge != null) ...[
                     const SizedBox(width: 8),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
+                    Flexible(
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: useCompact ? 6 : 8,
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
                           color: (badgeColor ?? DocuTrackerTokens.alertOrange)
-                              .withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(20),
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           badge!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 10.5,
+                            fontSize: useCompact ? 9.5 : 10.5,
                             fontWeight: FontWeight.w700,
                             color: badgeColor ?? DocuTrackerTokens.alertOrange,
                           ),
@@ -158,14 +138,14 @@ class DocuTrackerSummaryCard extends StatelessWidget {
                   ],
                 ],
               ),
-              SizedBox(height: useCompact ? 3 : 6),
+              SizedBox(height: useCompact ? 5 : 6),
               Text(
                 subtitle,
-                maxLines: useCompact ? 1 : 2,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: DocuTrackerStyles.cardMetaStyle(
                   color: dark
-                      ? Colors.white.withValues(alpha: 0.7)
+                      ? Colors.white.withValues(alpha: 0.68)
                       : DocuTrackerTokens.textMutedOf(context),
                 ).copyWith(fontSize: useCompact ? 10.5 : 11.5),
               ),

@@ -57,23 +57,25 @@ Future<WorkflowStep?> showWorkflowStepEditor(
     context: context,
     builder: (ctx) {
       final size = MediaQuery.sizeOf(ctx);
+      final dialogWidth = (size.width - 32).clamp(320.0, 720.0);
+      final dialogHeight = (size.height * 0.86).clamp(420.0, 780.0);
       return Dialog(
         clipBehavior: Clip.antiAlias,
         backgroundColor: DocuTrackerTokens.surfaceOf(ctx),
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         insetPadding: EdgeInsets.symmetric(
           horizontal: size.width < 840 ? 12 : 20,
           vertical: 16,
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: 680,
+            maxWidth: 720,
             maxHeight: size.height * 0.9,
           ),
           child: SizedBox(
-            width: 680,
-            height: size.height * 0.84,
+            width: dialogWidth,
+            height: dialogHeight,
             child: child,
           ),
         ),

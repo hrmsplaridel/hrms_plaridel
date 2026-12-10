@@ -103,19 +103,33 @@ async function hasDocutrackerDocumentFilesTable(client) {
   return docutrackerDocumentFilesTableReady;
 }
 
-async function recordInitialDocumentFile(client, { documentId, fileName, filePath, uploadedBy }) {
+async function recordInitialDocumentFile(
+  client,
+  { documentId, fileName, filePath, uploadedBy, mimeType = null, fileSize = null, checksum = null }
+) {
   if (!documentId || !fileName || !filePath) return;
   if (!(await hasDocutrackerDocumentFilesTable(client))) return;
   await client.query(
     `INSERT INTO docutracker_document_files
-       (document_id, file_name, file_path, version, uploaded_by, is_current)
-     VALUES ($1, $2, $3, 1, $4, true)
+       (document_id, file_name, file_path, mime_type, file_size, checksum, version, uploaded_by, is_current)
+     VALUES ($1, $2, $3, $4, $5, $6, 1, $7, true)
      ON CONFLICT (document_id, file_name, version)
      DO UPDATE SET
        file_path = EXCLUDED.file_path,
+       mime_type = COALESCE(EXCLUDED.mime_type, docutracker_document_files.mime_type),
+       file_size = COALESCE(EXCLUDED.file_size, docutracker_document_files.file_size),
+       checksum = COALESCE(EXCLUDED.checksum, docutracker_document_files.checksum),
        uploaded_by = COALESCE(EXCLUDED.uploaded_by, docutracker_document_files.uploaded_by),
        is_current = true`,
-    [documentId, fileName, filePath, uploadedBy || null]
+    [
+      documentId,
+      fileName,
+      filePath,
+      mimeType || null,
+      fileSize != null ? Number(fileSize) : null,
+      checksum || null,
+      uploadedBy || null,
+    ]
   );
 }
 
@@ -559,6 +573,12 @@ function forbiddenError(message = 'Permission denied') {
 function notFoundError(message = 'Resource not found') {
   const err = new Error(message);
   err.code = 'NOT_FOUND';
+  return err;
+}
+
+function conflictError(message = 'Conflict') {
+  const err = new Error(message);
+  err.code = 'CONFLICT';
   return err;
 }
 
@@ -2398,7 +2418,7 @@ async function listDocuments(pool, user, filters = {}) {
   }
   if (filters.q) {
     where.push(
-      `(d.title ILIKE $${i} OR d.description ILIKE $${i} OR COALESCE(d.source_title, '') ILIKE $${i} OR COALESCE(d.document_number, '') ILIKE $${i})`
+      `(d.title ILIKE $${i} OR d.description ILIKE $${i} OR COALESCE(d.source_title, '') ILIKE $${i} OR COALESCE(d.document_number, '') ILIKE $${i} OR COALESCE(d.official_document_number, '') ILIKE $${i} OR COALESCE(orig_dept.name, '') ILIKE $${i})`
     );
     params.push(`%${filters.q}%`);
     i += 1;
@@ -2434,6 +2454,7 @@ async function listDocuments(pool, user, filters = {}) {
     `SELECT d.*,
             creator.full_name AS creator_name,
             holder.full_name AS assignee_name,
+            orig_dept.name AS originating_department_name,
             COALESCE(
               ARRAY(
                 SELECT DISTINCT sf.assigned_signer_id::text
@@ -2445,6 +2466,7 @@ async function listDocuments(pool, user, filters = {}) {
      FROM docutracker_documents d
      LEFT JOIN users creator ON creator.id = d.created_by
      LEFT JOIN users holder ON holder.id = d.current_holder_id
+     LEFT JOIN departments orig_dept ON orig_dept.id = d.originating_department_id
      ${whereSql}
      ORDER BY d.created_at DESC, d.id DESC
      LIMIT $${i} OFFSET $${i + 1}`,
@@ -2703,6 +2725,397 @@ async function deleteOwnDraft(pool, user, documentId) {
     return filePaths;
   } catch (error) {
     await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const VALID_DOCUMENT_FORMATS = new Set([
+  'physical_only',
+  'digital_only',
+  'physical_and_digital',
+]);
+const VALID_PHYSICAL_CONDITIONS = new Set([
+  'intact',
+  'worn',
+  'damaged',
+  'incomplete',
+  'sealed',
+]);
+const CONDITION_NOTES_REQUIRED = new Set(['damaged', 'incomplete']);
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function normalizeOptionalText(value, maxLength, fieldLabel) {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxLength) {
+    throw validationError(`${fieldLabel} must be at most ${maxLength} characters`);
+  }
+  return trimmed;
+}
+
+function parseOptionalDateOnly(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const raw = String(value).trim();
+  if (!ISO_DATE_ONLY_RE.test(raw)) {
+    throw validationError('Original document date must use YYYY-MM-DD format');
+  }
+  const parsed = new Date(`${raw}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== raw) {
+    throw validationError('Original document date is invalid');
+  }
+  return raw;
+}
+
+function validateExternalRegistrationInput(input) {
+  const b = input && typeof input === 'object' ? input : {};
+  const documentType = String(b.document_type || '').trim();
+  if (!documentType) {
+    throw validationError('Choose a document type');
+  }
+
+  const title = String(b.title || '').trim();
+  if (!title) {
+    throw validationError('Document title is required');
+  }
+  if (title.length > 200) {
+    throw validationError('Document title must be at most 200 characters');
+  }
+
+  const documentFormat = String(b.document_format || '').trim().toLowerCase();
+  if (!VALID_DOCUMENT_FORMATS.has(documentFormat)) {
+    throw validationError('Choose a valid document format (physical, digital, or both)');
+  }
+
+  const officialDocumentNumber = normalizeOptionalText(
+    b.official_document_number,
+    120,
+    'Official document number'
+  );
+  const description = normalizeOptionalText(b.description, 1000, 'Subject or notes');
+  const originalDocumentDate = parseOptionalDateOnly(b.original_document_date);
+
+  const acknowledged =
+    b.registration_acknowledged === true ||
+    String(b.registration_acknowledged || '').trim().toLowerCase() === 'true';
+  if (!acknowledged) {
+    throw validationError('Confirm the registration acknowledgment before submitting');
+  }
+
+  const hasPhysical =
+    documentFormat === 'physical_only' || documentFormat === 'physical_and_digital';
+  let physicalPageCount = null;
+  let physicalCondition = null;
+  let physicalConditionNotes = null;
+  let supportingAttachmentsSummary = null;
+
+  if (hasPhysical) {
+    const rawPages = b.physical_page_count;
+    const parsedPages = Number(rawPages);
+    if (
+      rawPages == null ||
+      String(rawPages).trim() === '' ||
+      !Number.isInteger(parsedPages) ||
+      parsedPages < 1 ||
+      parsedPages > 5000
+    ) {
+      throw validationError('Enter a valid page count between 1 and 5000');
+    }
+    physicalPageCount = parsedPages;
+
+    const condition = String(b.physical_condition || '').trim().toLowerCase();
+    if (!VALID_PHYSICAL_CONDITIONS.has(condition)) {
+      throw validationError('Select the physical condition of the document');
+    }
+    physicalCondition = condition;
+
+    physicalConditionNotes = normalizeOptionalText(
+      b.physical_condition_notes,
+      300,
+      'Physical condition notes'
+    );
+    if (CONDITION_NOTES_REQUIRED.has(condition) && !physicalConditionNotes) {
+      throw validationError(
+        'Provide a brief note describing the damaged or incomplete condition'
+      );
+    }
+
+    supportingAttachmentsSummary = normalizeOptionalText(
+      b.supporting_attachments_summary,
+      300,
+      'Supporting physical attachments'
+    );
+  }
+
+  const filePath = normalizeOptionalText(b.file_path, 500, 'Reference file path');
+  const fileName = normalizeOptionalText(b.file_name, 255, 'Reference file name');
+  if (documentFormat === 'digital_only' && (!filePath || !fileName)) {
+    throw validationError('Attach the reference file when registering a digital document');
+  }
+  if (documentFormat === 'physical_only' && (filePath || fileName)) {
+    throw validationError('Switch format to Digital or Both to include a reference file');
+  }
+
+  const idempotencyKey = normalizeOptionalText(
+    b.idempotency_key || b.registration_idempotency_key,
+    120,
+    'Registration request key'
+  );
+
+  return {
+    document_type: documentType,
+    title,
+    description,
+    official_document_number: officialDocumentNumber,
+    document_format: documentFormat,
+    original_document_date: originalDocumentDate,
+    physical_page_count: physicalPageCount,
+    physical_condition: physicalCondition,
+    physical_condition_notes: physicalConditionNotes,
+    supporting_attachments_summary: supportingAttachmentsSummary,
+    file_path: filePath,
+    file_name: fileName,
+    file_mime_type: b.file_mime_type || null,
+    file_size: b.file_size != null ? Number(b.file_size) : null,
+    file_checksum: b.file_checksum || null,
+    idempotency_key: idempotencyKey,
+  };
+}
+
+async function getRegistrationContext(pool, user) {
+  const dept = await getEmployeeDepartmentForDate(
+    pool,
+    user.id,
+    todayInHrmsTimezone()
+  );
+  const departmentId = dept?.departmentId ? String(dept.departmentId) : null;
+  let departmentName = dept?.departmentName ? String(dept.departmentName).trim() : null;
+  if (departmentId && !departmentName) {
+    const res = await pool.query(
+      'SELECT name FROM departments WHERE id = $1::uuid LIMIT 1',
+      [departmentId]
+    );
+    departmentName = res.rows[0]?.name ? String(res.rows[0].name).trim() : null;
+  }
+  return {
+    originating_department_id: departmentId,
+    originating_department_name: departmentName,
+  };
+}
+
+async function checkDuplicateOfficialNumber(
+  pool,
+  user,
+  { officialDocumentNumber, documentType } = {}
+) {
+  const normalized = String(officialDocumentNumber || '').trim();
+  if (!normalized) {
+    return { has_matches: false, match_count: 0, visible_matches: [] };
+  }
+  const params = [normalized];
+  const where = [
+    'd.official_document_number IS NOT NULL',
+    'd.deleted_at IS NULL',
+    'lower(btrim(d.official_document_number)) = lower(btrim($1))',
+  ];
+  const trimmedType = String(documentType || '').trim();
+  if (trimmedType) {
+    params.push(trimmedType);
+    where.push(`d.document_type = $${params.length}`);
+  }
+  const res = await pool.query(
+    `SELECT d.*
+     FROM docutracker_documents d
+     WHERE ${where.join(' AND ')}
+     ORDER BY d.created_at DESC
+     LIMIT 25`,
+    params
+  );
+  const totalCount = res.rowCount || 0;
+  if (totalCount === 0) {
+    return { has_matches: false, match_count: 0, visible_matches: [] };
+  }
+  let viewable = res.rows;
+  if (user.role !== 'admin') {
+    viewable = await filterDocumentsViewableByUser(pool, user, res.rows, {
+      includeDepartmentQueue: false,
+    });
+  }
+  return {
+    has_matches: true,
+    match_count: totalCount,
+    visible_matches: viewable.slice(0, 5).map((row) => ({
+      id: row.id,
+      document_number: row.document_number,
+      official_document_number: row.official_document_number,
+      document_type: row.document_type,
+      title: row.title,
+      status: normalizeStatus(row.status),
+      created_at: row.created_at,
+    })),
+  };
+}
+
+function externalRegistrationMatches(existingRow, normalizedInput) {
+  const existingOfficial = String(existingRow.official_document_number || '').trim().toLowerCase();
+  const nextOfficial = String(normalizedInput.official_document_number || '').trim().toLowerCase();
+  return (
+    String(existingRow.document_type || '') === normalizedInput.document_type &&
+    String(existingRow.title || '').trim() === normalizedInput.title &&
+    String(existingRow.document_format || '') === normalizedInput.document_format &&
+    existingOfficial === nextOfficial
+  );
+}
+
+async function registerExternalDocument(pool, user, input) {
+  const normalized = validateExternalRegistrationInput(input);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (normalized.idempotency_key) {
+      const existing = await client.query(
+        `SELECT d.*, orig_dept.name AS originating_department_name
+         FROM docutracker_documents d
+         LEFT JOIN departments orig_dept ON orig_dept.id = d.originating_department_id
+         WHERE d.created_by = $1::uuid
+           AND d.registration_idempotency_key = $2
+         LIMIT 1`,
+        [user.id, normalized.idempotency_key]
+      );
+      if (existing.rowCount > 0) {
+        const row = existing.rows[0];
+        if (!externalRegistrationMatches(row, normalized)) {
+          throw conflictError(
+            'This registration request key was already used with different document details'
+          );
+        }
+        await client.query('COMMIT');
+        return { document: mapDocumentRow(row), idempotent_replay: true };
+      }
+    }
+
+    const canCreate = await canUserPerformTypeAction(client, {
+      user,
+      documentType: normalized.document_type,
+      action: 'create_draft',
+    });
+    if (!canCreate) {
+      throw forbiddenError('You do not have permission to register this document type');
+    }
+
+    const routingConfig = await getRoutingConfig(client, normalized.document_type);
+    const steps = ensureValidWorkflowConfig(routingConfig, normalized.document_type);
+    const workflowVersion = routingConfig?.version || 1;
+    const stepOne = getStepByOrder(steps, 1);
+    if (!stepOne) {
+      throw validationError(
+        `Workflow config for '${normalized.document_type}' must include step 1`
+      );
+    }
+
+    const creatorDepartment = await getEmployeeDepartmentForDate(
+      client,
+      user.id,
+      todayInHrmsTimezone()
+    );
+    const originatingDepartmentId = creatorDepartment?.departmentId || null;
+
+    const printSnapshot = await snapshotFromTypeDefault(
+      client,
+      normalized.document_type
+    );
+
+    const docRes = await client.query(
+      `INSERT INTO docutracker_documents
+       (document_number, document_type, title, description,
+        file_path, file_name, created_by, originating_department_id,
+        current_holder_id, current_step,
+        status, sent_time, deadline_time, workflow_version,
+        print_form_selection, print_template_version_id,
+        registration_mode, official_document_number, document_format,
+        original_document_date, physical_page_count, physical_condition,
+        physical_condition_notes, supporting_attachments_summary,
+        registration_acknowledged_at, registration_acknowledged_by,
+        registration_idempotency_key)
+       VALUES (NULL, $1, $2, $3,
+               $4, $5, $6, $7,
+               NULL, NULL,
+               'pending', NULL, NULL, $8,
+               $9, $10,
+               'external', $11, $12,
+               $13, $14, $15,
+               $16, $17,
+               NOW(), $6,
+               $18)
+       RETURNING *`,
+      [
+        normalized.document_type,
+        normalized.title,
+        normalized.description,
+        normalized.file_path,
+        normalized.file_name,
+        user.id,
+        originatingDepartmentId,
+        workflowVersion,
+        printSnapshot.print_form_selection,
+        printSnapshot.print_template_version_id,
+        normalized.official_document_number,
+        normalized.document_format,
+        normalized.original_document_date,
+        normalized.physical_page_count,
+        normalized.physical_condition,
+        normalized.physical_condition_notes,
+        normalized.supporting_attachments_summary,
+        normalized.idempotency_key,
+      ]
+    );
+
+    const doc = docRes.rows[0];
+    if (originatingDepartmentId) {
+      const deptRes = await client.query(
+        'SELECT name FROM departments WHERE id = $1::uuid LIMIT 1',
+        [originatingDepartmentId]
+      );
+      doc.originating_department_name = deptRes.rows[0]?.name || null;
+    }
+
+    await recordInitialDocumentFile(client, {
+      documentId: doc.id,
+      fileName: normalized.file_name,
+      filePath: normalized.file_path,
+      mimeType: normalized.file_mime_type,
+      fileSize: normalized.file_size,
+      checksum: normalized.file_checksum,
+      uploadedBy: user.id,
+    });
+
+    const refSummary = normalized.official_document_number
+      ? `, Ref: ${normalized.official_document_number}`
+      : '';
+    const registrationRemarks = `Registered existing document (${normalized.document_format}${refSummary})`;
+
+    await insertHistory(client, {
+      document_id: doc.id,
+      action: 'created',
+      actor_id: user.id,
+      to_step: null,
+      to_status: 'pending',
+      remarks: registrationRemarks,
+    });
+
+    await client.query('COMMIT');
+    return { document: mapDocumentRow(doc), idempotent_replay: false };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (
+      error?.code === '23505' &&
+      String(error?.constraint || '').includes('reg_idem')
+    ) {
+      throw conflictError('This registration request was already submitted');
+    }
     throw error;
   } finally {
     client.release();
@@ -3985,6 +4398,10 @@ module.exports = {
   listDocuments,
   getDocumentBundle,
   createDocument,
+  getRegistrationContext,
+  checkDuplicateOfficialNumber,
+  registerExternalDocument,
+  validateExternalRegistrationInput,
   deleteOwnDraft,
   describePhysicalApproval,
   transitionDocument,

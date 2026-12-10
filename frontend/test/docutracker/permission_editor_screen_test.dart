@@ -360,7 +360,7 @@ void main() {
 
     expect(find.text('System Access'), findsOneWidget);
     expect(find.text('Role access'), findsOneWidget);
-    expect(find.text('Employee exceptions'), findsOneWidget);
+    expect(find.text('Individual staff'), findsOneWidget);
     expect(find.text('Effective Preview'), findsNothing);
     expect(find.text('Security Insight'), findsNothing);
     expect(find.textContaining('Add custom role'), findsNothing);
@@ -378,9 +378,9 @@ void main() {
     expect(find.descendant(of: tabs, matching: find.text('4')), findsOneWidget);
     // Two user rows for the same employee count as one exception.
     expect(find.descendant(of: tabs, matching: find.text('1')), findsOneWidget);
-    expect(find.text('Hierarchy notice'), findsOneWidget);
+    expect(find.text('How rules work'), findsOneWidget);
     // Includes Release, which administrators do not inherit.
-    expect(find.text('Restricted'), findsNWidgets(5));
+    expect(find.text('Not allowed'), findsNWidgets(5));
   });
 
   testWidgets('renders in dark mode without layout errors', (tester) async {
@@ -413,8 +413,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('permission-role-selector')));
     await tester.pumpAndSettle();
 
-    expect(find.text('STANDARD ROLES'), findsOneWidget);
-    expect(find.text('ADMINISTRATIVE ROLES'), findsOneWidget);
+    expect(find.text('STAFF ROLES'), findsOneWidget);
+    expect(find.text('ADMIN ROLES'), findsOneWidget);
     for (final role in ['hr', 'supervisor', 'employee', 'admin']) {
       expect(
         find.byKey(ValueKey('permission-role-option-$role')),
@@ -435,7 +435,7 @@ void main() {
       find.byKey(const ValueKey('permission-role-option-hr')),
       findsNothing,
     );
-    expect(find.text('ADMINISTRATIVE ROLES'), findsNothing);
+    expect(find.text('ADMIN ROLES'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -497,10 +497,23 @@ void main() {
     await tester.tap(find.text('Beatriz Reviewer'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Open related documents'), findsOneWidget);
-    expect(find.text('Create document drafts'), findsOneWidget);
-    expect(find.text('Submit own drafts'), findsOneWidget);
-    expect(find.text('Download attachments'), findsOneWidget);
+    final matrix = find.byKey(const ValueKey('permission-user-matrix'));
+    expect(
+      find.descendant(of: matrix, matching: find.text('View documents')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: matrix, matching: find.text('Create new documents')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: matrix, matching: find.text('Submit drafts')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: matrix, matching: find.text('Download files')),
+      findsOneWidget,
+    );
     expect(find.text('Use role default'), findsWidgets);
     expect(find.textContaining('Workflow-controlled actions'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -615,11 +628,15 @@ void main() {
     await pumpEditor(tester, userView: true, userId: 'u-hr');
 
     expect(
-      find.text('Effective: Allowed · Employee exception · All document types'),
+      find.text(
+        'Current access: Allowed · Individual rule · All document types',
+      ),
       findsOneWidget,
     );
     expect(
-      find.text('Effective: Blocked · No rule · blocked by default'),
+      find.text(
+        'Current access: Not allowed · Not set yet · not allowed by default',
+      ),
       findsNWidgets(3),
     );
   });
@@ -706,10 +723,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('permission-review')));
     await tester.pumpAndSettle();
     expect(find.text('HR · All document types'), findsNWidgets(2));
-    expect(find.text('Blocked → Allowed'), findsNWidgets(2));
+    expect(find.text('Not allowed → Allowed'), findsNWidgets(2));
     await tester.tap(find.byKey(const ValueKey('permission-undo-hr-view')));
     await tester.pumpAndSettle();
-    expect(find.text('Blocked → Allowed'), findsOneWidget);
+    expect(find.text('Not allowed → Allowed'), findsOneWidget);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(roleSwitchValue(tester, 'hr', 'view'), isFalse);
@@ -732,7 +749,14 @@ void main() {
       await tester.ensureVisible(decision);
       await tester.tap(decision);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Allow').last);
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('permission-user-matrix')),
+              matching: find.text('Allow'),
+            )
+            .last,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('permission-review')));
       await tester.pumpAndSettle();
@@ -855,7 +879,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('permission-review')));
       await tester.pumpAndSettle();
-      expect(find.text('Blocked → Allowed'), findsOneWidget);
+      expect(find.text('Not allowed → Allowed'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('permission-undo-hr-view')));
       await tester.pumpAndSettle();
       expect(find.text('No pending changes.'), findsOneWidget);
@@ -868,7 +892,7 @@ void main() {
     (tester) async {
       await pumpEditor(tester, userId: 'u-hr', height: 2400);
 
-      expect(find.text('Effective access preview'), findsOneWidget);
+      expect(find.text('Check employee access'), findsOneWidget);
       expect(find.text('Effective Preview'), findsNothing);
       expect(
         tester
@@ -884,11 +908,8 @@ void main() {
             .data,
         contains('Allowed'),
       );
-      expect(
-        find.text('This preview is the last saved policy.'),
-        findsOneWidget,
-      );
-      expect(find.text('Read-only preview'), findsOneWidget);
+      expect(find.text('Shows the last saved settings.'), findsOneWidget);
+      expect(find.text('View only'), findsOneWidget);
 
       final tile = find.byKey(const ValueKey('permission-role-hr-view'));
       await tester.ensureVisible(tile);
@@ -898,7 +919,7 @@ void main() {
       await tester.pump();
 
       expect(
-        find.textContaining('does not include the unsaved edits'),
+        find.textContaining('Unsaved changes on this page are not included'),
         findsOneWidget,
       );
       expect(

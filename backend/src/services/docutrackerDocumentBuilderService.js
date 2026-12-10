@@ -433,6 +433,11 @@ async function saveDocumentBuilder(pool, user, documentId, input) {
   try {
     await client.query('BEGIN');
     const document = await getDocumentForUpdate(client, documentId, true);
+    if (String(document.registration_mode || 'native').toLowerCase() === 'external') {
+      throw forbiddenError(
+        'Registered existing documents preserve their original content and cannot be overwritten in the document builder'
+      );
+    }
     const lockMessage = nativeDocumentContentLockMessage(document);
     if (lockMessage) {
       throw forbiddenError(lockMessage);

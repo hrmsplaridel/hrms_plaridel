@@ -808,6 +808,97 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
+  Future<Map<String, dynamic>> getRegistrationContext() async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/registration-context',
+    );
+    return Map<String, dynamic>.from(res.data ?? const <String, dynamic>{});
+  }
+
+  Future<Map<String, dynamic>> checkDuplicateOfficialNumber({
+    required String officialDocumentNumber,
+    String? documentType,
+  }) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/documents/check-duplicate',
+      queryParameters: <String, dynamic>{
+        'official_document_number': officialDocumentNumber.trim(),
+        if (documentType != null && documentType.trim().isNotEmpty)
+          'document_type': documentType.trim(),
+      },
+    );
+    return Map<String, dynamic>.from(res.data ?? const <String, dynamic>{});
+  }
+
+  Future<DocuTrackerResult<DocuTrackerDocument>> registerExistingDocument({
+    required String documentType,
+    required String title,
+    required String documentFormat,
+    required bool registrationAcknowledged,
+    required String idempotencyKey,
+    String? officialDocumentNumber,
+    String? description,
+    String? originalDocumentDate,
+    int? physicalPageCount,
+    String? physicalCondition,
+    String? physicalConditionNotes,
+    String? supportingAttachmentsSummary,
+    List<int>? fileBytes,
+    String? fileName,
+  }) async {
+    try {
+      final fields = <String, dynamic>{
+        'document_type': documentType,
+        'title': title.trim(),
+        'document_format': documentFormat,
+        'registration_acknowledged': registrationAcknowledged,
+        'idempotency_key': idempotencyKey,
+        if (officialDocumentNumber != null &&
+            officialDocumentNumber.trim().isNotEmpty)
+          'official_document_number': officialDocumentNumber.trim(),
+        if (description != null && description.trim().isNotEmpty)
+          'description': description.trim(),
+        if (originalDocumentDate != null &&
+            originalDocumentDate.trim().isNotEmpty)
+          'original_document_date': originalDocumentDate.trim(),
+        if (physicalPageCount != null) 'physical_page_count': physicalPageCount,
+        if (physicalCondition != null && physicalCondition.trim().isNotEmpty)
+          'physical_condition': physicalCondition.trim(),
+        if (physicalConditionNotes != null &&
+            physicalConditionNotes.trim().isNotEmpty)
+          'physical_condition_notes': physicalConditionNotes.trim(),
+        if (supportingAttachmentsSummary != null &&
+            supportingAttachmentsSummary.trim().isNotEmpty)
+          'supporting_attachments_summary': supportingAttachmentsSummary.trim(),
+      };
+
+      final dynamic requestBody;
+      if (fileBytes != null && fileName != null && fileName.trim().isNotEmpty) {
+        final formMap = <String, dynamic>{
+          for (final entry in fields.entries) entry.key: entry.value.toString(),
+          'file': MultipartFile.fromBytes(fileBytes, filename: fileName.trim()),
+        };
+        requestBody = FormData.fromMap(formMap);
+      } else {
+        requestBody = fields;
+      }
+
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/documents/register',
+        data: requestBody,
+      );
+      final row = res.data;
+      if (row == null) {
+        return const DocuTrackerFailure<DocuTrackerDocument>(
+          'Empty response from server',
+        );
+      }
+      return DocuTrackerSuccess(DocuTrackerDocument.fromJson(row));
+    } catch (e) {
+      return DocuTrackerFailure(_apiErrorMessage(e));
+    }
+  }
+
   Future<DocuTrackerResult<bool>> deleteDocument(String documentId) async {
     try {
       await ApiClient.instance.delete<Map<String, dynamic>>(

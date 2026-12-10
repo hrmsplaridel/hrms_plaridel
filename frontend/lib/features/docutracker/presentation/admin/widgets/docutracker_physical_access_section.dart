@@ -3,11 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
 class DocuTrackerPhysicalAccessAction {
-  const DocuTrackerPhysicalAccessAction(
-    this.key,
-    this.label,
-    this.description,
-  );
+  const DocuTrackerPhysicalAccessAction(this.key, this.label, this.description);
 
   final String key;
   final String label;
@@ -17,33 +13,33 @@ class DocuTrackerPhysicalAccessAction {
 const docuTrackerPhysicalAccessActions = <DocuTrackerPhysicalAccessAction>[
   DocuTrackerPhysicalAccessAction(
     'receive_physical',
-    'Receive Physical Documents',
-    'Confirm an original already assigned to this person or to their destination department. This does not open the document list or approve the workflow.',
+    'Receive paper documents',
+    'Confirm receiving a paper original assigned to this person or their office. Does not open the document list or approve it.',
   ),
   DocuTrackerPhysicalAccessAction(
     'report_physical_incident',
-    'Report Custody Incidents',
-    'Report a problem on a handoff this person sent, holds, or is allowed to receive. Reporting does not receive the original.',
+    'Report missing or damaged papers',
+    'Report a missing, delayed, or disputed paper delivery they sent, hold, or can receive. Does not mark the paper as received.',
   ),
   DocuTrackerPhysicalAccessAction(
     'resolve_physical_incident',
-    'Resolve Custody Incidents',
-    'Investigate, cancel, record found, or authorize a return inside the person\'s current sending or destination department. This does not confirm possession.',
+    'Resolve paper delivery issues',
+    'Investigate, cancel, mark a paper found, or allow a return within their office. Does not confirm possession.',
   ),
   DocuTrackerPhysicalAccessAction(
     'redispatch_physical',
-    'Authorize Redispatch',
-    'Send a replacement handoff after recovery authority is already established. Resolve permission alone does not redispatch when this action is denied.',
+    'Resend recovered papers',
+    'Send a recovered paper again after an issue is resolved. Blocking this stops resending even if they can resolve issues.',
   ),
   DocuTrackerPhysicalAccessAction(
     'reissue_physical_qr',
-    'Reissue QR Labels',
-    'Replace the label for one awaiting handoff this person sent, created, or is designated to receive. The previous token is revoked.',
+    'Reprint QR tracking labels',
+    'Print a new QR label for a pending paper they sent, created, or can receive. The old QR code stops working.',
   ),
   DocuTrackerPhysicalAccessAction(
     'view_department_custody',
-    'View Department Custody',
-    'List handoffs for the person\'s current department. This does not include document bodies, attachments, or signatures, and a missing rule leaves the report closed.',
+    'View office paper tracker',
+    'See paper deliveries for their office only. Does not show document contents, attachments, or signatures.',
   ),
 ];
 
@@ -64,35 +60,59 @@ class DocuTrackerPhysicalAccessSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       key: const Key('physical-custody-access'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: DocuTrackerTokens.cardDecoration(context: context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Physical custody',
-            style: DocuTrackerTokens.titleStyle(context).copyWith(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-            ),
+          Row(
+            children: [
+              const Icon(
+                Icons.inventory_2_outlined,
+                size: 18,
+                color: DocuTrackerTokens.brand,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Paper document handling',
+                  style: DocuTrackerTokens.titleStyle(
+                    context,
+                  ).copyWith(fontSize: 15.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Text(
-            'Relationship keeps today\'s handoff rules. Allow and Deny are explicit. '
-            'An allow is not proof that this person can receive or resolve every document. '
-            'Administrator status does not add these actions.',
+            'Default follows normal sender and receiver rules. Allow or Block overrides that without skipping workflow or office checks, and is not proof of possession or approval.',
             style: DocuTrackerTokens.metaStyle(context),
           ),
           const SizedBox(height: 12),
-          for (final action in docuTrackerPhysicalAccessActions) ...[
-            _PhysicalAccessRow(
-              action: action,
-              value: values[action.key],
-              enabled: enabled,
-              onChanged: (granted) => onChanged(action.key, granted),
-            ),
-            const SizedBox(height: 10),
-          ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final twoCols = constraints.maxWidth >= 600;
+              final tileWidth = twoCols
+                  ? (constraints.maxWidth - 10) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final action in docuTrackerPhysicalAccessActions)
+                    SizedBox(
+                      width: tileWidth,
+                      child: _PhysicalAccessRow(
+                        action: action,
+                        value: values[action.key],
+                        enabled: enabled,
+                        onChanged: (granted) => onChanged(action.key, granted),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
         ],
       ),
     );
@@ -114,39 +134,62 @@ class _PhysicalAccessRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    return Container(
       key: ValueKey('physical-access-${action.key}'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          action.label,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 2),
-        Text(action.description, style: DocuTrackerTokens.metaStyle(context)),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('Relationship'),
-              selected: value == null,
-              onSelected: enabled ? (_) => onChanged(null) : null,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            action.label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: DocuTrackerTokens.textPrimaryOf(context),
             ),
-            ChoiceChip(
-              label: const Text('Explicit allow'),
-              selected: value == true,
-              onSelected: enabled ? (_) => onChanged(true) : null,
-            ),
-            ChoiceChip(
-              label: const Text('Explicit deny'),
-              selected: value == false,
-              onSelected: enabled ? (_) => onChanged(false) : null,
-            ),
-          ],
-        ),
-      ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            action.description,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: DocuTrackerTokens.metaStyle(
+              context,
+            ).copyWith(fontSize: 11.5, height: 1.3),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('Default', style: TextStyle(fontSize: 11.5)),
+                selected: value == null,
+                onSelected: enabled ? (_) => onChanged(null) : null,
+              ),
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('Allow', style: TextStyle(fontSize: 11.5)),
+                selected: value == true,
+                onSelected: enabled ? (_) => onChanged(true) : null,
+              ),
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('Block', style: TextStyle(fontSize: 11.5)),
+                selected: value == false,
+                onSelected: enabled ? (_) => onChanged(false) : null,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

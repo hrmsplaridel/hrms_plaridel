@@ -11,7 +11,7 @@ import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_notification.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_document_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_mode_selector.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_module_header.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_section_header.dart';
@@ -151,18 +151,17 @@ class _DocuTrackerDashboardScreenState
           const SizedBox(height: 16),
         ],
         if (widget.isAdmin) ...[
-          _buildOverviewPanel(
-            summary: _buildAdminSummaryCards(
-              provider: provider,
-              total: provider.documents.length,
-              overdue: provider.overdueDocuments.length,
-              escalated: provider.escalatedDocuments.length,
-            ),
-            activity: _buildRecentActivityPreview(provider),
-            equalizeHeights: true,
+          _buildAdminSummaryCards(
+            provider: provider,
+            total: provider.documents.length,
+            overdue: provider.overdueDocuments.length,
+            escalated: provider.escalatedDocuments.length,
           ),
-          const SizedBox(height: 16),
-          _buildAdminDashboard(provider, userId),
+          const SizedBox(height: 20),
+          _buildSplitContent(
+            main: _buildAdminDashboard(provider, userId),
+            activity: _buildRecentActivityPreview(provider),
+          ),
         ] else ...[
           _buildEmployeeDashboard(provider, userId),
         ],
@@ -192,11 +191,12 @@ class _DocuTrackerDashboardScreenState
               child: FloatingActionButton(
                 onPressed: provider.loading
                     ? null
-                    : () => showDocuTrackerCreateDocumentDialog(
+                    : () => showDocuTrackerAddDocumentSelector(
                         context,
                         auth: auth,
                         provider: provider,
                         allowedDocumentTypes: _creatableDocumentTypes,
+                        isAdmin: widget.isAdmin,
                         onCreated: _refresh,
                       ),
                 backgroundColor: DocuTrackerTokens.terracotta,
@@ -258,83 +258,84 @@ class _DocuTrackerDashboardScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildOverviewPanel(
-          summary: _buildSummaryCards(
-            drafts: drafts.length,
-            pending: pending.length,
-            inReview: inReview.length,
-            overdue: overdue.length,
-            approved: approved.length,
-            compact: compact,
-          ),
-          activity: _buildRecentActivityPreview(
-            provider,
-            compact: compact,
-            showDownloadAction: !compact,
-          ),
+        _buildSummaryCards(
+          drafts: drafts.length,
+          pending: pending.length,
+          inReview: inReview.length,
+          overdue: overdue.length,
+          approved: approved.length,
+          compact: compact,
         ),
-        SizedBox(height: compact ? 14 : 20),
-        if (drafts.isNotEmpty)
-          _buildDocSection(
-            'My drafts',
-            drafts,
-            userId: userId,
-            sectionKey: 'employee_drafts',
+        SizedBox(height: compact ? 16 : 20),
+        _buildSplitContent(
+          main: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (drafts.isNotEmpty)
+                _buildDocSection(
+                  'My drafts',
+                  drafts,
+                  userId: userId,
+                  sectionKey: 'employee_drafts',
+                ),
+              if (incoming.isNotEmpty)
+                _buildDocSection(
+                  'Assigned to me',
+                  incoming,
+                  userId: userId,
+                  sectionKey: 'employee_assigned',
+                ),
+              if (reviewedDepartmentNames.isNotEmpty)
+                _buildDocSection(
+                  'My department (${reviewedDepartmentNames.join(', ')})',
+                  provider.departmentQueue,
+                  userId: userId,
+                  showHolder: true,
+                  sectionKey: 'employee_department_queue',
+                ),
+              if (hasAnyDocs) ...[
+                if (overdue.isNotEmpty)
+                  _buildDocSection(
+                    'Overdue',
+                    overdue,
+                    userId: userId,
+                    highlightOverdue: true,
+                    sectionKey: 'employee_overdue',
+                  ),
+                if (nearing.isNotEmpty)
+                  _buildDocSection(
+                    'Nearing Deadline',
+                    nearing,
+                    userId: userId,
+                    sectionKey: 'employee_nearing',
+                  ),
+                if (returned.isNotEmpty)
+                  _buildDocSection(
+                    'Returned',
+                    returned,
+                    userId: userId,
+                    sectionKey: 'employee_returned',
+                  ),
+                if (completed.isNotEmpty)
+                  _buildDocSection(
+                    'Completed',
+                    completed,
+                    userId: userId,
+                    sectionKey: 'employee_completed',
+                  ),
+                if (releasedToViewer.isNotEmpty)
+                  _buildDocSection(
+                    'Released to you',
+                    releasedToViewer,
+                    userId: userId,
+                    sectionKey: 'employee_released_to_viewer',
+                  ),
+              ] else
+                _buildEmptyState(),
+            ],
           ),
-        if (incoming.isNotEmpty)
-          _buildDocSection(
-            'Assigned to me',
-            incoming,
-            userId: userId,
-            sectionKey: 'employee_assigned',
-          ),
-        if (reviewedDepartmentNames.isNotEmpty)
-          _buildDocSection(
-            'My department (${reviewedDepartmentNames.join(', ')})',
-            provider.departmentQueue,
-            userId: userId,
-            showHolder: true,
-            sectionKey: 'employee_department_queue',
-          ),
-        if (hasAnyDocs) ...[
-          if (overdue.isNotEmpty)
-            _buildDocSection(
-              'Overdue',
-              overdue,
-              userId: userId,
-              highlightOverdue: true,
-              sectionKey: 'employee_overdue',
-            ),
-          if (nearing.isNotEmpty)
-            _buildDocSection(
-              'Nearing Deadline',
-              nearing,
-              userId: userId,
-              sectionKey: 'employee_nearing',
-            ),
-          if (returned.isNotEmpty)
-            _buildDocSection(
-              'Returned',
-              returned,
-              userId: userId,
-              sectionKey: 'employee_returned',
-            ),
-          if (completed.isNotEmpty)
-            _buildDocSection(
-              'Completed',
-              completed,
-              userId: userId,
-              sectionKey: 'employee_completed',
-            ),
-          if (releasedToViewer.isNotEmpty)
-            _buildDocSection(
-              'Released to you',
-              releasedToViewer,
-              userId: userId,
-              sectionKey: 'employee_released_to_viewer',
-            ),
-        ] else
-          _buildEmptyState(),
+          activity: _buildRecentActivityPreview(provider, compact: compact),
+        ),
       ],
     );
   }
@@ -530,145 +531,124 @@ class _DocuTrackerDashboardScreenState
   Widget _buildRecentActivityPreview(
     DocuTrackerProvider provider, {
     bool compact = false,
-    bool showDownloadAction = true,
   }) {
     final items = provider.notifications.take(compact ? 3 : 5).toList();
-    return _HoverLift(
-      child: Container(
-        width: double.infinity,
-        decoration: DocuTrackerTokens.cardDecoration(context: context),
-        padding: EdgeInsets.all(compact ? 12 : 18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(
-                  'Recent Activity',
-                  style: DocuTrackerTokens.titleStyle(
-                    context,
-                  ).copyWith(fontSize: compact ? 13.5 : 15),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: DocuTrackerTokens.tintOf(
-                      context,
-                      light: const Color(0xFFECFDF5),
-                      accent: const Color(0xFF16A34A),
-                    ),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: const Color(0xFF86EFAC).withValues(alpha: 0.6),
-                    ),
-                  ),
-                  child: Text(
-                    'Live',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      color: DocuTrackerTokens.accentTextOf(
-                        context,
-                        light: const Color(0xFF166534),
-                        dark: const Color(0xFF86EFAC),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: compact ? 10 : 14),
-            if (items.isEmpty)
+    return Container(
+      width: double.infinity,
+      decoration: DocuTrackerTokens.cardDecoration(context: context),
+      padding: EdgeInsets.all(compact ? 14 : 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
               Text(
-                'No recent workflow activity yet.',
-                style: DocuTrackerTokens.subtitleStyle(context),
-              )
-            else
-              for (final n in items)
-                Padding(
-                  padding: EdgeInsets.only(bottom: compact ? 9 : 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        margin: const EdgeInsets.only(top: 5),
-                        decoration: BoxDecoration(
-                          color: _activityDotColor(n.type),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              n.title?.trim().isNotEmpty == true
-                                  ? n.title!
-                                  : n.displayType,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: DocuTrackerTokens.textPrimaryOf(context),
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _formatTimeAgo(n.createdAt),
-                              style: DocuTrackerTokens.metaStyle(context),
-                            ),
-                            Text(
-                              _notificationSource(n),
-                              style: DocuTrackerTokens.metaStyle(
-                                context,
-                              ).copyWith(fontSize: 11),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                'Recent Activity',
+                style: DocuTrackerTokens.titleStyle(
+                  context,
+                ).copyWith(fontSize: compact ? 13.5 : 14.5),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.tintOf(
+                    context,
+                    light: const Color(0xFFECFDF5),
+                    accent: const Color(0xFF16A34A),
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: const Color(0xFF86EFAC).withValues(alpha: 0.6),
                   ),
                 ),
-            if (showDownloadAction) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Audit log export will be available soon.',
-                        ),
-                      ),
-                    );
-                  },
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: DocuTrackerTokens.terracotta,
-                    side: BorderSide(
-                      color: DocuTrackerTokens.borderStrongOf(context),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        DocuTrackerTokens.radiusSm,
-                      ),
+                child: Text(
+                  'Live',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: DocuTrackerTokens.accentTextOf(
+                      context,
+                      light: const Color(0xFF166534),
+                      dark: const Color(0xFF86EFAC),
                     ),
                   ),
-                  child: const Text('Download Audit Log'),
                 ),
               ),
             ],
-          ],
-        ),
+          ),
+          SizedBox(height: compact ? 12 : 14),
+          if (items.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No recent workflow activity yet.',
+                style: DocuTrackerTokens.subtitleStyle(context),
+              ),
+            )
+          else
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Divider(
+                    height: 1,
+                    color: DocuTrackerTokens.borderSubtleOf(context),
+                  ),
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    margin: const EdgeInsets.only(top: 5),
+                    decoration: BoxDecoration(
+                      color: _activityDotColor(items[i].type),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          items[i].title?.trim().isNotEmpty == true
+                              ? items[i].title!
+                              : items[i].displayType,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: DocuTrackerTokens.textPrimaryOf(context),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          _notificationSource(items[i]),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: DocuTrackerTokens.metaStyle(
+                            context,
+                          ).copyWith(fontSize: 11.5, height: 1.3),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          _formatTimeAgo(items[i].createdAt),
+                          style: DocuTrackerTokens.metaStyle(
+                            context,
+                          ).copyWith(fontSize: 10.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+        ],
       ),
     );
   }
@@ -751,52 +731,27 @@ class _DocuTrackerDashboardScreenState
       ),
     ];
 
-    return _buildSummaryGrid(cards, minCardWidth: 180, itemHeight: 182);
+    return _buildSummaryGrid(cards, minCardWidth: 200);
   }
 
-  Widget _buildOverviewPanel({
-    required Widget summary,
-    required Widget activity,
-    bool equalizeHeights = false,
-  }) {
+  Widget _buildSplitContent({required Widget main, required Widget activity}) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 860;
-        final gap = widget.embedded && constraints.maxWidth < 600
-            ? 10.0
-            : _panelGap;
+        final wide = constraints.maxWidth >= 980;
+        final sidebarWidth = constraints.maxWidth >= 1180 ? 340.0 : 300.0;
         if (!wide) {
           return Column(
-            children: [
-              summary,
-              SizedBox(height: gap),
-              activity,
-            ],
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [main, const SizedBox(height: 16), activity],
           );
         }
-        // On wide screens, treat activity as a right rail. When [equalizeHeights]
-        // is enabled, cap the rail and summary row to the same height so the
-        // metric cards can extend down and avoid a bottom gap.
-        final rowHeight = equalizeHeights ? 182.0 : null;
-        return SizedBox(
-          height: rowHeight,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: summary),
-              SizedBox(width: gap),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: rowHeight,
-                  child: equalizeHeights
-                      ? SingleChildScrollView(child: activity)
-                      : activity,
-                ),
-              ),
-            ],
-          ),
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: main),
+            const SizedBox(width: 20),
+            SizedBox(width: sidebarWidth, child: activity),
+          ],
         );
       },
     );
@@ -805,7 +760,6 @@ class _DocuTrackerDashboardScreenState
   Widget _buildSummaryGrid(
     List<Widget> cards, {
     required double minCardWidth,
-    double? itemHeight,
     bool compact = false,
   }) {
     return LayoutBuilder(
@@ -823,7 +777,6 @@ class _DocuTrackerDashboardScreenState
             for (final card in cards)
               SizedBox(
                 width: itemWidth,
-                height: itemHeight,
                 child: _HoverLift(child: card),
               ),
           ],
@@ -833,43 +786,16 @@ class _DocuTrackerDashboardScreenState
   }
 
   Widget _buildAdminFilterBar() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
       children: [
-        Expanded(
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final filter in _AdminQuickFilter.values)
-                _WarmFilterChip(
-                  label: filter.label,
-                  selected: _adminFilter == filter,
-                  onTap: () => setState(() => _adminFilter = filter),
-                ),
-            ],
+        for (final filter in _AdminQuickFilter.values)
+          _WarmFilterChip(
+            label: filter.label,
+            selected: _adminFilter == filter,
+            onTap: () => setState(() => _adminFilter = filter),
           ),
-        ),
-        const SizedBox(width: 8),
-        _UtilityIconButton(
-          icon: Icons.tune_rounded,
-          tooltip: 'Filter',
-          onPressed: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Advanced filters coming soon.')),
-            );
-          },
-        ),
-        const SizedBox(width: 6),
-        _UtilityIconButton(
-          icon: Icons.sort_rounded,
-          tooltip: 'Sort',
-          onPressed: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Sort options coming soon.')),
-            );
-          },
-        ),
       ],
     );
   }
@@ -949,38 +875,43 @@ class _DocuTrackerDashboardScreenState
             ),
           )
         else
-          Column(
-            children: [
-              for (final doc in visibleDocs) ...[
-                Container(
-                  margin: EdgeInsets.only(bottom: compact ? 8 : 10),
-                  decoration: DocuTrackerTokens.cardDecoration(
-                    context: context,
-                    borderColor: highlightOverdue
-                        ? DocuTrackerTokens.overdueAccent.withValues(
-                            alpha: 0.35,
-                          )
-                        : DocuTrackerTokens.borderSubtleOf(context),
-                  ),
-                  child: _DocumentTile(
-                    document: doc,
+          Container(
+            decoration: DocuTrackerTokens.cardDecoration(
+              context: context,
+              borderColor: highlightOverdue
+                  ? DocuTrackerTokens.overdueAccent.withValues(alpha: 0.28)
+                  : DocuTrackerTokens.borderSubtleOf(context),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < visibleDocs.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      indent: compact ? 12 : 16,
+                      endIndent: compact ? 12 : 16,
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  _DocumentTile(
+                    document: visibleDocs[i],
                     highlightOverdue: highlightOverdue,
                     showHolder: showHolder,
                     onTap: () async {
                       await openDocuTrackerDocumentDetail(
                         context,
-                        document: doc,
+                        document: visibleDocs[i],
                         isAdmin: widget.isAdmin,
                         userId: userId,
                         onReturned: _refresh,
                       );
                     },
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
-        SizedBox(height: compact ? 10 : 18),
+        SizedBox(height: compact ? 14 : 22),
       ],
     );
   }
@@ -1022,7 +953,7 @@ class _DocumentTileState extends State<_DocumentTile> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 520;
+        final compact = constraints.maxWidth < 560;
         final statusForUi = docuTrackerStatusForDisplay(widget.document);
         final statusChip = DocuTrackerDashboardStatusChip(
           document: widget.document,
@@ -1030,8 +961,8 @@ class _DocumentTileState extends State<_DocumentTile> {
         );
 
         final leading = Container(
-          width: compact ? 34 : 40,
-          height: compact ? 34 : 40,
+          width: compact ? 34 : 38,
+          height: compact ? 34 : 38,
           decoration: BoxDecoration(
             color: DocuTrackerStatusTheme.chipBackground(statusForUi),
             shape: BoxShape.circle,
@@ -1039,7 +970,7 @@ class _DocumentTileState extends State<_DocumentTile> {
           child: Icon(
             DocuTrackerStatusTheme.icon(statusForUi),
             color: DocuTrackerStatusTheme.foreground(statusForUi),
-            size: compact ? 18 : 20,
+            size: compact ? 17 : 19,
           ),
         );
 
@@ -1054,12 +985,14 @@ class _DocumentTileState extends State<_DocumentTile> {
                 fontWeight: FontWeight.w700,
                 fontSize: compact ? 13 : 14,
                 color: DocuTrackerTokens.textPrimaryOf(context),
-                height: 1.2,
+                height: 1.25,
               ),
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 3),
             Text(
-              widget.document.documentNumber ?? '—',
+              widget.showHolder && widget.document.assigneeName != null
+                  ? '${widget.document.documentNumber ?? '—'} · ${widget.document.assigneeName}'
+                  : (widget.document.documentNumber ?? '—'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: DocuTrackerTokens.metaStyle(context).copyWith(
@@ -1067,28 +1000,27 @@ class _DocumentTileState extends State<_DocumentTile> {
                 fontSize: compact ? 11 : 12,
               ),
             ),
-            if (widget.showHolder && widget.document.assigneeName != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  'Current assignee: ${widget.document.assigneeName}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: DocuTrackerTokens.metaStyle(context),
-                ),
-              ),
           ],
         );
+
+        Future<void> copyNumber() async {
+          final number = widget.document.documentNumber;
+          if (number == null) return;
+          await Clipboard.setData(ClipboardData(text: number));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Copied document number: $number')),
+          );
+        }
 
         Widget child;
         if (compact) {
           child = InkWell(
             onTap: _opening ? null : _handleOpen,
-            borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
             child: Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   leading,
                   const SizedBox(width: 10),
@@ -1096,15 +1028,16 @@ class _DocumentTileState extends State<_DocumentTile> {
                   const SizedBox(width: 8),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       statusChip,
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Icon(
                         Icons.chevron_right_rounded,
                         color: dark
                             ? Colors.white.withValues(alpha: 0.7)
                             : DocuTrackerTokens.textMuted,
-                        size: 22,
+                        size: 20,
                       ),
                     ],
                   ),
@@ -1113,11 +1046,12 @@ class _DocumentTileState extends State<_DocumentTile> {
             ),
           );
         } else {
-          child = AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
+          child = InkWell(
+            onTap: _opening ? null : _handleOpen,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
               color: _hovering
                   ? DocuTrackerTokens.hoverSurfaceOf(
                       context,
@@ -1126,108 +1060,54 @@ class _DocumentTileState extends State<_DocumentTile> {
                       ),
                     )
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                leading,
-                const SizedBox(width: 12),
-                Expanded(child: titleBlock),
-                const SizedBox(width: 10),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      'CURRENT STATUS:',
-                      style: DocuTrackerTokens.metaStyle(
-                        context,
-                      ).copyWith(fontSize: 9, letterSpacing: 0.4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  leading,
+                  const SizedBox(width: 14),
+                  Expanded(child: titleBlock),
+                  const SizedBox(width: 14),
+                  statusChip,
+                  const SizedBox(width: 12),
+                  Tooltip(
+                    message: 'Copy document number',
+                    child: IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: widget.document.documentNumber == null
+                          ? null
+                          : copyNumber,
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      color: DocuTrackerTokens.textMutedOf(context),
                     ),
-                    Container(
-                      margin: const EdgeInsets.only(top: 2, bottom: 8),
-                      child: statusChip,
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        DocuTrackerPressScale(
-                          child: FilledButton.icon(
-                            onPressed: _opening ? null : _handleOpen,
-                            icon: _opening
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.open_in_new_rounded,
-                                    size: 14,
-                                  ),
-                            label: const Text('Open'),
-                            style: DocuTrackerTokens.terracottaFilledStyle()
-                                .copyWith(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: WidgetStateProperty.all(
-                                    const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 8,
-                                    ),
-                                  ),
-                                ),
+                  ),
+                  const SizedBox(width: 4),
+                  DocuTrackerPressScale(
+                    child: FilledButton.icon(
+                      onPressed: _opening ? null : _handleOpen,
+                      icon: _opening
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.open_in_new_rounded, size: 14),
+                      label: const Text('Open'),
+                      style: DocuTrackerTokens.terracottaFilledStyle().copyWith(
+                        visualDensity: VisualDensity.compact,
+                        padding: WidgetStateProperty.all(
+                          const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        DocuTrackerPressScale(
-                          child: OutlinedButton.icon(
-                            onPressed: widget.document.documentNumber == null
-                                ? null
-                                : () async {
-                                    final number =
-                                        widget.document.documentNumber!;
-                                    await Clipboard.setData(
-                                      ClipboardData(text: number),
-                                    );
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Copied document number: $number',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                            icon: const Icon(Icons.copy_rounded, size: 14),
-                            label: const Text('Copy No.'),
-                            style: DocuTrackerTokens.terracottaOutlinedStyle()
-                                .copyWith(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: WidgetStateProperty.all(
-                                    const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 8,
-                                    ),
-                                  ),
-                                ),
-                          ),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.more_vert_rounded, size: 20),
-                          color: dark
-                              ? Colors.white.withValues(alpha: 0.7)
-                              : DocuTrackerTokens.textMuted,
-                          onPressed: _opening ? null : _handleOpen,
-                          tooltip: 'More actions',
-                        ),
-                      ],
+                      ),
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           );
         }
@@ -1330,56 +1210,6 @@ class _WarmFilterChip extends StatelessWidget {
                     : (dark
                           ? Colors.white.withValues(alpha: 0.85)
                           : DocuTrackerTokens.textSecondary),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _UtilityIconButton extends StatelessWidget {
-  const _UtilityIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Tooltip(
-      message: tooltip,
-      child: DocuTrackerPressScale(
-        pressedScale: 0.96,
-        child: Material(
-          color: dark ? const Color(0xFF1F2937) : DocuTrackerTokens.surface,
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            onTap: onPressed,
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: dark
-                      ? const Color(0xFF374151)
-                      : DocuTrackerTokens.borderSubtle,
-                ),
-              ),
-              child: Icon(
-                icon,
-                size: 18,
-                color: dark
-                    ? Colors.white.withValues(alpha: 0.75)
-                    : DocuTrackerTokens.textMuted,
               ),
             ),
           ),

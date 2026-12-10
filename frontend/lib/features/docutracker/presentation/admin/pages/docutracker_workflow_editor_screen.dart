@@ -907,92 +907,318 @@ class _DocuTrackerWorkflowEditorScreenState
       );
     }
 
-    Widget workflowHeaderBlock() {
+    Widget buildDeadlineCard() {
+      return _WorkflowSettingCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: DocuTrackerTokens.brandSoftOf(context),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.schedule_rounded,
+                    size: 16,
+                    color: DocuTrackerTokens.brand,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Deadline',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: DocuTrackerTokens.textPrimaryOf(context),
+                        ),
+                      ),
+                      Text(
+                        'Default hours for each step',
+                        style: DocuTrackerTokens.metaStyle(context),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _defaultDeadlineController,
+              keyboardType: TextInputType.number,
+              decoration: DocuTrackerTokens.warmSearchDecoration(context, '24')
+                  .copyWith(
+                    prefixIcon: const Icon(
+                      Icons.calendar_today_outlined,
+                      size: 18,
+                      color: DocuTrackerTokens.brand,
+                    ),
+                    suffixText: 'hrs',
+                    suffixStyle: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: DocuTrackerTokens.textMutedOf(context),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
+              onChanged: (_) {
+                _markUnsaved();
+                _revalidate();
+              },
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildReleaseCard() {
+      return DocuTrackerReleasePolicyTile(
+        documentType: widget.initialConfig.documentType.value,
+      );
+    }
+
+    Widget buildPrintSettingsCard() {
+      return Container(
+        key: _printSettingsKey,
+        child: _WorkflowSettingCard(
+          child: DocuTrackerPrintSettings(
+            documentType: widget.initialConfig.documentType.value,
+            displayName: widget.initialConfig.documentType.displayName,
+          ),
+        ),
+      );
+    }
+
+    Widget buildAddStepButton({bool fullWidth = false}) {
+      final button = FilledButton.icon(
+        onPressed: _saving ? null : () => _addStep(),
+        style: FilledButton.styleFrom(
+          backgroundColor: DocuTrackerTokens.brand,
+          foregroundColor: Colors.white,
+          minimumSize: Size(fullWidth ? double.infinity : 0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+          ),
+        ),
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: const Text(
+          'Add step',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+      );
+      return fullWidth
+          ? SizedBox(width: double.infinity, child: button)
+          : button;
+    }
+
+    Widget buildBanners() {
+      if (readinessWarnings.isEmpty && _issues.isEmpty && _error == null) {
+        return const SizedBox.shrink();
+      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final deadlineCard = _WorkflowSettingCard(
-                child: TextField(
-                  controller: _defaultDeadlineController,
-                  keyboardType: TextInputType.number,
-                  decoration:
-                      DocuTrackerStyles.inputDecoration(
-                        context,
-                        'Deadline',
-                        Icons.calendar_today_outlined,
-                      ).copyWith(
-                        helperText: 'Default hours for each step',
-                        helperStyle: DocuTrackerTokens.metaStyle(context),
-                      ),
-                  onChanged: (_) {
-                    _markUnsaved();
-                    _revalidate();
-                  },
-                ),
-              );
-              final releaseCard = DocuTrackerReleasePolicyTile(
-                documentType: widget.initialConfig.documentType.value,
-              );
-              final add = FilledButton.icon(
-                onPressed: _saving ? null : () => _addStep(),
-                style: FilledButton.styleFrom(
-                  backgroundColor: DocuTrackerTokens.brand,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(0, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(
-                      DocuTrackerTokens.radiusMd,
-                    ),
-                  ),
-                ),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Add step'),
-              );
-              if (constraints.maxWidth < 900) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    deadlineCard,
-                    const SizedBox(height: 12),
-                    releaseCard,
-                    const SizedBox(height: 12),
-                    Align(alignment: Alignment.centerLeft, child: add),
-                  ],
-                );
-              }
-              return IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(width: 240, child: deadlineCard),
-                    const SizedBox(width: 12),
-                    Expanded(child: releaseCard),
-                    const SizedBox(width: 12),
-                    Align(alignment: Alignment.center, child: add),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 16),
           if (readinessWarnings.isNotEmpty) ...[
             _RoutingReadinessBanner(messages: readinessWarnings),
             const SizedBox(height: 12),
           ],
-          if (_issues.isNotEmpty)
+          if (_issues.isNotEmpty) ...[
             _ValidationPanel(blocking: blocking, warnings: warnings),
+            const SizedBox(height: 12),
+          ],
           if (_error != null) ...[
-            const SizedBox(height: 8),
             DocuTrackerErrorBanner(
               message: _error!,
               onDismiss: () => setState(() => _error = null),
             ),
+            const SizedBox(height: 12),
           ],
-          const SizedBox(height: 8),
+        ],
+      );
+    }
+
+    Widget buildSectionHeading(String title, {int? count, Widget? trailing}) {
+      return Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
+                  color: DocuTrackerTokens.textMutedOf(context),
+                ),
+              ),
+              if (count != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: DocuTrackerTokens.brandSoftOf(context),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: DocuTrackerTokens.brand,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (trailing != null) trailing,
+        ],
+      );
+    }
+
+    Widget buildStepsSectionHeader({required bool compact}) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: compact
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  buildSectionHeading('WORKFLOW STEPS', count: _steps.length),
+                  const SizedBox(height: 10),
+                  buildAddStepButton(fullWidth: true),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(
+                    child: buildSectionHeading(
+                      'WORKFLOW STEPS',
+                      count: _steps.length,
+                    ),
+                  ),
+                  if (_steps.length > 1) ...[
+                    Text(
+                      'Drag handle to reorder',
+                      style: DocuTrackerTokens.metaStyle(context),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  buildAddStepButton(),
+                ],
+              ),
+      );
+    }
+
+    Widget buildStepListSliver() {
+      if (_steps.isEmpty) {
+        return SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: _EmptySteps(onAdd: _saving ? null : () => _addStep()),
+          ),
+        );
+      }
+      return SliverPadding(
+        padding: const EdgeInsets.only(bottom: 8),
+        sliver: SliverReorderableList(
+          itemCount: _steps.length,
+          onReorderItem: _onReorderSteps,
+          proxyDecorator: (child, index, animation) {
+            return AnimatedBuilder(
+              animation: animation,
+              builder: (context, _) {
+                final t = Curves.easeOut.transform(animation.value);
+                return Material(
+                  elevation: 6 + 10 * t,
+                  shadowColor: Colors.black.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(
+                    DocuTrackerTokens.radiusLg,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: child,
+                );
+              },
+            );
+          },
+          itemBuilder: (ctx, idx) {
+            final s = _steps[idx];
+            final last = idx == _steps.length - 1;
+            final stepId = _stepIds[idx];
+            final activeCount = _steps.where((x) => x.enabled).length;
+            final canDeleteStep = !(s.enabled && activeCount <= 1) && !_saving;
+            return _WorkflowStepFlowCard(
+              key: _stepItemKeyById[stepId]!,
+              index: idx,
+              step: s,
+              departmentNameById: _departmentNameById,
+              assigneeSnapshot: _assigneeSnapshotsByStepId[stepId],
+              defaultDeadlineHours:
+                  int.tryParse(_defaultDeadlineController.text.trim()) ?? 1,
+              showConnector: !last,
+              isSelected: _selectedStepId == stepId,
+              hasBlockingIssue: blocking.any((i) => i.stepOrder == s.stepOrder),
+              hasWarning: warnings.any((i) => i.stepOrder == s.stepOrder),
+              onSelect: () {
+                setState(() => _selectedStepId = stepId);
+                _editStep(idx);
+              },
+              onEdit: () => _editStep(idx),
+              onDelete: canDeleteStep ? () => _removeStep(idx) : null,
+              onAddAfter: _saving ? null : () => _addStep(afterStepId: stepId),
+            );
+          },
+        ),
+      );
+    }
+
+    Widget buildSettingsBlock({required double width}) {
+      final sideBySide = width >= 640 && width < 980;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: buildSectionHeading('WORKFLOW SETTINGS'),
+          ),
+          if (sideBySide)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: 240, child: buildDeadlineCard()),
+                const SizedBox(width: 12),
+                Expanded(child: buildReleaseCard()),
+              ],
+            )
+          else ...[
+            buildDeadlineCard(),
+            const SizedBox(height: 12),
+            buildReleaseCard(),
+          ],
+          const SizedBox(height: 12),
+          buildPrintSettingsCard(),
         ],
       );
     }
@@ -1016,7 +1242,13 @@ class _DocuTrackerWorkflowEditorScreenState
               foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
               surfaceTintColor: Colors.transparent,
               elevation: 0,
+              scrolledUnderElevation: 0,
               shadowColor: Colors.black.withValues(alpha: 0.06),
+              leading: IconButton(
+                tooltip: 'Back to workflows',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: _discardAndClose,
+              ),
               titleSpacing: isPhone ? 0 : null,
               title: Text(
                 isPhone
@@ -1024,6 +1256,18 @@ class _DocuTrackerWorkflowEditorScreenState
                     : '${widget.initialConfig.documentType.displayName} workflow',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                ),
+              ),
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Divider(
+                  height: 1,
+                  color: DocuTrackerTokens.borderSubtleOf(context),
+                ),
               ),
               actions: [
                 if (!isPhone)
@@ -1122,119 +1366,71 @@ class _DocuTrackerWorkflowEditorScreenState
               ],
             ),
             body: DocuTrackerResponsiveBody(
-              maxWidth: DocuTrackerTokens.maxContentWidth,
+              maxWidth: 1220,
               padding: EdgeInsets.symmetric(
-                horizontal: isPhone ? 12 : 20,
-                vertical: isPhone ? 12 : 16,
+                horizontal: isPhone ? 12 : 24,
+                vertical: isPhone ? 14 : 20,
               ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  Widget workflowScroll() {
-                    return CustomScrollView(
-                      controller: _listScrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        SliverToBoxAdapter(child: workflowHeaderBlock()),
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            key: _printSettingsKey,
-                            padding: const EdgeInsets.only(top: 12, bottom: 8),
-                            child: _WorkflowSettingCard(
-                              child: DocuTrackerPrintSettings(
-                                documentType:
-                                    widget.initialConfig.documentType.value,
-                                displayName: widget
-                                    .initialConfig
-                                    .documentType
-                                    .displayName,
+                  final useTwoColumns = constraints.maxWidth >= 980;
+                  final sidebarWidth = constraints.maxWidth >= 1140
+                      ? 360.0
+                      : 330.0;
+
+                  if (useTwoColumns) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: CustomScrollView(
+                            controller: _listScrollController,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            slivers: [
+                              SliverToBoxAdapter(child: buildBanners()),
+                              SliverToBoxAdapter(
+                                child: buildStepsSectionHeader(compact: false),
                               ),
-                            ),
+                              buildStepListSliver(),
+                              const SliverToBoxAdapter(
+                                child: SizedBox(height: 24),
+                              ),
+                            ],
                           ),
                         ),
-                        if (_steps.isEmpty)
-                          SliverFillRemaining(
-                            hasScrollBody: true,
-                            child: _EmptySteps(
-                              onAdd: _saving ? null : () => _addStep(),
-                            ),
-                          )
-                        else
-                          SliverPadding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            sliver: SliverReorderableList(
-                              itemCount: _steps.length,
-                              onReorderItem: _onReorderSteps,
-                              proxyDecorator: (child, index, animation) {
-                                return AnimatedBuilder(
-                                  animation: animation,
-                                  builder: (context, _) {
-                                    final t = Curves.easeOut.transform(
-                                      animation.value,
-                                    );
-                                    return Material(
-                                      elevation: 6 + 10 * t,
-                                      shadowColor: Colors.black.withValues(
-                                        alpha: 0.18,
-                                      ),
-                                      borderRadius: BorderRadius.circular(
-                                        DocuTrackerTokens.radiusLg,
-                                      ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: child,
-                                    );
-                                  },
-                                );
-                              },
-                              itemBuilder: (ctx, idx) {
-                                final s = _steps[idx];
-                                final last = idx == _steps.length - 1;
-                                final stepId = _stepIds[idx];
-                                final activeCount = _steps
-                                    .where((x) => x.enabled)
-                                    .length;
-                                final canDeleteStep =
-                                    !(s.enabled && activeCount <= 1) &&
-                                    !_saving;
-                                return _WorkflowStepFlowCard(
-                                  key: _stepItemKeyById[stepId]!,
-                                  index: idx,
-                                  step: s,
-                                  departmentNameById: _departmentNameById,
-                                  assigneeSnapshot:
-                                      _assigneeSnapshotsByStepId[stepId],
-                                  defaultDeadlineHours:
-                                      int.tryParse(
-                                        _defaultDeadlineController.text.trim(),
-                                      ) ??
-                                      1,
-                                  showConnector: !last,
-                                  isSelected: _selectedStepId == stepId,
-                                  hasBlockingIssue: blocking.any(
-                                    (i) => i.stepOrder == s.stepOrder,
-                                  ),
-                                  hasWarning: warnings.any(
-                                    (i) => i.stepOrder == s.stepOrder,
-                                  ),
-                                  onSelect: () {
-                                    setState(() => _selectedStepId = stepId);
-                                    _editStep(idx);
-                                  },
-                                  onEdit: () => _editStep(idx),
-                                  onDelete: canDeleteStep
-                                      ? () => _removeStep(idx)
-                                      : null,
-                                  onAddAfter: _saving
-                                      ? null
-                                      : () => _addStep(afterStepId: stepId),
-                                );
-                              },
-                            ),
+                        const SizedBox(width: 22),
+                        SizedBox(
+                          width: sidebarWidth,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.only(bottom: 24),
+                            child: buildSettingsBlock(width: sidebarWidth),
                           ),
+                        ),
                       ],
                     );
                   }
 
-                  return workflowScroll();
+                  return CustomScrollView(
+                    controller: _listScrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverToBoxAdapter(child: buildBanners()),
+                      SliverToBoxAdapter(
+                        child: buildStepsSectionHeader(
+                          compact: constraints.maxWidth < 460,
+                        ),
+                      ),
+                      buildStepListSliver(),
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 12, bottom: 24),
+                          child: buildSettingsBlock(
+                            width: constraints.maxWidth,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
                 },
               ),
             ),
@@ -2774,6 +2970,15 @@ IconData _workflowActionIcon(String label) {
   return Icons.bolt_outlined;
 }
 
+Color _workflowActionTint(String label) {
+  final lower = label.toLowerCase();
+  if (lower.contains('approve')) return const Color(0xFF059669);
+  if (lower.contains('reject')) return const Color(0xFFDC2626);
+  if (lower.contains('return')) return const Color(0xFFD97706);
+  if (lower.contains('forward')) return const Color(0xFF2563EB);
+  return DocuTrackerTokens.brand;
+}
+
 class _WorkflowStepFlowCard extends StatelessWidget {
   const _WorkflowStepFlowCard({
     super.key,
@@ -2814,6 +3019,8 @@ class _WorkflowStepFlowCard extends StatelessWidget {
     );
     final backupUsers = _backupUserLabels(step, assigneeSnapshot);
     final actionLabels = _allowedActionLabels(step, assigneeSnapshot);
+    final deptLabel = _departmentLabel(step, departmentNameById);
+    final deptUnset = deptLabel == 'Department not set';
     final statusLabel = !step.enabled
         ? 'Disabled'
         : hasBlockingIssue
@@ -2828,282 +3035,296 @@ class _WorkflowStepFlowCard extends StatelessWidget {
         : hasWarning
         ? const Color(0xFFB45309)
         : const Color(0xFF059669);
-    final isPhone = MediaQuery.sizeOf(context).width < 600;
-    final cardPadding = isPhone
-        ? const EdgeInsets.fromLTRB(12, 12, 10, 12)
-        : const EdgeInsets.fromLTRB(16, 16, 14, 14);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (!isPhone) ...[
-            _TimelineMarker(
-              stepOrder: step.stepOrder,
-              accent: accent,
-              showConnector: showConnector,
-              isSelected: isSelected,
+    Widget buildEditButton() {
+      return OutlinedButton.icon(
+        onPressed: onEdit,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: DocuTrackerTokens.brand,
+          side: BorderSide(
+            color: DocuTrackerTokens.brand.withValues(alpha: 0.45),
+          ),
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+        icon: const Icon(Icons.edit_outlined, size: 15),
+        label: const Text(
+          'Edit',
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+      );
+    }
+
+    Widget buildMoreMenu() {
+      return PopupMenuButton<String>(
+        tooltip: 'More step actions',
+        icon: Icon(
+          Icons.more_vert_rounded,
+          size: 20,
+          color: DocuTrackerTokens.textMutedOf(context),
+        ),
+        onSelected: (value) {
+          if (value == 'add') onAddAfter?.call();
+          if (value == 'delete') onDelete?.call();
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem<String>(
+            value: 'add',
+            enabled: onAddAfter != null,
+            child: const Text('Add step after'),
+          ),
+          PopupMenuItem<String>(
+            value: 'delete',
+            enabled: onDelete != null,
+            child: const Text('Delete step'),
+          ),
+        ],
+      );
+    }
+
+    Widget buildDragHandle() {
+      return ReorderableDragStartListener(
+        index: index,
+        child: Tooltip(
+          message: 'Grab to reorder',
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: 20,
+              color: DocuTrackerTokens.textMutedOf(context),
             ),
-            const SizedBox(width: 12),
-          ],
-          Expanded(
-            child: InkWell(
-              onTap: onSelect,
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 520;
+        final cardPadding = compact
+            ? const EdgeInsets.fromLTRB(12, 12, 10, 12)
+            : const EdgeInsets.fromLTRB(16, 14, 14, 14);
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              color: DocuTrackerTokens.surfaceOf(context),
               borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusLg),
-              splashColor: accent.withValues(alpha: 0.12),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                decoration: BoxDecoration(
-                  color: DocuTrackerTokens.surfaceOf(context),
-                  borderRadius: BorderRadius.circular(
-                    DocuTrackerTokens.radiusLg,
-                  ),
-                  border: Border.all(
-                    color: DocuTrackerTokens.borderSubtleOf(context),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 12,
-                      offset: const Offset(0, 3),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onSelect,
+                borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusLg),
+                splashColor: accent.withValues(alpha: 0.08),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(
+                      DocuTrackerTokens.radiusLg,
                     ),
-                  ],
-                ),
-                child: IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        width: isPhone ? 4 : 5,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(DocuTrackerTokens.radiusLg),
-                          ),
+                    border: Border.all(
+                      color: isSelected
+                          ? DocuTrackerTokens.brand.withValues(alpha: 0.45)
+                          : DocuTrackerTokens.borderSubtleOf(context),
+                      width: isSelected ? 1.5 : 1,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: DocuTrackerTokens.isDark(context)
+                              ? 0.18
+                              : 0.03,
                         ),
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
                       ),
-                      Expanded(
-                        child: Padding(
-                          padding: cardPadding,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            _StepBadge(
-                                              label: 'Step ${step.stepOrder}',
-                                              color: accent,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Text(
-                                                _stepName(step),
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontWeight: FontWeight.w800,
-                                                  fontSize: isPhone ? 15 : 16,
-                                                  color: step.enabled
-                                                      ? AppTheme.dashTextPrimaryOf(
-                                                          context,
-                                                        )
-                                                      : AppTheme.dashTextSecondaryOf(
-                                                          context,
-                                                        ),
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Deadline: ${_deadlineLabel(step, defaultDeadlineHours)}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: AppTheme.dashTextSecondaryOf(
-                                              context,
-                                            ),
-                                          ),
-                                        ),
-                                        if (isPhone) ...[
-                                          const SizedBox(height: 8),
-                                          Wrap(
-                                            spacing: 6,
-                                            runSpacing: 6,
-                                            crossAxisAlignment:
-                                                WrapCrossAlignment.center,
-                                            children: [
-                                              _StatusPill(
-                                                label: statusLabel,
-                                                color: statusColor,
-                                              ),
-                                              ReorderableDragStartListener(
-                                                index: index,
-                                                child: Tooltip(
-                                                  message: 'Grab to reorder',
-                                                  child: Icon(
-                                                    Icons
-                                                        .drag_indicator_rounded,
-                                                    color:
-                                                        AppTheme.dashTextSecondaryOf(
-                                                          context,
-                                                        ).withValues(
-                                                          alpha: 0.85,
-                                                        ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ],
+                    ],
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 4,
+                        child: ColoredBox(color: accent),
+                      ),
+                      Padding(
+                        padding: cardPadding.copyWith(
+                          left: cardPadding.left + 4,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Text(
+                                    '${step.stepOrder}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
-                                  if (!isPhone) ...[
-                                    const SizedBox(width: 8),
-                                    _StatusPill(
-                                      label: statusLabel,
-                                      color: statusColor,
-                                    ),
-                                    const SizedBox(width: 4),
-                                    ReorderableDragStartListener(
-                                      index: index,
-                                      child: Tooltip(
-                                        message: 'Grab to reorder',
-                                        child: Padding(
-                                          padding: const EdgeInsets.only(
-                                            top: 2,
-                                          ),
-                                          child: Icon(
-                                            Icons.drag_indicator_rounded,
-                                            color: AppTheme.dashTextSecondaryOf(
-                                              context,
-                                            ).withValues(alpha: 0.85),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  if (isSelected)
-                                    _StepBadge(
-                                      label: 'Highlighted',
-                                      color: DocuTrackerTokens.brand,
-                                    ),
-                                  if (step.requiresSignature)
-                                    const _StepBadge(
-                                      label: 'Signature required',
-                                      color: Color(0xFF7C3AED),
-                                      isSoft: true,
-                                    ),
-                                  if (hasBlockingIssue)
-                                    _StepBadge(
-                                      label: 'Needs fixing',
-                                      color: Colors.red.shade700,
-                                      isSoft: true,
-                                    ),
-                                  _ActionChip(
-                                    label: _departmentLabel(
-                                      step,
-                                      departmentNameById,
-                                    ),
-                                    accent: accent,
-                                  ),
-                                  _ActionChip(
-                                    label:
-                                        'Primary: ${_primaryUserLabel(step, assigneeSnapshot)}',
-                                    accent: accent,
-                                  ),
-                                  _ActionChip(
-                                    label: backupUsers.isEmpty
-                                        ? 'Backups: none'
-                                        : 'Backups: ${backupUsers.join(', ')}',
-                                    accent: accent,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 14),
-                              Text(
-                                'Allowed actions',
-                                style: TextStyle(
-                                  color: AppTheme.dashTextSecondaryOf(context),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
                                 ),
-                              ),
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  for (final label in actionLabels)
-                                    _ActionChip(
-                                      label: label,
-                                      accent: accent,
-                                      icon: _workflowActionIcon(label),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 14),
-                              Row(
-                                children: [
-                                  const Spacer(),
-                                  OutlinedButton.icon(
-                                    onPressed: onEdit,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: DocuTrackerTokens.brand,
-                                      side: const BorderSide(
-                                        color: DocuTrackerTokens.brand,
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _stepName(step),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: compact ? 14.5 : 15.5,
+                                          color: step.enabled
+                                              ? DocuTrackerTokens.textPrimaryOf(
+                                                  context,
+                                                )
+                                              : DocuTrackerTokens.textMutedOf(
+                                                  context,
+                                                ),
+                                        ),
                                       ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.edit_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('Edit'),
-                                  ),
-                                  PopupMenuButton<String>(
-                                    tooltip: 'More step actions',
-                                    onSelected: (value) {
-                                      if (value == 'add') onAddAfter?.call();
-                                      if (value == 'delete') onDelete?.call();
-                                    },
-                                    itemBuilder: (_) => [
-                                      PopupMenuItem<String>(
-                                        value: 'add',
-                                        enabled: onAddAfter != null,
-                                        child: const Text('Add step after'),
-                                      ),
-                                      PopupMenuItem<String>(
-                                        value: 'delete',
-                                        enabled: onDelete != null,
-                                        child: const Text('Delete step'),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Deadline: ${_deadlineLabel(step, defaultDeadlineHours)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: DocuTrackerTokens.metaStyle(
+                                          context,
+                                        ),
                                       ),
                                     ],
                                   ),
+                                ),
+                                if (!compact) ...[
+                                  const SizedBox(width: 8),
+                                  _StatusPill(
+                                    label: statusLabel,
+                                    color: statusColor,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  buildEditButton(),
+                                  buildMoreMenu(),
+                                  buildDragHandle(),
+                                ] else ...[
+                                  const SizedBox(width: 4),
+                                  buildDragHandle(),
+                                ],
+                              ],
+                            ),
+                            if (compact) ...[
+                              const SizedBox(height: 8),
+                              _StatusPill(
+                                label: statusLabel,
+                                color: statusColor,
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                _MetaPill(
+                                  icon: Icons.person_outline_rounded,
+                                  label:
+                                      'Primary: ${_primaryUserLabel(step, assigneeSnapshot)}',
+                                ),
+                                _MetaPill(
+                                  icon: Icons.people_outline_rounded,
+                                  label: backupUsers.isEmpty
+                                      ? 'Backups: none'
+                                      : 'Backups: ${backupUsers.join(', ')}',
+                                ),
+                                _MetaPill(
+                                  icon: Icons.business_outlined,
+                                  label: deptLabel,
+                                  tint: deptUnset
+                                      ? const Color(0xFFB45309)
+                                      : null,
+                                ),
+                                if (step.requiresPhysicalReceipt)
+                                  const _MetaPill(
+                                    icon: Icons.inventory_2_outlined,
+                                    label: 'Physical receipt required',
+                                    tint: Color(0xFF0F766E),
+                                  ),
+                                if (step.requiresSignature)
+                                  const _MetaPill(
+                                    icon: Icons.draw_outlined,
+                                    label: 'Signature required',
+                                    tint: Color(0xFF7C3AED),
+                                  ),
+                                if (hasBlockingIssue)
+                                  _MetaPill(
+                                    icon: Icons.error_outline_rounded,
+                                    label: 'Needs fixing',
+                                    tint: Colors.red.shade700,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'ALLOWED ACTIONS',
+                              style: TextStyle(
+                                color: DocuTrackerTokens.textMutedOf(context),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final label in actionLabels)
+                                  _ActionChip(
+                                    label: label,
+                                    iconTint: _workflowActionTint(label),
+                                    icon: _workflowActionIcon(label),
+                                  ),
+                              ],
+                            ),
+                            if (compact) ...[
+                              const SizedBox(height: 12),
+                              Divider(
+                                height: 1,
+                                color: DocuTrackerTokens.borderSubtleOf(
+                                  context,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  buildEditButton(),
+                                  const SizedBox(width: 4),
+                                  buildMoreMenu(),
                                 ],
                               ),
                             ],
-                          ),
+                          ],
                         ),
                       ),
                     ],
@@ -3111,9 +3332,27 @@ class _WorkflowStepFlowCard extends StatelessWidget {
                 ),
               ),
             ),
-          ),
-        ],
-      ),
+            if (showConnector)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 26),
+                    Icon(
+                      Icons.arrow_downward_rounded,
+                      size: 16,
+                      color: DocuTrackerTokens.textMutedOf(
+                        context,
+                      ).withValues(alpha: 0.7),
+                    ),
+                  ],
+                ),
+              )
+            else
+              const SizedBox(height: 8),
+          ],
+        );
+      },
     );
   }
 }
@@ -3126,14 +3365,16 @@ class _WorkflowSettingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: DocuTrackerTokens.surfaceOf(context),
-        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusLg),
         border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
+            color: Colors.black.withValues(
+              alpha: DocuTrackerTokens.isDark(context) ? 0.18 : 0.03,
+            ),
             blurRadius: 10,
             offset: const Offset(0, 2),
           ),
@@ -3153,7 +3394,7 @@ class _StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: DocuTrackerTokens.tintOf(
           context,
@@ -3169,7 +3410,7 @@ class _StatusPill extends StatelessWidget {
             label == 'Valid'
                 ? Icons.check_circle_rounded
                 : Icons.error_outline_rounded,
-            size: 14,
+            size: 13.5,
             color: DocuTrackerTokens.toneOf(context, color),
           ),
           const SizedBox(width: 4),
@@ -3187,123 +3428,56 @@ class _StatusPill extends StatelessWidget {
   }
 }
 
-class _TimelineMarker extends StatelessWidget {
-  const _TimelineMarker({
-    required this.stepOrder,
-    required this.accent,
-    required this.showConnector,
-    required this.isSelected,
-  });
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({required this.icon, required this.label, this.tint});
 
-  final int stepOrder;
-  final Color accent;
-  final bool showConnector;
-  final bool isSelected;
+  final IconData icon;
+  final String label;
+  final Color? tint;
 
   @override
   Widget build(BuildContext context) {
-    const railWidth = 48.0;
-    final nodeSize = isSelected ? 40.0 : 36.0;
+    final color = tint == null
+        ? DocuTrackerTokens.textSecondaryOf(context)
+        : DocuTrackerTokens.toneOf(context, tint!);
+    final bg = tint == null
+        ? DocuTrackerTokens.insetOf(context)
+        : tint!.withValues(
+            alpha: DocuTrackerTokens.isDark(context) ? 0.16 : 0.09,
+          );
+    final border = tint == null
+        ? DocuTrackerTokens.borderSubtleOf(context)
+        : tint!.withValues(alpha: 0.25);
 
-    return SizedBox(
-      width: railWidth,
-      child: Column(
-        children: [
-          Container(
-            width: nodeSize,
-            height: nodeSize,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isSelected ? accent : accent.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: isSelected
-                    ? accent.withValues(alpha: 0.9)
-                    : accent.withValues(alpha: 0.45),
-                width: isSelected ? 2.5 : 1.5,
-              ),
-              boxShadow: isSelected
-                  ? [
-                      BoxShadow(
-                        color: accent.withValues(alpha: 0.35),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Text(
-              '$stepOrder',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                fontSize: 14,
-                color: isSelected ? Colors.white : accent,
-              ),
-            ),
-          ),
-          if (showConnector) ...[
-            Container(
-              width: 3,
-              height: 14,
-              margin: const EdgeInsets.only(top: 4),
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Icon(
-              Icons.arrow_downward_rounded,
-              size: 20,
-              color: accent.withValues(alpha: 0.75),
-            ),
-            Container(
-              width: 3,
-              height: 40,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    accent.withValues(alpha: 0.32),
-                    accent.withValues(alpha: 0.12),
-                  ],
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 320),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: color),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 2,
+                softWrap: true,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                  height: 1.2,
                 ),
-                borderRadius: BorderRadius.circular(2),
               ),
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-class _StepBadge extends StatelessWidget {
-  const _StepBadge({
-    required this.label,
-    required this.color,
-    this.isSoft = false,
-  });
-
-  final String label;
-  final Color color;
-  final bool isSoft;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: isSoft ? color.withValues(alpha: 0.1) : color,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: isSoft ? 0.25 : 1)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: isSoft ? color : Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w800,
         ),
       ),
     );
@@ -3311,28 +3485,29 @@ class _StepBadge extends StatelessWidget {
 }
 
 class _ActionChip extends StatelessWidget {
-  const _ActionChip({required this.label, required this.accent, this.icon});
+  const _ActionChip({required this.label, required this.iconTint, this.icon});
 
   final String label;
-  final Color accent;
+  final Color iconTint;
   final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
+    final tint = DocuTrackerTokens.toneOf(context, iconTint);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 320),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.08),
+          color: DocuTrackerTokens.surfaceOf(context),
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: accent.withValues(alpha: 0.22)),
+          border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 14, color: accent),
+              Icon(icon, size: 13.5, color: tint),
               const SizedBox(width: 5),
             ],
             Flexible(
@@ -3342,10 +3517,10 @@ class _ActionChip extends StatelessWidget {
                 softWrap: true,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  color: accent,
-                  height: 1.25,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                  height: 1.2,
                 ),
               ),
             ),

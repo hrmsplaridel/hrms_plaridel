@@ -288,3 +288,21 @@ require an enabled assignment on the document's current step and a matching
 `docutracker_physical_handoffs.replacement_document_id` is a nullable link to another `docutracker_documents` row. It cannot equal the handoff's own document. Custody events add `found`, `handoff_cancelled`, and `recovery_decided`. Receiving problems add `original_missing`, `wrong_document`, `not_received`, and `other`. Notifications add `physical_missing`. `physical_disputed` and `physical_receipt_overdue` already exist. Return authorization and possession acknowledgment reuse `recovery_decided` and `returned`; they do not add columns. A cancelled or returned handoff stays closed. Redispatch creates a new handoff and moves `physical_receipt_gate_handoff_id` with a compare-and-swap.
 
 `missing` is outside the one-active-handoff index. Recovery code keeps a single current gate and closes the previous handoff before a redispatch. Receipt idempotency rows also store recovery retries. Those stored payloads do not contain QR secrets.
+
+## Existing document registration (migration 41 — pending activation)
+
+Migration 41 (`backend/scripts/migrations/docutracker/migrate-docutracker-external-registration-v1.sql`) adds additive columns to `docutracker_documents`:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `registration_mode` | `TEXT NOT NULL DEFAULT 'native'` | `'native'` or `'external'` |
+| `official_document_number` | `TEXT` | Optional external reference (1–120 chars, non-unique, normalized index for dual-ID search & duplicate checks) |
+| `document_format` | `TEXT NOT NULL DEFAULT 'digital_only'` | `'physical_only'`, `'digital_only'`, or `'physical_and_digital'` |
+| `original_document_date` | `DATE` | Optional date printed on the external document |
+| `physical_page_count` | `INT` | Required (1–5000) for external `physical_only` / `physical_and_digital` records |
+| `physical_condition` | `TEXT` | `'intact'`, `'worn'`, `'damaged'`, `'incomplete'`, or `'sealed'` |
+| `physical_condition_notes` | `TEXT` | Optional note (required when condition is `damaged` or `incomplete`, max 300 chars) |
+| `supporting_attachments_summary` | `TEXT` | Optional concise summary of physical enclosures (max 300 chars) |
+| `registration_acknowledged_at` | `TIMESTAMPTZ` | Required timestamp for `external` registrations |
+| `registration_acknowledged_by` | `UUID` | FK to `users(id)` (ON DELETE SET NULL), required for `external` registrations |
+| `registration_idempotency_key` | `TEXT` | Per-creator partial unique index preventing duplicate registration submissions |

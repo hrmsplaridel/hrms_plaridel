@@ -444,3 +444,17 @@ Receive Physical and Recovery review are available on the embedded Documents pag
 Publishing a workflow rejects a physical-receipt step that has no designated receiver and no destination department. A specific-user step may require physical receipt without a department. Those receivers can confirm the original only when the account is active and physical receipt is not explicitly denied. Department-scoped recovery then depends on the document's sending office, or on unconfigured HR recovery. Publication does not require a recovery officer, because later assignment changes can remove one. Department-reviewer steps must name a department that currently has an active reviewer who is not explicitly denied receipt. Existing digital-only workflows are unchanged because the switch defaults off.
 
 `GET /api/docutracker/physical-handoffs/department` is the department custody report. It requires an explicit grant and returns an empty list when that grant is valid but no handoff matches.
+
+## Existing document registration (Migration 41)
+
+Allows authorized employees to register externally created documents (printed originals, scanned PDFs/images, or both) while assigning a unique DocuTracker tracking number (`DOC-YYYY-NNNNNN`) and preserving the external `official_document_number`.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/docutracker/registration-context` | Read-only originating department for the authenticated user |
+| GET | `/api/docutracker/documents/check-duplicate` | Read-only, non-disclosing duplicate check by `official_document_number` (and optional `document_type`); returns `has_matches`, `match_count`, and only caller-viewable `visible_matches` |
+| POST | `/api/docutracker/documents/register` | Register an external document (`multipart/form-data` with optional/required `file`, or JSON for `physical_only`); enforces `create_draft`, derives `originating_department_id` server-side, requires explicit `registration_acknowledged`, and supports `idempotency_key` replay/conflict checks |
+
+Registration creates a `pending` document (`registration_mode = 'external'`) without creating a physical handoff, QR token, or automatic approval. Submitting it into a workflow step with `requires_physical_receipt` triggers the existing handoff and QR lifecycle. `PUT /api/docutracker/documents/:id/builder` rejects mutations on external registrations so original content is preserved.
+
+`GET /api/docutracker/documents?q=` searches `official_document_number` and originating office name alongside `document_number` and `title`. `GET /api/docutracker/physical-handoffs/search?q=` searches `document_number`, `official_document_number`, and `title` across authorized awaiting-receipt handoffs without auto-receiving duplicates. Receiving payloads include safe verification fields (`official_document_number`, `registration_mode`, `document_format`, `physical_page_count`, `physical_condition`, `physical_condition_notes`, `supporting_attachments_summary`, `has_reference_attachment`) while continuing to omit `file_path`, `file_name`, document contents, signatures, account IDs, and QR secrets.

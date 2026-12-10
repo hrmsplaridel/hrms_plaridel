@@ -13,6 +13,17 @@ class DocuTrackerDocument {
     this.fileName,
     this.createdBy,
     this.originatingDepartmentId,
+    this.originatingDepartmentName,
+    this.registrationMode = 'native',
+    this.officialDocumentNumber,
+    this.documentFormat = 'digital_only',
+    this.originalDocumentDate,
+    this.physicalPageCount,
+    this.physicalCondition,
+    this.physicalConditionNotes,
+    this.supportingAttachmentsSummary,
+    this.registrationAcknowledgedAt,
+    this.registrationAcknowledgedBy,
     this.createdAt,
     this.updatedAt,
     this.currentStep,
@@ -62,6 +73,29 @@ class DocuTrackerDocument {
 
   /// Department of the creator at document create time (routing / queues).
   final String? originatingDepartmentId;
+  final String? originatingDepartmentName;
+
+  /// 'native' for builder-created documents, 'external' for registered existing documents.
+  final String registrationMode;
+
+  /// External reference number printed on an existing document (e.g. MEMO-2026-015).
+  final String? officialDocumentNumber;
+
+  /// 'physical_only', 'digital_only', or 'physical_and_digital'.
+  final String documentFormat;
+
+  /// Date printed on an existing external document (YYYY-MM-DD).
+  final String? originalDocumentDate;
+  final int? physicalPageCount;
+  final String? physicalCondition;
+  final String? physicalConditionNotes;
+  final String? supportingAttachmentsSummary;
+  final DateTime? registrationAcknowledgedAt;
+  final String? registrationAcknowledgedBy;
+
+  bool get isExternalRegistration =>
+      registrationMode.trim().toLowerCase() == 'external';
+
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -180,6 +214,25 @@ class DocuTrackerDocument {
       fileName: json['file_name']?.toString(),
       createdBy: json['created_by']?.toString(),
       originatingDepartmentId: json['originating_department_id']?.toString(),
+      originatingDepartmentName: json['originating_department_name']
+          ?.toString(),
+      registrationMode: json['registration_mode']?.toString() ?? 'native',
+      officialDocumentNumber: json['official_document_number']?.toString(),
+      documentFormat: json['document_format']?.toString() ?? 'digital_only',
+      originalDocumentDate: json['original_document_date']
+          ?.toString()
+          .split('T')
+          .first,
+      physicalPageCount: (json['physical_page_count'] as num?)?.toInt(),
+      physicalCondition: json['physical_condition']?.toString(),
+      physicalConditionNotes: json['physical_condition_notes']?.toString(),
+      supportingAttachmentsSummary: json['supporting_attachments_summary']
+          ?.toString(),
+      registrationAcknowledgedAt: json['registration_acknowledged_at'] != null
+          ? DateTime.tryParse(json['registration_acknowledged_at'].toString())
+          : null,
+      registrationAcknowledgedBy: json['registration_acknowledged_by']
+          ?.toString(),
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'] as String)
           : null,
@@ -248,6 +301,25 @@ class DocuTrackerDocument {
     if (createdBy != null) 'created_by': createdBy,
     if (originatingDepartmentId != null)
       'originating_department_id': originatingDepartmentId,
+    if (originatingDepartmentName != null)
+      'originating_department_name': originatingDepartmentName,
+    'registration_mode': registrationMode,
+    if (officialDocumentNumber != null)
+      'official_document_number': officialDocumentNumber,
+    'document_format': documentFormat,
+    if (originalDocumentDate != null)
+      'original_document_date': originalDocumentDate,
+    if (physicalPageCount != null) 'physical_page_count': physicalPageCount,
+    if (physicalCondition != null) 'physical_condition': physicalCondition,
+    if (physicalConditionNotes != null)
+      'physical_condition_notes': physicalConditionNotes,
+    if (supportingAttachmentsSummary != null)
+      'supporting_attachments_summary': supportingAttachmentsSummary,
+    if (registrationAcknowledgedAt != null)
+      'registration_acknowledged_at': registrationAcknowledgedAt!
+          .toIso8601String(),
+    if (registrationAcknowledgedBy != null)
+      'registration_acknowledged_by': registrationAcknowledgedBy,
     if (currentStep != null) 'current_step': currentStep,
     'status': status.value,
     if (sentTime != null) 'sent_time': sentTime!.toIso8601String(),
@@ -325,6 +397,18 @@ class DocuTrackerDocument {
       filePath: filePath ?? this.filePath,
       fileName: fileName ?? this.fileName,
       createdBy: createdBy ?? this.createdBy,
+      originatingDepartmentId: originatingDepartmentId,
+      originatingDepartmentName: originatingDepartmentName,
+      registrationMode: registrationMode,
+      officialDocumentNumber: officialDocumentNumber,
+      documentFormat: documentFormat,
+      originalDocumentDate: originalDocumentDate,
+      physicalPageCount: physicalPageCount,
+      physicalCondition: physicalCondition,
+      physicalConditionNotes: physicalConditionNotes,
+      supportingAttachmentsSummary: supportingAttachmentsSummary,
+      registrationAcknowledgedAt: registrationAcknowledgedAt,
+      registrationAcknowledgedBy: registrationAcknowledgedBy,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       currentStep: currentStep ?? this.currentStep,

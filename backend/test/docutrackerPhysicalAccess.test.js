@@ -429,20 +429,48 @@ test('lookup uses one response for a missing code and an unauthorized handoff', 
   );
 });
 
-test('receiving payload omits account identifiers', () => {
+test('receiving payload includes digital_status while omitting restricted fields', () => {
   const payload = receivingHandoff(handoff({
+    digital_status: 'in_review',
     sending_department_name: 'Accounting',
     destination_department_name: 'Accounting',
     received_by: USER,
     last_confirmed_custodian_id: OTHER,
+    last_confirmed_physical_custodian_id: OTHER,
+    created_by: OTHER,
+    content: 'Confidential body',
+    content_json: { ops: [{ insert: 'Restricted content' }] },
+    description: 'Internal document details',
+    signatures: [{ signer_id: USER }],
+    signature_data: 'data:image/png;base64,secret',
+    file_path: '/uploads/restricted.pdf',
+    file_name: 'restricted.pdf',
+    qr_token: 'plaintext-qr-token',
+    token_hash: 'hashed-qr-token',
   }));
   assert.equal(payload.document_number, 'DOC-2026-009999');
   assert.equal(payload.sending_department_name, 'Accounting');
   assert.equal(payload.id, HANDOFF);
-  assert.equal(Object.hasOwn(payload, 'sending_user_id'), false);
-  assert.equal(Object.hasOwn(payload, 'received_by'), false);
-  assert.equal(Object.hasOwn(payload, 'last_confirmed_custodian_id'), false);
-  assert.equal(Object.hasOwn(payload, 'digital_status'), false);
+  assert.equal(payload.digital_status, 'in_review');
+  assert.equal(receivingHandoff(handoff()).digital_status, null);
+  for (const restrictedKey of [
+    'sending_user_id',
+    'received_by',
+    'last_confirmed_custodian_id',
+    'last_confirmed_physical_custodian_id',
+    'created_by',
+    'content',
+    'content_json',
+    'description',
+    'signatures',
+    'signature_data',
+    'file_path',
+    'file_name',
+    'qr_token',
+    'token_hash',
+  ]) {
+    assert.equal(Object.hasOwn(payload, restrictedKey), false);
+  }
 });
 
 test('physical receipt publication allows designated users without a department', () => {

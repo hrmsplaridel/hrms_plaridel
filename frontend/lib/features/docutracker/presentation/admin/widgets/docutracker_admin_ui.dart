@@ -170,7 +170,9 @@ class DocuTrackerAdminFilterPill extends StatelessWidget {
           decoration: BoxDecoration(
             color: DocuTrackerTokens.surfaceOf(context),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+            border: Border.all(
+              color: DocuTrackerTokens.borderSubtleOf(context),
+            ),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String?>(
@@ -573,18 +575,38 @@ class DocuTrackerActiveWorkflowCard extends StatelessWidget {
     bool hasSteps,
   ) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        SizedBox(width: 220, child: _buildTitleBlock(context, steps, hasSteps)),
-        const SizedBox(width: 24),
+        SizedBox(width: 268, child: _buildTitleBlock(context, steps, hasSteps)),
+        const SizedBox(width: 20),
         Expanded(
           child: hasSteps
-              ? DocuTrackerWorkflowStepper(steps: steps, activeStepOrder: 1)
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: DocuTrackerTokens.insetOf(context),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  ),
+                  child: DocuTrackerWorkflowStepper(
+                    steps: steps,
+                    activeStepOrder: 1,
+                  ),
+                )
               : _emptyRouteState(context),
         ),
-        TextButton.icon(
+        const SizedBox(width: 20),
+        OutlinedButton.icon(
+          style: DocuTrackerTokens.brandOutlinedStyle(
+            context: context,
+          ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
           onPressed: onEdit,
-          icon: const Icon(Icons.edit_outlined, size: 18),
+          icon: const Icon(Icons.edit_outlined, size: 17),
           label: const Text('Edit'),
         ),
       ],
@@ -603,16 +625,28 @@ class DocuTrackerActiveWorkflowCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(child: _buildTitleBlock(context, steps, hasSteps)),
-            TextButton.icon(
+            const SizedBox(width: 12),
+            OutlinedButton.icon(
+              style: DocuTrackerTokens.brandOutlinedStyle(context: context),
               onPressed: onEdit,
-              icon: const Icon(Icons.edit_outlined, size: 18),
+              icon: const Icon(Icons.edit_outlined, size: 17),
               label: const Text('Edit'),
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         if (hasSteps)
-          DocuTrackerWorkflowStepper(steps: steps, activeStepOrder: 1)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: DocuTrackerTokens.insetOf(context),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
+            ),
+            child: DocuTrackerWorkflowStepper(steps: steps, activeStepOrder: 1),
+          )
         else
           _emptyRouteState(context),
       ],
@@ -624,6 +658,9 @@ class DocuTrackerActiveWorkflowCard extends StatelessWidget {
     List<WorkflowStep> steps,
     bool hasSteps,
   ) {
+    final stepCountLabel = hasSteps
+        ? '${steps.length} ${steps.length == 1 ? 'step' : 'steps'}'
+        : 'No steps yet';
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -651,15 +688,12 @@ class DocuTrackerActiveWorkflowCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Wrap(
-                spacing: 8,
-                runSpacing: 4,
+                spacing: 6,
+                runSpacing: 6,
                 children: [
                   _metaPill(context, 'v${config.version}'),
-                  _metaPill(context, 'Default deadline: ${config.reviewDeadlineHours}h'),
-                  _metaPill(
-                    context,
-                    hasSteps ? '${steps.length} steps' : 'No steps yet',
-                  ),
+                  _metaPill(context, '${config.reviewDeadlineHours}h deadline'),
+                  _metaPill(context, stepCountLabel),
                 ],
               ),
             ],
@@ -807,7 +841,10 @@ class DocuTrackerMirroredWorkflowCard extends StatelessWidget {
               ),
               if (workflow.usedBy.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(workflow.usageSummary, style: DocuTrackerTokens.metaStyle(context)),
+                Text(
+                  workflow.usageSummary,
+                  style: DocuTrackerTokens.metaStyle(context),
+                ),
               ],
             ],
           ),
@@ -948,9 +985,15 @@ class DocuTrackerWorkflowUsageDetails extends StatelessWidget {
         for (final type in workflow.usedBy)
           ListTile(
             dense: true,
-            leading: Icon(type.module == 'leave' ? Icons.event_note_outlined : Icons.pin_drop_outlined),
+            leading: Icon(
+              type.module == 'leave'
+                  ? Icons.event_note_outlined
+                  : Icons.pin_drop_outlined,
+            ),
             title: Text(type.typeName),
-            subtitle: Text(type.module == 'leave' ? 'Leave type' : 'Locator type'),
+            subtitle: Text(
+              type.module == 'leave' ? 'Leave type' : 'Locator type',
+            ),
           ),
       ],
     );
@@ -1064,11 +1107,15 @@ class DocuTrackerPermissionMatrixRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
       decoration: BoxDecoration(
         color: isEven
-            ? DocuTrackerTokens.highlightPeachOf(context).withValues(alpha: 0.35)
+            ? DocuTrackerTokens.highlightPeachOf(
+                context,
+              ).withValues(alpha: 0.35)
             : DocuTrackerTokens.surfaceOf(context),
         border: Border(
           bottom: BorderSide(
-            color: DocuTrackerTokens.borderSubtleOf(context).withValues(alpha: 0.8),
+            color: DocuTrackerTokens.borderSubtleOf(
+              context,
+            ).withValues(alpha: 0.8),
           ),
         ),
       ),

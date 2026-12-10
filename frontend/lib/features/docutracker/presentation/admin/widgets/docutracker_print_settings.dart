@@ -579,32 +579,168 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const LinearProgressIndicator();
-    // Match Leave Printed Form: plain column (parent supplies card chrome).
+    if (_loading) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Printed Form',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: DocuTrackerTokens.textPrimaryOf(context),
+              ),
+            ),
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(),
+          ],
+        ),
+      );
+    }
+
     final layoutValue = _formLayoutValue;
+    final modeBadge = layoutValue == 'custom'
+        ? 'Custom'
+        : layoutValue == 'official'
+        ? 'Official'
+        : 'Editor';
+    final secondaryStyle = OutlinedButton.styleFrom(
+      foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
+      side: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Printed Form',
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            color: DocuTrackerTokens.textPrimaryOf(context),
-          ),
+        Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: DocuTrackerTokens.brandSoftOf(context),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Icon(
+                Icons.print_outlined,
+                size: 16,
+                color: DocuTrackerTokens.brand,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Printed Form',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: _pending
+                    ? DocuTrackerTokens.brandSoftOf(context)
+                    : DocuTrackerTokens.insetOf(context),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: _pending
+                      ? DocuTrackerTokens.brand.withValues(alpha: 0.35)
+                      : DocuTrackerTokens.borderSubtleOf(context),
+                ),
+              ),
+              child: Text(
+                _pending ? 'Unsaved' : modeBadge,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: _pending
+                      ? DocuTrackerTokens.brand
+                      : DocuTrackerTokens.textSecondaryOf(context),
+                ),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Text(_intro, style: DocuTrackerTokens.metaStyle(context)),
         const SizedBox(height: 12),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(_error!, style: const TextStyle(color: Colors.red)),
+        if (_error != null) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFDC2626).withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: const Color(0xFFDC2626).withValues(alpha: 0.28),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  size: 16,
+                  color: Color(0xFFB91C1C),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _error!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFB91C1C),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _busy ? null : _load,
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFB91C1C),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
           ),
+          const SizedBox(height: 10),
+        ],
         DropdownButtonFormField<String>(
           key: ValueKey(layoutValue),
           initialValue: layoutValue,
           isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Form layout'),
+          decoration: InputDecoration(
+            labelText: 'Form layout',
+            filled: true,
+            fillColor: DocuTrackerTokens.insetOf(context),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+              borderSide: BorderSide(
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusMd),
+              borderSide: BorderSide(
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
+            ),
+          ),
           items: [
             if (_hasOfficialTemplate)
               DropdownMenuItem(
@@ -627,80 +763,147 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
               : (value) => unawaited(_onFormLayoutChanged(value)),
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                _remove
-                    ? 'Background will be removed when you save'
-                    : _file?.name ??
-                          _background ??
-                          (_hasOfficialTemplate && _printLayout == null
-                              ? (_officialLetterheadName ??
-                                    'Official letterhead (default)')
-                              : 'No background uploaded'),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: DocuTrackerTokens.insetOf(context),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: DocuTrackerTokens.borderSubtleOf(context),
             ),
-            if (!_remove && (_background != null || _file != null))
-              IconButton(
-                tooltip: 'Remove background',
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: _disabled
-                    ? null
-                    : () => setState(() {
-                        _remove = true;
-                        _file = null;
-                        _pending = true;
-                        _previewPdf = null;
-                        _previewImage = null;
-                      }),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.image_outlined,
+                    size: 16,
+                    color: DocuTrackerTokens.textMutedOf(context),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _remove
+                          ? 'Background will be removed when you save'
+                          : _file?.name ??
+                                _background ??
+                                (_hasOfficialTemplate && _printLayout == null
+                                    ? (_officialLetterheadName ??
+                                          'Official letterhead (default)')
+                                    : 'No background uploaded'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: DocuTrackerTokens.textPrimaryOf(context),
+                      ),
+                    ),
+                  ),
+                  if (!_remove && (_background != null || _file != null))
+                    IconButton(
+                      tooltip: 'Remove background',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: _disabled
+                          ? null
+                          : () => setState(() {
+                              _remove = true;
+                              _file = null;
+                              _pending = true;
+                              _previewPdf = null;
+                              _previewImage = null;
+                            }),
+                    ),
+                ],
               ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'A4, Letter, Long Bond or Legal · portrait or landscape · '
-          'PDF, PNG or JPEG · Max 5 MB',
-          style: DocuTrackerTokens.metaStyle(context),
+              const SizedBox(height: 4),
+              Text(
+                'A4, Letter, Long Bond or Legal · portrait or landscape · '
+                'PDF, PNG or JPEG · Max 5 MB',
+                style: DocuTrackerTokens.metaStyle(context),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 12),
         Wrap(
-          spacing: 12,
+          spacing: 8,
           runSpacing: 8,
           children: [
-            TextButton.icon(
+            OutlinedButton.icon(
               onPressed: _disabled ? null : _editLayout,
-              icon: const Icon(Icons.dashboard_customize_outlined),
+              style: secondaryStyle.copyWith(
+                foregroundColor: const WidgetStatePropertyAll(
+                  DocuTrackerTokens.brand,
+                ),
+                side: WidgetStatePropertyAll(
+                  BorderSide(
+                    color: DocuTrackerTokens.brand.withValues(alpha: 0.45),
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.dashboard_customize_outlined, size: 15),
               label: Text(
                 _printLayout == null ? 'Design layout' : 'Edit layout',
               ),
             ),
-            TextButton(
+            OutlinedButton.icon(
               onPressed: _disabled ? null : _pick,
-              child: const Text('Upload background'),
+              style: secondaryStyle,
+              icon: const Icon(Icons.upload_file_outlined, size: 15),
+              label: const Text('Upload background'),
             ),
-            TextButton(
+            OutlinedButton.icon(
               onPressed: _disabled ? null : _preview,
-              child: const Text('Preview'),
+              style: secondaryStyle,
+              icon: const Icon(Icons.visibility_outlined, size: 15),
+              label: const Text('Preview'),
             ),
-            TextButton(
+            OutlinedButton.icon(
               onPressed: () =>
                   setState(() => _showInlinePreview = !_showInlinePreview),
-              child: Text(
+              style: secondaryStyle,
+              icon: Icon(
+                _showInlinePreview
+                    ? Icons.visibility_off_outlined
+                    : Icons.photo_outlined,
+                size: 15,
+              ),
+              label: Text(
                 _showInlinePreview ? 'Hide thumbnail' : 'Show thumbnail',
               ),
             ),
-            FilledButton(
-              onPressed: _disabled || _printLayout == null ? null : _save,
-              child: const Text('Save print settings'),
-            ),
             if (_hasOfficialTemplate && _printLayout != null)
-              TextButton(
+              OutlinedButton.icon(
                 onPressed: _disabled ? null : _restoreOfficial,
-                child: const Text('Use official form'),
+                style: secondaryStyle,
+                icon: const Icon(Icons.restore_rounded, size: 15),
+                label: const Text('Use official form'),
               ),
+            FilledButton.icon(
+              onPressed: _disabled || _printLayout == null ? null : _save,
+              style: FilledButton.styleFrom(
+                backgroundColor: DocuTrackerTokens.brand,
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              icon: const Icon(Icons.save_outlined, size: 15),
+              label: const Text('Save print settings'),
+            ),
           ],
         ),
         if (_showInlinePreview) ...[
@@ -749,7 +952,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
             ),
           ),
         ],
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Text(
           _hasOfficialTemplate
               ? 'Official stays the default until you save a custom layout. '

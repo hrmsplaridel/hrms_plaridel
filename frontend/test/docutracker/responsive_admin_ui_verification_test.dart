@@ -4,12 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hrms_plaridel/core/api/client.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_effective_access_preview.dart';
 import 'package:hrms_plaridel/features/docutracker/models/workflow_step.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_create_workflow_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_effective_access_preview.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/simplified_workflow_step_editor.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/workflow_step_editor_panel.dart';
 import 'package:hrms_plaridel/features/docutracker/services/docutracker_access_policy.dart';
+import 'package:hrms_plaridel/features/docutracker/services/employee_directory_lookup.dart';
 
 /// Final responsive verification for redesigned DocuTracker admin UIs.
 ///
@@ -181,7 +183,10 @@ void main() {
 
       await tester.tap(find.text('Create a new document type'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('create-workflow-new-type')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('create-workflow-new-type')),
+        findsOneWidget,
+      );
       expect(layoutError, isNull, reason: layoutError?.toString());
     });
 
@@ -248,6 +253,44 @@ void main() {
       };
       addTearDown(() => FlutterError.onError = oldHandler);
 
+      final samplePreview = DocuTrackerEffectiveAccessPreview.fromJson({
+        'basis': 'saved_policy',
+        'document_type': '*',
+        'user': {
+          'id': 'u-dann',
+          'full_name': 'Dann Zapitan',
+          'role': 'employee',
+        },
+        'actions': [
+          {
+            'action': 'view',
+            'outcome': 'conditional',
+            'type_rule': 'granted',
+            'source_kind': 'role',
+            'matched_role_id': 'employee',
+            'summary':
+                'View depends on the employee\'s connection to each document.',
+            'conditions': [
+              'The person created the document.',
+              'The person holds the document.',
+              'The person was assigned to a step.',
+              'The person is an assigned signer.',
+              'The person is an eligible reviewer.',
+              'The person may release this type.',
+            ],
+          },
+          {
+            'action': 'create_draft',
+            'outcome': 'blocked',
+            'type_rule': 'denied',
+            'source_kind': 'role',
+            'matched_role_id': 'employee',
+            'summary': 'This person cannot start a draft of this type.',
+            'conditions': <String>[],
+          },
+        ],
+      });
+
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData.light(),
@@ -256,8 +299,16 @@ void main() {
           home: Scaffold(
             body: SingleChildScrollView(
               child: DocuTrackerEffectiveAccessPreviewCard(
-                employees: const [],
-                selectedUserId: null,
+                employees: const [
+                  EmployeeDirectoryEntry(
+                    id: 'u-dann',
+                    fullName: 'Dann Zapitan',
+                    roleId: 'employee',
+                    departmentName: 'HR Office',
+                    positionName: 'Department Head',
+                  ),
+                ],
+                selectedUserId: 'u-dann',
                 documentType: '*',
                 documentTypes: const ['*', 'memo'],
                 documentTypeLabel: (value) =>
@@ -265,7 +316,7 @@ void main() {
                 roleLabel: (_) => 'Employee',
                 loading: false,
                 error: null,
-                preview: null,
+                preview: samplePreview,
                 hasUnsavedChanges: false,
                 onUserChanged: (_) {},
                 onDocumentTypeChanged: (_) {},
@@ -276,7 +327,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Effective access preview'), findsOneWidget);
+      expect(find.text('Check employee access'), findsOneWidget);
+      expect(find.text('Depends on document'), findsOneWidget);
+      expect(find.text('Not allowed'), findsOneWidget);
+      expect(find.text('Show 6 rules'), findsOneWidget);
+      await tester.ensureVisible(find.text('Show 6 rules'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Show 6 rules'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hide details'), findsOneWidget);
+      expect(find.textContaining('assigned signer'), findsOneWidget);
       expect(layoutError, isNull, reason: layoutError?.toString());
       expect(tester.takeException(), isNull);
     });

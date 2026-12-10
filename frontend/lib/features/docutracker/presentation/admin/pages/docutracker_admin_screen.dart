@@ -467,10 +467,19 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
             icon: const Icon(Icons.account_tree_outlined),
             label: const Text('Shared approval workflows'),
             onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
-                appBar: AppBar(title: const Text('Shared approval workflows')),
-                body: const Padding(padding: EdgeInsets.all(24), child: ApprovalWorkflowsPanel(allowDocumentBinding: true)),
-              )));
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(
+                      title: const Text('Shared approval workflows'),
+                    ),
+                    body: const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: ApprovalWorkflowsPanel(allowDocumentBinding: true),
+                    ),
+                  ),
+                ),
+              );
               if (mounted) await _load(forceRefresh: true);
             },
           ),
@@ -524,6 +533,44 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
               ),
             ),
           ),
+          if (configs.isNotEmpty) ...[
+            if (_hrWorkflowMirrors.isNotEmpty) const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  Text(
+                    'DOCUMENT WORKFLOWS',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.7,
+                      color: DocuTrackerTokens.textMutedOf(context),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: DocuTrackerTokens.brandSoftOf(context),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${configs.length}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: DocuTrackerTokens.brand,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           ...configs.map(
             (config) => Padding(
               padding: const EdgeInsets.only(bottom: 16),
@@ -532,10 +579,24 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
                   config: config,
                   onEdit: () async {
                     if (config.sharedWorkflowId != null) {
-                      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
-                        appBar: AppBar(title: Text('${config.documentType.displayName} · Shared workflow')),
-                        body: Padding(padding: const EdgeInsets.all(24), child: ApprovalWorkflowsPanel(allowDocumentBinding: true, initialWorkflowId: config.sharedWorkflowId)),
-                      )));
+                      await Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Scaffold(
+                            appBar: AppBar(
+                              title: Text(
+                                '${config.documentType.displayName} · Shared workflow',
+                              ),
+                            ),
+                            body: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: ApprovalWorkflowsPanel(
+                                allowDocumentBinding: true,
+                                initialWorkflowId: config.sharedWorkflowId,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
                       if (mounted) await _load(forceRefresh: true);
                       return;
                     }
@@ -1174,9 +1235,9 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
                         vertical: 14,
                       ),
                       decoration: BoxDecoration(
-                        color: DocuTrackerTokens.highlightPeachOf(context).withValues(
-                          alpha: 0.5,
-                        ),
+                        color: DocuTrackerTokens.highlightPeachOf(
+                          context,
+                        ).withValues(alpha: 0.5),
                         borderRadius: const BorderRadius.vertical(
                           top: Radius.circular(DocuTrackerTokens.radiusLg),
                         ),
@@ -1190,7 +1251,9 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 12,
-                                color: DocuTrackerTokens.textSecondaryOf(context),
+                                color: DocuTrackerTokens.textSecondaryOf(
+                                  context,
+                                ),
                               ),
                             ),
                           ),
@@ -1218,7 +1281,9 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 12,
-                                color: DocuTrackerTokens.textSecondaryOf(context),
+                                color: DocuTrackerTokens.textSecondaryOf(
+                                  context,
+                                ),
                               ),
                             ),
                           ),
@@ -1748,11 +1813,7 @@ class _UserPermissionsDialogState extends State<_UserPermissionsDialog> {
                         padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
                         decoration: BoxDecoration(
                           color: dark ? Colors.transparent : Colors.white,
-                          border: Border(
-                            bottom: BorderSide(
-                              color: hairline,
-                            ),
-                          ),
+                          border: Border(bottom: BorderSide(color: hairline)),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1855,9 +1916,7 @@ class _UserPermissionsDialogState extends State<_UserPermissionsDialog> {
                                   ? AppTheme.dashMutedSurfaceOf(context)
                                   : AppTheme.lightGray.withValues(alpha: 0.25),
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: hairline,
-                              ),
+                              border: Border.all(color: hairline),
                             ),
                             child: Row(
                               children: [
@@ -1880,7 +1939,9 @@ class _UserPermissionsDialogState extends State<_UserPermissionsDialog> {
                                   child: Text(
                                     item.title,
                                     style: TextStyle(
-                                      color: AppTheme.dashTextPrimaryOf(context),
+                                      color: AppTheme.dashTextPrimaryOf(
+                                        context,
+                                      ),
                                       fontSize: 14,
                                       fontWeight: FontWeight.w600,
                                     ),

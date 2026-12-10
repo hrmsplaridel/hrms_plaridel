@@ -10,6 +10,7 @@ import 'package:hrms_plaridel/features/docutracker/data/dto/docutracker_api_resu
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_verification_summary.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
@@ -95,6 +96,30 @@ class _DocuTrackerDocumentDetailScreenState
   bool _routingLoading = true;
   bool? _typeRequiresRelease;
   DocumentRoutingConfig? _documentWorkflow;
+  int _custodyRefreshSeed = 0;
+
+  Future<void> _refreshAfterPhysicalReceipt() async {
+    final docId = widget.document.id;
+    if (!mounted || docId == null || docId.isEmpty) return;
+    final provider = context.read<DocuTrackerProvider>();
+    final auth = context.read<AuthProvider>();
+    final repo = DocuTrackerRepository.instance;
+    await provider.refreshDocument(docId, reloadHistory: true);
+    try {
+      final routingView = await repo.getDocumentRoutingView(docId);
+      _routingRecords = routingView.routing;
+      _typeRequiresRelease = routingView.typeRequiresRelease;
+    } catch (_) {}
+    if (!mounted) return;
+    final refreshed = _resolveDocForView(provider);
+    await _refreshEffectivePermissions(
+      doc: refreshed,
+      auth: auth,
+      isAdmin: widget.isAdmin,
+    );
+    if (!mounted) return;
+    setState(() => _custodyRefreshSeed += 1);
+  }
 
   DocuTrackerDocument _resolveDocForView(DocuTrackerProvider provider) {
     final docId = widget.document.id;
@@ -205,6 +230,16 @@ class _DocuTrackerDocumentDetailScreenState
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => DocuTrackerLinkedSourceDocumentScreen(document: doc),
+        ),
+      );
+      return;
+    }
+    if (doc.isExternalRegistration) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Registered existing documents preserve their original content and are viewed here instead of the draft editor.',
+          ),
         ),
       );
       return;
@@ -1034,20 +1069,24 @@ class _DocuTrackerDocumentDetailScreenState
               if (phase.detail != null) phase.detail!,
               ...messages,
             ].join('\n'),
-            icon: Icons.route_rounded,
+            icon: receiptRequired
+                ? Icons.pan_tool_outlined
+                : Icons.route_rounded,
           ),
-          if (receiptRequired)
-            TextButton(
+          if (receiptRequired) ...[
+            const SizedBox(height: 10),
+            FilledButton.icon(
               key: const Key('detail-receive-physical'),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const DocuTrackerReceivePhysicalScreen(),
-                  ),
-                );
+              style: DocuTrackerTokens.brandFilledStyle(context),
+              onPressed: () async {
+                final changed = await openDocuTrackerReceivePhysical(context);
+                if (!changed || !mounted) return;
+                await _refreshAfterPhysicalReceipt();
               },
-              child: const Text('Receive Physical'),
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+              label: const Text('Receive Physical'),
             ),
+          ],
         ],
       ),
     );
@@ -1140,12 +1179,16 @@ class _DocuTrackerDocumentDetailScreenState
         ) ||
         canSubmit;
 
+    final isNarrowViewport = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: DocuTrackerTokens.canvasOf(context),
       body: SingleChildScrollView(
         child: DocuTrackerResponsiveBody(
-          maxWidth: DocuTrackerTokens.maxContentWidth,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          maxWidth: 1280,
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrowViewport ? 14 : 24,
+            vertical: isNarrowViewport ? 16 : 20,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1214,24 +1257,63 @@ class _DocuTrackerDocumentDetailScreenState
                     children: [
                       if (actionsCard != null) ...[
                         actionsCard,
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
+                      if (doc.isExternalRegistration) ...[
+                        DocuTrackerDetailSectionCard(
+                          icon: Icons.fact_check_outlined,
+                          title: 'Registered document details',
+                          subtitle:
+                              'Captured at registration. Original content is preserved.',
+                          child: DocuTrackerPhysicalVerificationSummary(
+                            trackingNumber: doc.documentNumber ?? '',
+                            title: doc.title,
+                            officialDocumentNumber: doc.officialDocumentNumber,
+                            documentFormat: doc.documentFormat,
+                            originalDocumentDate: doc.originalDocumentDate,
+                            pageCount: doc.physicalPageCount,
+                            physicalCondition: doc.physicalCondition,
+                            physicalConditionNotes: doc.physicalConditionNotes,
+                            supportingAttachmentsSummary:
+                                doc.supportingAttachmentsSummary,
+                            hasReferenceAttachment: (doc.filePath ?? '')
+                                .trim()
+                                .isNotEmpty,
+                            referenceFileName: doc.fileName,
+                            extraItems: [
+                              if ((doc.originatingDepartmentName ?? '')
+                                  .trim()
+                                  .isNotEmpty)
+                                (
+                                  label: 'Originating office',
+                                  value: doc.originatingDepartmentName!.trim(),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                      ],
+                      DocuTrackerPhysicalCustodyCard(
+                        key: ValueKey('custody-${doc.id}-$_custodyRefreshSeed'),
+                        documentId: doc.id,
+                        margin: const EdgeInsets.only(bottom: 20),
+                        onReceiptChanged: _refreshAfterPhysicalReceipt,
+                      ),
                       if (doc.releaseRequired) ...[
                         _buildReleaseSection(doc),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
                       if (_isLinkedLeave(doc)) ...[
                         _buildLinkedLeaveSection(doc, userId),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
                       if (_isLinkedLocator(doc)) ...[
                         _buildLinkedLocatorSection(doc),
                         const SizedBox(height: 20),
                       ],
                       if (!_isLinkedLocator(doc)) _buildAttachmentSection(doc),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 20),
                       _buildDocumentInfoSection(doc),
-                      DocuTrackerPhysicalCustodyCard(documentId: doc.id),
                     ],
                   );
 
@@ -1240,7 +1322,7 @@ class _DocuTrackerDocumentDetailScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(flex: 7, child: leftColumn),
-                        const SizedBox(width: 32),
+                        const SizedBox(width: 24),
                         Expanded(flex: 4, child: rightColumn),
                       ],
                     );
@@ -1251,30 +1333,71 @@ class _DocuTrackerDocumentDetailScreenState
                     children: [
                       if (actionsCard != null) ...[
                         actionsCard,
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
+                      if (doc.isExternalRegistration) ...[
+                        DocuTrackerDetailSectionCard(
+                          icon: Icons.fact_check_outlined,
+                          title: 'Registered document details',
+                          subtitle:
+                              'Captured at registration. Original content is preserved.',
+                          child: DocuTrackerPhysicalVerificationSummary(
+                            trackingNumber: doc.documentNumber ?? '',
+                            title: doc.title,
+                            officialDocumentNumber: doc.officialDocumentNumber,
+                            documentFormat: doc.documentFormat,
+                            originalDocumentDate: doc.originalDocumentDate,
+                            pageCount: doc.physicalPageCount,
+                            physicalCondition: doc.physicalCondition,
+                            physicalConditionNotes: doc.physicalConditionNotes,
+                            supportingAttachmentsSummary:
+                                doc.supportingAttachmentsSummary,
+                            hasReferenceAttachment: (doc.filePath ?? '')
+                                .trim()
+                                .isNotEmpty,
+                            referenceFileName: doc.fileName,
+                            extraItems: [
+                              if ((doc.originatingDepartmentName ?? '')
+                                  .trim()
+                                  .isNotEmpty)
+                                (
+                                  label: 'Originating office',
+                                  value: doc.originatingDepartmentName!.trim(),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                      ],
+                      DocuTrackerPhysicalCustodyCard(
+                        key: ValueKey(
+                          'custody-mobile-${doc.id}-$_custodyRefreshSeed',
+                        ),
+                        documentId: doc.id,
+                        margin: const EdgeInsets.only(bottom: 20),
+                        onReceiptChanged: _refreshAfterPhysicalReceipt,
+                      ),
                       if (_buildAdminRecoveryCard(doc, provider)
                           case final recoveryCard?)
                         recoveryCard,
                       _buildWorkflowSection(doc, provider, userId),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 20),
                       if (doc.releaseRequired) ...[
                         _buildReleaseSection(doc),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
                       if (_isLinkedLeave(doc)) ...[
                         _buildLinkedLeaveSection(doc, userId),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 20),
                       ],
                       if (_isLinkedLocator(doc)) ...[
                         _buildLinkedLocatorSection(doc),
                         const SizedBox(height: 20),
                       ],
                       if (!_isLinkedLocator(doc)) _buildAttachmentSection(doc),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 20),
                       _buildDocumentInfoSection(doc),
-                      DocuTrackerPhysicalCustodyCard(documentId: doc.id),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 20),
                       _buildHistorySection(provider, doc, userId),
                     ],
                   );
@@ -1435,7 +1558,6 @@ class _DocuTrackerDocumentDetailScreenState
             label: const Text('Preview'),
             style: DocuTrackerStyles.outlinedButtonStyle(context),
           ),
-        if (!doc.sourceOnly) const SizedBox(width: 6),
         if (DocuTrackerDocumentVisibility.canDeleteDraft(
           doc,
           userId: userId,
@@ -1457,7 +1579,6 @@ class _DocuTrackerDocumentDetailScreenState
             label: const Text('Delete draft'),
             style: DocuTrackerStyles.outlinedButtonStyle(context),
           ),
-        if (!doc.sourceOnly) const SizedBox(width: 6),
         FilledButton.icon(
           onPressed: busy ? null : () => _openPrimaryDocument(doc),
           icon: const Icon(Icons.article_rounded, size: 19),
@@ -1521,11 +1642,11 @@ class _DocuTrackerDocumentDetailScreenState
         Text(
           doc.title,
           style: TextStyle(
-            fontSize: 26,
+            fontSize: 23,
             fontWeight: FontWeight.w800,
             color: DocuTrackerTokens.textPrimaryOf(context),
-            height: 1.15,
-            letterSpacing: -0.5,
+            height: 1.18,
+            letterSpacing: -0.4,
           ),
         ),
         if (creatorName != null) ...[
@@ -1610,30 +1731,29 @@ class _DocuTrackerDocumentDetailScreenState
           spacing: 8,
           runSpacing: 4,
           children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(4),
-              onTap: () => Navigator.of(context).pop(),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.arrow_back_rounded,
-                      size: 16,
-                      color: DocuTrackerTokens.textMutedOf(context),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Back to documents',
-                      style: TextStyle(
-                        color: DocuTrackerTokens.textMutedOf(context),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
+                backgroundColor: DocuTrackerTokens.surfaceOf(context),
+                side: BorderSide(
+                  color: DocuTrackerTokens.borderStrongOf(context),
                 ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                visualDensity: VisualDensity.compact,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    DocuTrackerTokens.radiusSm,
+                  ),
+                ),
+              ),
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.arrow_back_rounded, size: 16),
+              label: const Text(
+                'Back to documents',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               ),
             ),
             Text(

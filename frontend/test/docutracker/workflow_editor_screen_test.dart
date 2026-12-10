@@ -111,4 +111,29 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  for (final width in <double>[360, 768, 1280]) {
+    testWidgets('renders cleanly without overflow at ${width.toInt()}px', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = Size(width, 900);
+      addTearDown(() {
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetPhysicalSize();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DocuTrackerWorkflowEditorScreen(initialConfig: buildConfig()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('WORKFLOW STEPS'), findsOneWidget);
+      expect(find.text('Add step'), findsOneWidget);
+      expect(find.text('Draft Intake'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

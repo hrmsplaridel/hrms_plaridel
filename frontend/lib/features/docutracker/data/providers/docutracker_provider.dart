@@ -1140,6 +1140,80 @@ class DocuTrackerProvider extends ChangeNotifier {
     }
   }
 
+  Future<DocuTrackerDocument?> registerExistingDocument({
+    required DocumentType documentType,
+    required String title,
+    required String documentFormat,
+    required bool registrationAcknowledged,
+    required String idempotencyKey,
+    String? officialDocumentNumber,
+    String? description,
+    String? originalDocumentDate,
+    int? physicalPageCount,
+    String? physicalCondition,
+    String? physicalConditionNotes,
+    String? supportingAttachmentsSummary,
+    List<int>? fileBytes,
+    String? fileName,
+  }) async {
+    final authGeneration = _authGeneration;
+    _loading = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final result = await _repo.registerExistingDocument(
+        documentType: documentType.value,
+        title: title,
+        documentFormat: documentFormat,
+        registrationAcknowledged: registrationAcknowledged,
+        idempotencyKey: idempotencyKey,
+        officialDocumentNumber: officialDocumentNumber,
+        description: description,
+        originalDocumentDate: originalDocumentDate,
+        physicalPageCount: physicalPageCount,
+        physicalCondition: physicalCondition,
+        physicalConditionNotes: physicalConditionNotes,
+        supportingAttachmentsSummary: supportingAttachmentsSummary,
+        fileBytes: fileBytes,
+        fileName: fileName,
+      );
+      if (!_isCurrentAuthGeneration(authGeneration)) return null;
+      if (result is DocuTrackerFailure<DocuTrackerDocument>) {
+        _error = result.message.isNotEmpty
+            ? result.message
+            : 'Could not register document.';
+        _loading = false;
+        notifyListeners();
+        return null;
+      }
+      if (result is! DocuTrackerSuccess<DocuTrackerDocument>) {
+        _error = 'Could not register document.';
+        _loading = false;
+        notifyListeners();
+        return null;
+      }
+      final existingIndex = _documents.indexWhere(
+        (doc) => doc.id != null && doc.id == result.value.id,
+      );
+      if (existingIndex >= 0) {
+        _documents = List<DocuTrackerDocument>.from(_documents)
+          ..[existingIndex] = result.value;
+      } else {
+        _documents = [result.value, ..._documents];
+      }
+      _departmentQueueLoadedAt = null;
+      _loading = false;
+      notifyListeners();
+      return result.value;
+    } catch (e) {
+      if (!_isCurrentAuthGeneration(authGeneration)) return null;
+      _error = e.toString();
+      _loading = false;
+      notifyListeners();
+      return null;
+    }
+  }
+
   Future<DocuTrackerDocument?> updateDocumentMetadata({
     required String documentId,
     String? title,
