@@ -13,7 +13,9 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 
 /// Admin UI for overdue escalation rules (per document type / department).
 class DocuTrackerEscalationConfigScreen extends StatefulWidget {
-  const DocuTrackerEscalationConfigScreen({super.key});
+  const DocuTrackerEscalationConfigScreen({super.key, this.embedded = false});
+
+  final bool embedded;
 
   @override
   State<DocuTrackerEscalationConfigScreen> createState() =>
@@ -100,14 +102,15 @@ class _DocuTrackerEscalationConfigScreenState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.arrow_back_rounded),
+            if (!widget.embedded)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: IconButton(
+                  tooltip: 'Back',
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
               ),
-            ),
             DocuTrackerModuleHeader(
               title: 'Escalation rules',
               subtitle:

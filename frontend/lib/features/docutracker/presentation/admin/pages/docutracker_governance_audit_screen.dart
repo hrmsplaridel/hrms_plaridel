@@ -42,6 +42,7 @@ class DocuTrackerGovernanceAuditScreen extends StatefulWidget {
     this.targetUserId,
     this.targetRoleId,
     this.targetLabel,
+    this.embedded = false,
   });
 
   final DocuTrackerAuditCategory? initialCategory;
@@ -51,6 +52,7 @@ class DocuTrackerGovernanceAuditScreen extends StatefulWidget {
   final String? targetUserId;
   final String? targetRoleId;
   final String? targetLabel;
+  final bool embedded;
 
   @override
   State<DocuTrackerGovernanceAuditScreen> createState() =>
@@ -268,26 +270,28 @@ class _DocuTrackerGovernanceAuditScreenState
     final isPhone = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: DocuTrackerTokens.canvasOf(context),
-      appBar: AppBar(
-        backgroundColor: DocuTrackerTokens.surfaceOf(context),
-        foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
-        surfaceTintColor: Colors.transparent,
-        leading: IconButton(
-          tooltip: 'Back',
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-        title: const Text('Audit log'),
-        actions: [
-          IconButton(
-            key: const ValueKey('audit-refresh'),
-            tooltip: 'Refresh audit log',
-            onPressed: _loading ? null : () => _load(page: _page),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-          const SizedBox(width: 6),
-        ],
-      ),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              backgroundColor: DocuTrackerTokens.surfaceOf(context),
+              foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
+              surfaceTintColor: Colors.transparent,
+              leading: IconButton(
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
+              title: const Text('Audit log'),
+              actions: [
+                IconButton(
+                  key: const ValueKey('audit-refresh'),
+                  tooltip: 'Refresh audit log',
+                  onPressed: _loading ? null : () => _load(page: _page),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ),
       body: DocuTrackerResponsiveBody(
         maxWidth: double.infinity,
         padding: EdgeInsets.fromLTRB(
@@ -402,6 +406,14 @@ class _DocuTrackerGovernanceAuditScreenState
                     vertical: 4,
                   ),
                 ),
+              ),
+            if (widget.embedded)
+              IconButton(
+                key: const ValueKey('audit-refresh'),
+                tooltip: 'Refresh audit log',
+                visualDensity: VisualDensity.compact,
+                onPressed: _loading ? null : () => _load(page: _page),
+                icon: const Icon(Icons.refresh_rounded, size: 19),
               ),
           ],
         ),

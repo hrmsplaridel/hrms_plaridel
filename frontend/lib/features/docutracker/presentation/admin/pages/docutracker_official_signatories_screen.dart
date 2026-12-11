@@ -153,9 +153,14 @@ class DocuTrackerMemorandumSignatorySection extends StatelessWidget {
 }
 
 class DocuTrackerOfficialSignatoriesScreen extends StatefulWidget {
-  const DocuTrackerOfficialSignatoriesScreen({super.key, this.dtrOnly = false});
+  const DocuTrackerOfficialSignatoriesScreen({
+    super.key,
+    this.dtrOnly = false,
+    this.embedded = false,
+  });
 
   final bool dtrOnly;
+  final bool embedded;
 
   @override
   State<DocuTrackerOfficialSignatoriesScreen> createState() =>
@@ -327,31 +332,37 @@ class _DocuTrackerOfficialSignatoriesScreenState
   Widget build(BuildContext context) {
     if (widget.dtrOnly) return _buildDtrLayout();
     return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: !widget.dtrOnly,
-        title: Text(
-          widget.dtrOnly ? 'Report Signatories' : 'Official Signatories',
-        ),
-        actions: [
-          if (!widget.dtrOnly)
-            TextButton.icon(
-              onPressed: (_loading || _reResolving) ? null : _reResolveSigners,
-              icon: _reResolving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.manage_history_rounded),
-              label: Text(_reResolving ? 'Backfilling…' : 'Re-resolve signers'),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              automaticallyImplyLeading: !widget.dtrOnly,
+              title: Text(
+                widget.dtrOnly ? 'Report Signatories' : 'Official Signatories',
+              ),
+              actions: [
+                if (!widget.dtrOnly)
+                  TextButton.icon(
+                    onPressed: (_loading || _reResolving)
+                        ? null
+                        : _reResolveSigners,
+                    icon: _reResolving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.manage_history_rounded),
+                    label: Text(
+                      _reResolving ? 'Backfilling…' : 'Re-resolve signers',
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: _loading ? null : _load,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
             ),
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: _loading ? null : _load,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
-      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
@@ -363,6 +374,66 @@ class _DocuTrackerOfficialSignatoriesScreenState
                 primary: false,
                 padding: const EdgeInsets.all(24),
                 children: [
+                  if (widget.embedded && !widget.dtrOnly) ...[
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Official signatories',
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Configure default memo signers and automatic signatory resolution.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: (_loading || _reResolving)
+                                  ? null
+                                  : _reResolveSigners,
+                              icon: _reResolving
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.manage_history_rounded,
+                                      size: 17,
+                                    ),
+                              label: Text(
+                                _reResolving
+                                    ? 'Backfilling…'
+                                    : 'Re-resolve signers',
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Refresh',
+                              onPressed: _loading ? null : _load,
+                              icon: const Icon(Icons.refresh_rounded),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   if (_error != null) ...[
                     MaterialBanner(
                       content: Text(_error!),

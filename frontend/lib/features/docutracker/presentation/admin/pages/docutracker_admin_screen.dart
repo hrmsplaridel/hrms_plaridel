@@ -22,11 +22,10 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_warm_widgets.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_admin_ui.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_create_workflow_dialog.dart';
+import 'docutracker_admin_settings_screen.dart';
 import 'docutracker_escalation_config_screen.dart';
 import 'docutracker_workflow_editor_screen.dart';
 import 'docutracker_permission_editor_screen.dart';
-import 'docutracker_governance_audit_screen.dart';
-import 'docutracker_official_signatories_screen.dart';
 
 /// Groups list rows by role/user only (one row per person, all document types combined).
 String _permissionGroupKey(DocumentPermission p) =>
@@ -1050,29 +1049,40 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
               case 'access':
                 await Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => const DocuTrackerPermissionEditorScreen(),
+                    builder: (_) => const DocuTrackerAdminSettingsScreen(
+                      initialTab: DocuTrackerAdminSettingsTab.systemAccess,
+                    ),
                   ),
                 );
                 if (mounted) await _load(forceRefresh: true);
               case 'audit':
                 await Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => const DocuTrackerGovernanceAuditScreen(),
+                    builder: (_) => const DocuTrackerAdminSettingsScreen(
+                      initialTab: DocuTrackerAdminSettingsTab.auditLog,
+                    ),
                   ),
                 );
+                if (mounted) await _load(forceRefresh: true);
               case 'escalation':
                 await Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => const DocuTrackerEscalationConfigScreen(),
+                    builder: (_) => const DocuTrackerAdminSettingsScreen(
+                      initialTab: DocuTrackerAdminSettingsTab.escalationRules,
+                    ),
                   ),
                 );
+                if (mounted) await _load(forceRefresh: true);
               case 'signatories':
                 await Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) =>
-                        const DocuTrackerOfficialSignatoriesScreen(),
+                    builder: (_) => const DocuTrackerAdminSettingsScreen(
+                      initialTab:
+                          DocuTrackerAdminSettingsTab.officialSignatories,
+                    ),
                   ),
                 );
+                if (mounted) await _load(forceRefresh: true);
               case 'refresh':
                 await _load(forceRefresh: true);
             }

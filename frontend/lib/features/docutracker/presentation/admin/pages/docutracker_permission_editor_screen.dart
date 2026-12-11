@@ -78,11 +78,15 @@ class DocuTrackerPermissionEditorScreen extends StatefulWidget {
     this.initialUserId,
     this.initialDocumentType,
     this.initialTabIsUserOverride = false,
+    this.embedded = false,
+    this.onOpenAuditTab,
   });
 
   final String? initialUserId;
   final String? initialDocumentType;
   final bool initialTabIsUserOverride;
+  final bool embedded;
+  final VoidCallback? onOpenAuditTab;
 
   @override
   State<DocuTrackerPermissionEditorScreen> createState() =>
@@ -874,6 +878,12 @@ class _DocuTrackerPermissionEditorScreenState
     String? targetRoleId,
     String? targetLabel,
   }) async {
+    if (widget.onOpenAuditTab != null &&
+        targetUserId == null &&
+        targetRoleId == null) {
+      widget.onOpenAuditTab!();
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DocuTrackerGovernanceAuditScreen(
@@ -936,69 +946,32 @@ class _DocuTrackerPermissionEditorScreenState
       },
       child: Scaffold(
         backgroundColor: DocuTrackerTokens.canvasOf(context),
-        appBar: AppBar(
-          backgroundColor: DocuTrackerTokens.surfaceOf(context),
-          foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
-          surfaceTintColor: Colors.transparent,
-          leading: IconButton(
-            tooltip: 'Back',
-            onPressed: _saving ? null : _goBack,
-            icon: const Icon(Icons.arrow_back_rounded),
-          ),
-          title: const Text('System Access'),
-          actions: [
-            TextButton.icon(
-              key: const ValueKey('permission-audit-log'),
-              onPressed: _saving ? null : _openAuditLog,
-              icon: const Icon(Icons.history_rounded, size: 18),
-              label: const Text('Change history'),
-              style: TextButton.styleFrom(
-                foregroundColor: DocuTrackerTokens.brand,
-              ),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'More',
-              enabled: !_saving,
-              onSelected: (value) async {
-                switch (value) {
-                  case 'refresh':
-                    await _refresh();
-                  case 'reset':
-                    await _resetCurrentView();
-                }
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-                PopupMenuItem(
-                  value: 'reset',
-                  enabled:
-                      !_loading &&
-                      _policy != null &&
-                      !_hasUnsavedChanges &&
-                      (_view == _AccessView.roleDefaults ||
-                          _selectedUserId != null),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _view == _AccessView.roleDefaults
-                            ? 'Remove custom role settings'
-                            : 'Remove employee exceptions',
-                      ),
-                      if (_hasUnsavedChanges)
-                        const Text(
-                          'Save or undo pending changes first.',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                    ],
-                  ),
+        appBar: widget.embedded
+            ? null
+            : AppBar(
+                backgroundColor: DocuTrackerTokens.surfaceOf(context),
+                foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
+                surfaceTintColor: Colors.transparent,
+                leading: IconButton(
+                  tooltip: 'Back',
+                  onPressed: _saving ? null : _goBack,
+                  icon: const Icon(Icons.arrow_back_rounded),
                 ),
-              ],
-            ),
-            const SizedBox(width: 8),
-          ],
-        ),
+                title: const Text('System Access'),
+                actions: [
+                  TextButton.icon(
+                    key: const ValueKey('permission-audit-log'),
+                    onPressed: _saving ? null : _openAuditLog,
+                    icon: const Icon(Icons.history_rounded, size: 18),
+                    label: const Text('Change history'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: DocuTrackerTokens.brand,
+                    ),
+                  ),
+                  _buildHeaderMoreMenu(),
+                  const SizedBox(width: 8),
+                ],
+              ),
         body: DocuTrackerResponsiveBody(
           maxWidth: double.infinity,
           padding: EdgeInsets.fromLTRB(
@@ -1138,6 +1111,19 @@ class _DocuTrackerPermissionEditorScreenState
               label: 'Staff Access',
               tone: _Tone.brand,
             ),
+            if (widget.embedded) ...[
+              TextButton.icon(
+                key: const ValueKey('permission-audit-log'),
+                onPressed: _saving ? null : _openAuditLog,
+                icon: const Icon(Icons.history_rounded, size: 17),
+                label: const Text('Change history'),
+                style: TextButton.styleFrom(
+                  foregroundColor: DocuTrackerTokens.brand,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              _buildHeaderMoreMenu(),
+            ],
           ],
         ),
         const SizedBox(height: 4),
@@ -1145,6 +1131,48 @@ class _DocuTrackerPermissionEditorScreenState
           'Choose what each staff role or individual employee can do with documents and paper copies. '
           'Approvals are still set on each workflow step; paper-handling access does not approve or sign documents.',
           style: DocuTrackerTokens.metaStyle(context).copyWith(fontSize: 12.5),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeaderMoreMenu() {
+    return PopupMenuButton<String>(
+      tooltip: 'More',
+      enabled: !_saving,
+      onSelected: (value) async {
+        switch (value) {
+          case 'refresh':
+            await _refresh();
+          case 'reset':
+            await _resetCurrentView();
+        }
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
+        PopupMenuItem(
+          value: 'reset',
+          enabled:
+              !_loading &&
+              _policy != null &&
+              !_hasUnsavedChanges &&
+              (_view == _AccessView.roleDefaults || _selectedUserId != null),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _view == _AccessView.roleDefaults
+                    ? 'Remove custom role settings'
+                    : 'Remove employee exceptions',
+              ),
+              if (_hasUnsavedChanges)
+                const Text(
+                  'Save or undo pending changes first.',
+                  style: TextStyle(fontSize: 12),
+                ),
+            ],
+          ),
         ),
       ],
     );
