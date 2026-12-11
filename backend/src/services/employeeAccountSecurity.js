@@ -33,10 +33,12 @@ async function lockAndValidateAccountTransition(
 ) {
   await acquireAdministratorSafetyLock(db);
   const targetResult = await db.query(
-    `SELECT id, full_name, email, role, is_active, employment_status
-       FROM users
-      WHERE id = $1::uuid
-      FOR UPDATE`,
+    `SELECT u.id, u.full_name, u.email, u.role, u.is_active, u.employment_status,
+            es.allows_return AS status_allows_return, es.label AS status_label
+       FROM users u
+       LEFT JOIN employment_statuses es ON es.code = u.employment_status
+      WHERE u.id = $1::uuid
+      FOR UPDATE OF u`,
     [targetId]
   );
   if (targetResult.rowCount === 0) {
@@ -70,6 +72,20 @@ async function lockAndValidateAccountTransition(
         ? previous.employment_status
         : String(nextEmploymentStatus).toLowerCase(),
   };
+
+  // Reasons such as Deceased are final: no reactivation and no other status.
+  const statusIsFinal = target.status_allows_return == null
+    ? previous.employment_status === 'deceased'
+    : target.status_allows_return === false;
+  if (statusIsFinal &&
+      (next.is_active || next.employment_status !== previous.employment_status)) {
+    const label = target.status_label || previous.employment_status;
+    throw new EmployeeAccountSecurityError(
+      `An employee separated as "${label}" cannot be reactivated or assigned another employment status.`,
+      409,
+      'DECEASED_REACTIVATION_BLOCKED'
+    );
+  }
 
   if (previous.role === 'mayor' && next.role !== 'mayor') {
     throw new EmployeeAccountSecurityError(

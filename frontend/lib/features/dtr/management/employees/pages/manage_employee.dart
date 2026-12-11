@@ -1,5 +1,6 @@
 import '../widgets/employment_type_field.dart';
 import '../widgets/employee_details_view.dart';
+import '../widgets/return_to_service_dialog.dart';
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -17,10 +18,14 @@ import 'package:hrms_plaridel/core/utils/responsive_right_side_panel.dart';
 import 'package:hrms_plaridel/features/recruitment/models/recruitment_application.dart';
 import 'package:hrms_plaridel/features/recruitment/data/recruitment_hire_prefill.dart';
 import 'package:hrms_plaridel/shared/widgets/structured_address_fields.dart';
+import 'package:hrms_plaridel/shared/widgets/workforce_loading_skeleton.dart';
 import 'package:hrms_plaridel/features/dtr/dtr_provider.dart';
 import 'package:hrms_plaridel/features/dtr/attendance/data/repositories/biometric_import_repository.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_list_request_guard.dart';
 import 'package:hrms_plaridel/features/dtr/management/employees/data/employee_profile_update_fields.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/data/employment_status_options.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/widgets/end_employment_dialog.dart';
+import 'package:hrms_plaridel/features/dtr/management/employees/widgets/separation_reasons_dialog.dart';
 import 'package:hrms_plaridel/features/dtr/reports/data/dtr_share.dart';
 import 'package:hrms_plaridel/core/theme/app_theme.dart';
 
@@ -28,14 +33,12 @@ part '../widgets/edit_employee_dialog.dart';
 part '../widgets/add_employee_form.dart';
 part '../widgets/biometric_employee_dialogs.dart';
 
-const Set<String> _separationEmploymentStatuses = {
-  'resigned',
-  'retired',
-  'terminated',
-};
-
+// Separation reasons come from EmploymentStatusCatalog (admin-managed).
 bool _requiresSeparationDate(String? status) =>
-    _separationEmploymentStatuses.contains(status);
+    isSeparationEmploymentStatus(status);
+
+String _employmentStatusLabel(String status) =>
+    EmploymentStatusCatalog.labelFor(status);
 
 bool _supportsBiometricUserManagement(dynamic rawDevice) {
   if (rawDevice is! Map) return false;
@@ -239,7 +242,12 @@ class ManageEmployee extends StatefulWidget {
   State<ManageEmployee> createState() => _ManageEmployeeState();
 }
 
-enum _EmployeeToolbarAction { importFromDevice, biometricRoster, exportAllCsv }
+enum _EmployeeToolbarAction {
+  importFromDevice,
+  biometricRoster,
+  separationReasons,
+  exportAllCsv,
+}
 
 class _ManageEmployeeState extends State<ManageEmployee> {
   static const _kSearchDebounceMs = 350;
@@ -307,6 +315,9 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       _loadDepartmentOptions();
       _loadBiometricDevicesForFilter();
       _loadEmployees();
+      EmploymentStatusCatalog.load().then((_) {
+        if (mounted) setState(() {});
+      });
     });
   }
 
@@ -585,7 +596,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('Export failed: $e')));
+        ).showSnackBar(SnackBar(content: Text('Export failed. ${userFacingApiError(e)}')));
       }
     } finally {
       if (mounted) setState(() => _exportingCsv = false);
@@ -808,7 +819,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
-          SnackBar(content: Text('Bulk login disable failed: $e')),
+          SnackBar(content: Text('Bulk login disable failed. ${userFacingApiError(e)}')),
         );
         setState(() => _bulkWorking = false);
       }
@@ -879,7 +890,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
-          SnackBar(content: Text('Bulk activate failed: $e')),
+          SnackBar(content: Text('Bulk activate failed. ${userFacingApiError(e)}')),
         );
         setState(() => _bulkWorking = false);
       }
@@ -1229,6 +1240,8 @@ class _ManageEmployeeState extends State<ManageEmployee> {
                 if (widget.canCreateAccount) _showImportDialog(context);
               case _EmployeeToolbarAction.biometricRoster:
                 _showBiometricRosterDialog(context);
+              case _EmployeeToolbarAction.separationReasons:
+                _openSeparationReasons();
               case _EmployeeToolbarAction.exportAllCsv:
                 _exportCsv();
             }
@@ -1248,6 +1261,13 @@ class _ManageEmployeeState extends State<ManageEmployee> {
               child: _toolbarMenuItem(
                 icon: Icons.badge_outlined,
                 label: 'Biometric roster',
+              ),
+            ),
+            PopupMenuItem(
+              value: _EmployeeToolbarAction.separationReasons,
+              child: _toolbarMenuItem(
+                icon: Icons.rule_rounded,
+                label: 'Separation reasons',
               ),
             ),
             const PopupMenuDivider(),
@@ -2375,6 +2395,21 @@ class _ManageEmployeeState extends State<ManageEmployee> {
             const SizedBox(height: 12),
           ],
           if (hasSelection &&
+              _requiresSeparationDate(sel.employmentStatus) &&
+              EmploymentStatusCatalog.allowsReturn(sel.employmentStatus)) ...[
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: sel.separationDate == null
+                    ? null
+                    : () => _returnToService(sel),
+                icon: const Icon(Icons.person_add_alt_1_outlined),
+                label: const Text('Return to service'),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (hasSelection &&
               (sel.isActive || sel.employmentStatus == 'active'))
             SizedBox(
               width: double.infinity,
@@ -2393,6 +2428,32 @@ class _ManageEmployeeState extends State<ManageEmployee> {
             ),
         ],
       ),
+    );
+  }
+
+  Future<void> _returnToService(_EmployeeProfile profile) async {
+    final returned = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ReturnToServiceDialog(
+        employeeId: profile.id,
+        name: profile.fullName,
+        separationDate: profile.separationDate!,
+        employmentType: profile.employmentType,
+      ),
+    );
+    if (returned != true || !mounted) return;
+    await _loadEmployees();
+    if (!mounted) return;
+    try {
+      final dtr = context.read<DtrProvider>();
+      dtr.invalidateCachedDtrData(includeReferenceData: true);
+      dtr.loadEmployees(forceRefresh: true);
+    } catch (_) {
+      /* The standalone page may not contain a DTR provider. */
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${profile.fullName} has returned to service.')),
     );
   }
 
@@ -2438,7 +2499,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('Failed to activate: $e')));
+      ).showSnackBar(SnackBar(content: Text('Failed to activate. ${userFacingApiError(e)}')));
     }
   }
 
@@ -2459,92 +2520,28 @@ class _ManageEmployeeState extends State<ManageEmployee> {
     dtr.loadEmployees(forceRefresh: true);
   }
 
+  Future<void> _openSeparationReasons() async {
+    await showSeparationReasonsDialog(context);
+    if (mounted) setState(() {});
+  }
+
   Future<void> _confirmEndEmployment(_EmployeeProfile profile) async {
-    String status = 'resigned';
-    DateTime? lastDay;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final decision = await showDialog<({String status, DateTime lastDay})>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: const Text('End employment'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(profile.fullName),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  initialValue: status,
-                  decoration: const InputDecoration(labelText: 'Reason'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'resigned',
-                      child: Text('Resigned'),
-                    ),
-                    DropdownMenuItem(value: 'retired', child: Text('Retired')),
-                    DropdownMenuItem(
-                      value: 'terminated',
-                      child: Text('Terminated'),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) update(() => status = value);
-                  },
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final hireDate = profile.dateHired;
-                    final hired = hireDate == null
-                        ? null
-                        : DateTime(hireDate.year, hireDate.month, hireDate.day);
-                    final firstDate =
-                        hired != null && hired.isAfter(DateTime(1900))
-                        ? hired
-                        : DateTime(1900);
-                    if (firstDate.isAfter(today)) return;
-                    final picked = await showDatePicker(
-                      context: ctx,
-                      initialDate: lastDay ?? today,
-                      firstDate: firstDate,
-                      lastDate: today,
-                    );
-                    if (picked != null) update(() => lastDay = picked);
-                  },
-                  icon: const Icon(Icons.event_outlined),
-                  label: Text(
-                    lastDay == null
-                        ? 'Select last day of service'
-                        : _employeeDateText(lastDay!),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Login will be disabled and assignments will end on this date. Earlier attendance and leave history will remain.',
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: lastDay == null
-                  ? null
-                  : () => Navigator.of(
-                      ctx,
-                    ).pop((status: status, lastDay: lastDay!)),
-              child: const Text('End employment'),
-            ),
-          ],
+    await EmploymentStatusCatalog.load();
+    if (!mounted) return;
+    if (EmploymentStatusCatalog.selectableSeparationReasons().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Add a separation reason before ending employment.'),
         ),
-      ),
+      );
+      return;
+    }
+    final assignment = profile.assignmentDisplay;
+    final decision = await showEndEmploymentDialog(
+      context,
+      employeeName: profile.fullName,
+      subtitle: assignment == '—' ? null : assignment,
+      dateHired: profile.dateHired,
     );
     if (decision == null || !mounted) return;
     try {
@@ -2567,7 +2564,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not end employment: $error')),
+        SnackBar(content: Text('Could not end employment. ${userFacingApiError(error)}')),
       );
     }
   }
@@ -2631,7 +2628,7 @@ class _ManageEmployeeState extends State<ManageEmployee> {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('Failed to disable login: $e')));
+      ).showSnackBar(SnackBar(content: Text('Failed to disable login. ${userFacingApiError(e)}')));
     }
   }
 }

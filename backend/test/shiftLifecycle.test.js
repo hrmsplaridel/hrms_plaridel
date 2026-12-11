@@ -56,6 +56,7 @@ test('shift audit snapshots normalize lifecycle fields', () => {
     break_end: '13:00:00',
     punch_mode: 'full_day',
     grace_period_minutes: 10,
+    flexi_latest_start: null,
     working_days: [1, 2, 3, 4, 5],
     is_active: true,
     break_start: null,
@@ -401,6 +402,7 @@ test('current or future dependencies block shift deactivation', async () => {
       assert.deepEqual(error.details.dependencies, {
         assignments: 2,
         policy_periods: 1,
+        roster_days: 0,
       });
       assert.equal(error.details.official_date, '2026-09-03');
       assert.equal(error.details.blockers.length, 2);
@@ -470,6 +472,7 @@ test('used shift cannot be permanently deleted', async () => {
         assignments: 2,
         dtr_records: 5,
         policy_periods: 1,
+        roster_days: 0,
       });
       assert.equal(error.details.blockers.length, 3);
       return true;

@@ -18,6 +18,7 @@ const { initWebSocket } = require('./websockets/biometricStream');
 const { initAppEventsWebSocket } = require('./websockets/appEvents');
 const { scheduleLeaveMonthlyAccrualCron } = require('./jobs/leaveMonthlyAccrualScheduler');
 const { scheduleYearEndForcedLeaveCron } = require('./jobs/leaveYearEndForcedLeaveScheduler');
+const { scheduleAttendanceAlertCron } = require('./jobs/attendanceAlertScheduler');
 const {
   scheduleAuthRefreshTokenCleanupCron,
 } = require('./jobs/authRefreshTokenCleanupScheduler');
@@ -35,6 +36,7 @@ const assignmentsRoutes = require('./routes/assignments');
 const weeklySchedulesRoutes = require('./routes/weeklySchedules');
 const employeeOtherPositionsRoutes = require('./routes/employeeOtherPositions');
 const employeesRoutes = require('./routes/employees');
+const employmentStatusesRoutes = require('./routes/employmentStatuses');
 const uploadRoutes = require('./routes/upload');
 const filesRoutes = require('./routes/files');
 const holidaysRoutes = require('./routes/holidays');
@@ -143,7 +145,7 @@ function isLocalBrowserOrigin(origin) {
 // Allow those in development, plus CORS_ORIGINS. Native / curl have no Origin.
 app.use(
   cors({
-    exposedHeaders: ['Retry-After', 'RateLimit', 'RateLimit-Policy'],
+    exposedHeaders: ['Retry-After', 'RateLimit', 'RateLimit-Policy', 'X-Signature-Challenge'],
     origin(origin, callback) {
       if (
         !origin ||
@@ -167,6 +169,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '15mb' }));
+app.use(require('./services/signatureAuthorization').signingRequestContext);
 
 // --- Routes ---
 // Health
@@ -193,6 +196,7 @@ app.get('/health/db', async (_req, res) => {
 
 // API routes
 app.use('/api', ...createApiRateLimits());
+app.use('/api/signature-security',require('./routes/signatureSecurity'));
 app.use('/auth', authRoutes);
 app.use('/auth/password-reset-assistance', require('./routes/passwordResetAssistance').publicRouter);
 app.use('/api/password-reset-requests', require('./routes/passwordResetAssistance').adminRouter);
@@ -204,6 +208,7 @@ app.use('/api/assignments', assignmentsRoutes);
 app.use('/api/weekly-schedules', weeklySchedulesRoutes);
 app.use('/api/employee-other-positions', employeeOtherPositionsRoutes);
 app.use('/api/employees', employeesRoutes);
+app.use('/api/employment-statuses', employmentStatusesRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/files', filesRoutes);
 app.use('/api/holidays', holidaysRoutes);
@@ -310,6 +315,7 @@ async function startServer() {
   void healthMonitor.start();
   backupService.start();
   scheduleYearEndForcedLeaveCron(pool);
+  scheduleAttendanceAlertCron(pool);
   scheduleAuthRefreshTokenCleanupCron(pool);
   // DocuTracker: server-side escalation worker (workflow control).
   try {

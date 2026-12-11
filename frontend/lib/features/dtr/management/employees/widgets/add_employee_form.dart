@@ -476,7 +476,7 @@ class _AddEmployeeFormState extends State<AddEmployeeForm> {
       }
     } catch (e) {
       if (!mounted) return;
-      _showSnackBar('Failed: $e');
+      _showSnackBar('Could not create the account. ${userFacingApiError(e)}');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1180,10 +1180,15 @@ class _AddEmployeeFormState extends State<AddEmployeeForm> {
             decoration: _fieldDecoration('Employment Status'),
             items: [
               'active',
-              'resigned',
-              'retired',
-              'terminated',
-            ].map((o) => DropdownMenuItem(value: o, child: Text(o))).toList(),
+              for (final reason
+                  in EmploymentStatusCatalog.selectableSeparationReasons(
+                    keep: _employmentStatus,
+                  ))
+                reason.code,
+            ].map((o) => DropdownMenuItem(
+              value: o,
+              child: Text(_employmentStatusLabel(o)),
+            )).toList(),
             onChanged: (v) => setState(() {
               _employmentStatus = v ?? 'active';
               if (_employmentStatus == 'inactive') {

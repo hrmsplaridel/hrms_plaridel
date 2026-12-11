@@ -184,6 +184,13 @@ MonthlyAttendanceSummary aggregateMonthlyAttendance({
       skippedWeekend++;
       continue;
     }
+    // The backend returns a row for every missed working day, so a past day
+    // without one is not scheduled (rest day, before assignment, legacy
+    // leave). Today is still checked below because its Absent row only
+    // appears after the shift ends. Untracked days carry no attendance.
+    if ((rec == null && dt != today) || rec?.status == 'not_tracked') {
+      continue;
+    }
 
     final bucket = _bucketForDay(rec);
     // A missing/incomplete current-day record is not a full-day absence

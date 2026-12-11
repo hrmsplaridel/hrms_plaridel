@@ -3,13 +3,21 @@ const { loadHolidayOverlayMap } = require('./holidayOverlay');
 const { broadcastBiometricUpdate } = require('../websockets/biometricStream');
 const {
   getShiftType: resolveShiftType,
+  applyFlexiArrival,
   getExpectedAmEndMinutes,
   getExpectedPmStartMinutes,
   computeClockOutUndertimeMinutes,
+  getExpectedWorkMinutesForCoverage,
+  isIncompleteClosedDay,
   interpretPunchesForShift,
   computeTotalHours: computeShiftTotalHours,
 } = require('./shiftAttendance');
 const { dtrDeletionKey, getDeletedDtrDateKeys } = require('./dtrDeletionAudit');
+const {
+  ROSTER_SHIFT_COLUMNS,
+  applyRosterShift,
+  rosterShiftFromRow,
+} = require('./employeeScheduleOverrides');
 const {
   calculateAttendancePolicyPenalties,
   normalizeAttendancePolicy,
@@ -21,6 +29,7 @@ const {
 
 const { isOvernight, overnightPenalties, groupPunchesForSchedules } = require('./shiftTimeline');
 const HRMS_TIMEZONE = process.env.HRMS_TIMEZONE || 'Asia/Manila';
+const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
 const NOON_MINUTES = 12 * 60;
 const ONE_PM_MINUTES = 13 * 60;
 async function getActiveDefaultAttendancePolicy() {
@@ -125,7 +134,8 @@ async function getAssignmentShiftForDate(employeeId, dateStr) {
             s.end_time::text AS shift_end,
             s.break_end::text AS shift_break_end,
             s.punch_mode, s.break_start::text AS shift_break_start, s.capture_window_minutes,
-            s.working_days, s.grace_period_minutes
+            s.working_days, s.grace_period_minutes, s.flexi_latest_start::text AS flexi_latest_start,
+            ${ROSTER_SHIFT_COLUMNS}
      FROM (SELECT (SELECT d.shift_snapshot FROM dtr_daily_summary d
                    WHERE d.employee_id = $1::uuid AND d.attendance_date = $2::date)
                   AS shift_snapshot) saved
@@ -138,12 +148,27 @@ async function getAssignmentShiftForDate(employeeId, dateStr) {
        ORDER BY a.effective_from DESC, a.created_at DESC, a.id DESC
        LIMIT 1
      ) a ON true
-     LEFT JOIN shifts s ON a.shift_id = s.id`,
+     LEFT JOIN shifts s ON a.shift_id = s.id
+     LEFT JOIN employee_schedule_overrides eso
+       ON eso.employee_id = $1::uuid AND eso.schedule_date = $2::date
+     LEFT JOIN shifts rs ON rs.id = eso.shift_id`,
     [employeeId, dateStr]
   );
   const row = result.rows[0];
   if (!row) return null;
   if (row.shift_snapshot) return row.shift_snapshot;
+  const roster = rosterShiftFromRow(row);
+  const base = assignmentShiftFromRow(row, dateStr);
+  if (roster) {
+    return applyRosterShift(
+      base || { departmentId: row.department_id || null, workingDays: row.working_days || [1, 2, 3, 4, 5] },
+      roster
+    );
+  }
+  return base;
+}
+
+function assignmentShiftFromRow(row, dateStr) {
   const startTimeStr = row.override_start_time || row.shift_start;
   if (!startTimeStr) return null;
   const startMinutes = timeToMinutes(startTimeStr);
@@ -166,6 +191,7 @@ async function getAssignmentShiftForDate(employeeId, dateStr) {
       require('./employeeScheduleOverrides').defaultWorkingDay(row.working_days, dateStr),
     breakStartMinutes: timeToMinutes(row.shift_break_start),
     captureWindowMinutes: Number(row.capture_window_minutes ?? 120),
+    flexiLatestStartMinutes: row.flexi_latest_start ? timeToMinutes(row.flexi_latest_start) : null,
   };
 }
 
@@ -262,6 +288,14 @@ async function resolveBiometricPunchDate(employeeId, punch, cache = new Map()) {
   return local.date;
 }
 
+/** Business date and minutes-from-midnight, both in HRMS_TIMEZONE. */
+function hrmsClock(now = new Date()) {
+  return {
+    todayStr: todayInHrmsTimezone(now, HRMS_TIMEZONE),
+    nowMinutes: minutesFromMidnightInTimeZone(now) ?? 0,
+  };
+}
+
 function minutesFromMidnightInTimeZone(val, timeZone = HRMS_TIMEZONE) {
   if (!val) return null;
   const d = val instanceof Date ? val : new Date(val);
@@ -307,11 +341,13 @@ async function getHolidayForDate(dateStr) {
   return byDate.get(String(dateStr).slice(0, 10)) || null;
 }
 
-async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, status, holidayId, coverage) {
+async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, status, holidayId, coverage, clockOuts = null) {
   if (status === 'on_leave') return 0;
   const isHolidayOrSuspension = status === 'holiday' || holidayId != null;
   if (isHolidayOrSuspension && (!coverage || coverage === 'whole_day')) return 0;
-  const shiftInfo = await getAssignmentShiftForDate(employeeId, dateStr);
+  const shiftInfo = applyFlexiArrival(await getAssignmentShiftForDate(employeeId, dateStr), {
+    timeIn: timeInIso, breakIn: breakInIso,
+  });
   if (!shiftInfo) return 0;
   if (isOvernight(shiftInfo)) return overnightPenalties(shiftInfo, dateStr, { timeIn: timeInIso, breakIn: breakInIso }, new Date(), coverage).lateMinutes;
   const { startMinutes, graceMinutes } = shiftInfo;
@@ -319,6 +355,17 @@ async function computeLateMinutes(employeeId, dateStr, timeInIso, breakInIso, st
   let total = 0;
   const evalAm = !isHolidayOrSuspension || coverage !== 'am_only';
   const evalPm = !isHolidayOrSuspension || coverage !== 'pm_only';
+  // An incomplete closed day is charged as one absence by undertime, so late
+  // minutes are not added on top.
+  if (clockOuts) {
+    const { todayStr, nowMinutes } = hrmsClock();
+    if (isIncompleteClosedDay({
+      shiftInfo, dateStr, todayStr, nowMinutes,
+      timeIn: timeInIso, breakOut: clockOuts.breakOut ?? null,
+      breakIn: breakInIso, timeOut: clockOuts.timeOut ?? null,
+      evaluateAm: evalAm, evaluatePm: evalPm,
+    })) return 0;
+  }
   if (type === 'single_session') {
     const sessionIn = timeInIso || breakInIso;
     const evaluateSession = shiftInfo.startMinutes >= NOON_MINUTES ? evalPm : evalAm;
@@ -353,7 +400,9 @@ async function computeUndertimeMinutes(employeeId, dateStr, timeOutIso, breakOut
   if (status === 'on_leave') return 0;
   const isHolidayOrSuspension = status === 'holiday' || holidayId != null;
   if (isHolidayOrSuspension && (!coverage || coverage === 'whole_day')) return 0;
-  const shiftInfo = await getAssignmentShiftForDate(employeeId, dateStr);
+  const shiftInfo = applyFlexiArrival(await getAssignmentShiftForDate(employeeId, dateStr), {
+    timeIn: timeInIso, breakIn: breakInIso,
+  });
   if (!shiftInfo || shiftInfo.endMinutes == null) return 0;
   if (isOvernight(shiftInfo)) return overnightPenalties(shiftInfo, dateStr, {
     timeIn: timeInIso, breakIn: breakInIso, timeOut: timeOutIso, breakOut: breakOutIso,
@@ -361,9 +410,17 @@ async function computeUndertimeMinutes(employeeId, dateStr, timeOutIso, breakOut
   const type = getShiftType(shiftInfo);
   const evalAm = !isHolidayOrSuspension || coverage !== 'am_only';
   const evalPm = !isHolidayOrSuspension || coverage !== 'pm_only';
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const now = new Date();
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  // Use HRMS_TIMEZONE for both so "today" matches the business calendar date.
+  const { todayStr, nowMinutes } = hrmsClock();
+  // Office policy: a closed day with a missing required punch counts as one
+  // absent day, never more (the old rules charged the AM half twice).
+  if (isIncompleteClosedDay({
+    shiftInfo, dateStr, todayStr, nowMinutes,
+    timeIn: timeInIso, breakOut: breakOutIso, breakIn: breakInIso, timeOut: timeOutIso,
+    evaluateAm: evalAm, evaluatePm: evalPm,
+  })) {
+    return getExpectedWorkMinutesForCoverage(shiftInfo, isHolidayOrSuspension ? coverage : null);
+  }
   let amUndertimePenalty = 0;
   if (type === 'full_day' && evalAm && shiftInfo.startMinutes != null) {
     const hasAmLogs = timeInIso != null && breakOutIso != null;
@@ -757,7 +814,8 @@ async function processBiometricLogsToSummary(userIds, dateFrom, dateTo) {
         breakIn,
         effectiveStatus,
         holidayId,
-        coverage
+        coverage,
+        { breakOut, timeOut }
       );
       const rawUnder = await computeUndertimeMinutes(
         user_id,

@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/dtr/management/shared/dtr_more_actions_access.dart';
 import 'dart:async';
 import 'package:hrms_plaridel/features/dtr/locator/presentation/shared/widgets/locator_paper_record_notice.dart';
 import 'package:hrms_plaridel/features/dtr/management/approvals/pages/workflow_approval_inbox_page.dart';
@@ -31,6 +32,7 @@ import 'package:hrms_plaridel/features/dtr/locator/utils/open_locator_attachment
     if (dart.library.html) 'package:hrms_plaridel/features/dtr/locator/utils/open_locator_attachment_web.dart'
     as locator_attachment;
 import 'package:hrms_plaridel/providers/auth_provider.dart';
+import 'package:hrms_plaridel/core/api/user_facing_api_error.dart';
 
 typedef _LocatorHistoryStep = ({
   String title,
@@ -181,7 +183,7 @@ class _AdminLocatorManagementScreenState
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Locator & Pass Management',
+          'Locator Slip Management',
           style: TextStyle(
             color: _headingColor(context),
             fontSize: 22,
@@ -195,7 +197,8 @@ class _AdminLocatorManagementScreenState
         ),
         const SizedBox(height: 16),
         if (context.read<AuthProvider>().user?.role != 'mayor')
-          Align(
+          DtrMoreActionsAccess(builder: (context, allows) =>
+          !locatorMoreActionPermissions.keys.any(allows) ? const SizedBox.shrink() : Align(
             alignment: Alignment.centerRight,
             child: PopupMenuButton<_LocatorHeaderAction>(
               tooltip: 'More actions',
@@ -220,13 +223,14 @@ class _AdminLocatorManagementScreenState
                 }
               },
               itemBuilder: (context) => [
-                if (_locatorTypes.any(
+                if (allows('locator_file_allowed') && _locatorTypes.any(
                   (type) => type.isActive && type.adminCanFile,
                 ))
                   const PopupMenuItem<_LocatorHeaderAction>(
                     value: _LocatorHeaderAction.fileForEmployees,
                     child: Text('File for employees'),
                   ),
+                if (allows('locator_corrections_allowed'))
                 const PopupMenuItem<_LocatorHeaderAction>(
                   value: _LocatorHeaderAction.recordCorrection,
                   child: Row(
@@ -237,9 +241,10 @@ class _AdminLocatorManagementScreenState
                     ],
                   ),
                 ),
-                if (_locatorTypes.any((type) => type.isActive))
+                if (allows('locator_paper_allowed') && _locatorTypes.any((type) => type.isActive))
                   const PopupMenuItem<_LocatorHeaderAction>(value:_LocatorHeaderAction.recordApprovedPaper,
                     child:Text('Record approved paper locator')),
+                if (allows('locator_types_allowed'))
                 const PopupMenuItem<_LocatorHeaderAction>(
                   value: _LocatorHeaderAction.manageTypes,
                   child: Row(
@@ -252,7 +257,7 @@ class _AdminLocatorManagementScreenState
                 ),
               ],
             ),
-          ),
+          )),
         const SizedBox(height: 12),
         _buildFilterPanel(context),
 
@@ -950,6 +955,8 @@ class _AdminLocatorManagementScreenState
             item.monthEndReconciliationRequired,
         'service_month': item.serviceMonthLabel,
         'hr_remarks': item.hrRemarks,
+        'hr_reviewed_at': item.hrReviewedAt?.toIso8601String(),
+        'paper_approval_record': item.paperApprovalRecord,
         'dept_head_remarks': item.deptHeadRemarks,
         'retroactive_correction_reason': item.retroactiveCorrectionReason,
       },
@@ -2123,7 +2130,7 @@ class _AdminLocatorManagementScreenState
       });
     } catch (e) {
       if (!mounted || loadVersion != _loadVersion) return;
-      setState(() => _error = 'Failed to load locator requests: $e');
+      setState(() => _error = 'Failed to load locator requests. ${userFacingApiError(e)}');
     } finally {
       if (mounted && loadVersion == _loadVersion) {
         setState(() => _loading = false);
@@ -2193,7 +2200,7 @@ class _AdminLocatorManagementScreenState
       );
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Approve failed: $e');
+      setState(() => _error = 'Approve failed. ${userFacingApiError(e)}');
     }
   }
 
@@ -2222,7 +2229,7 @@ class _AdminLocatorManagementScreenState
       );
     } catch (error) {
       if (!mounted) return;
-      setState(() => _error = 'Revoke failed: $error');
+      setState(() => _error = 'Revoke failed. ${userFacingApiError(error)}');
     }
   }
 
@@ -2368,7 +2375,7 @@ class _AdminLocatorManagementScreenState
       _showLocatorSnack('Locator correction recorded and approved.');
     } catch (error) {
       if (!mounted) return;
-      setState(() => _error = 'Correction failed: $error');
+      setState(() => _error = 'Correction failed. ${userFacingApiError(error)}');
     }
   }
 
@@ -2477,7 +2484,7 @@ class _AdminLocatorManagementScreenState
       _showLocatorSnack('Request rejected.');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Reject failed: $e');
+      setState(() => _error = 'Reject failed. ${userFacingApiError(e)}');
     }
   }
 

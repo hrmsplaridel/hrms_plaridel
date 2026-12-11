@@ -5,12 +5,15 @@ import 'package:provider/provider.dart';
 import 'package:hrms_plaridel/core/api/client.dart';
 import 'package:hrms_plaridel/features/dtr/dtr_provider.dart';
 import 'package:hrms_plaridel/features/dtr/reports/presentation/pages/dtr_reports.dart';
+import 'package:hrms_plaridel/features/dtr/reports/presentation/widgets/dtr_report_summary_card.dart';
 
 void main() {
   late DateTime month;
   late DateTime monthEnd;
   late List<Map<String, dynamic>> overrides;
   late Set<int> omittedDays;
+  late String employmentStatus;
+  final requests = <RequestOptions>[];
 
   String dateKey(DateTime date) => date.toIso8601String().split('T').first;
   DateTime firstWeekday(int weekday) => List.generate(
@@ -24,11 +27,14 @@ void main() {
     monthEnd = DateTime(today.year, today.month + 1, 0);
     overrides = [];
     omittedDays = {};
+    employmentStatus = 'active';
+    requests.clear();
     ApiClient.instance.init();
     ApiClient.instance.dio.interceptors.clear();
     ApiClient.instance.dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
+          requests.add(options);
           dynamic data;
           switch (options.path) {
             case '/api/dtr-daily-summary/report-years':
@@ -43,8 +49,8 @@ void main() {
                   'id': 'employee',
                   'full_name': 'Test Employee',
                   'employee_number': 1,
-                  'is_active': true,
-                  'employment_status': 'active',
+                  'is_active': employmentStatus == 'active',
+                  'employment_status': employmentStatus,
                 },
               ];
             case '/api/assignments':
@@ -52,7 +58,9 @@ void main() {
                 {
                   'id': 'assignment',
                   'effective_from': dateKey(month),
-                  'effective_to': dateKey(monthEnd),
+                  'effective_to': employmentStatus == 'inactive'
+                      ? null
+                      : dateKey(monthEnd),
                   'working_days': [1, 2, 3, 4, 5],
                   'start_time': '08:00:00',
                   'end_time': '17:00:00',
@@ -131,16 +139,23 @@ void main() {
 
   tearDown(() => ApiClient.instance.dio.interceptors.clear());
 
-  Future<void> openReport(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1800, 1200);
+  Future<void> openReport(
+    WidgetTester tester, {
+    double width = 1800,
+    Brightness brightness = Brightness.light,
+  }) async {
+    tester.view.physicalSize = Size(width, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       ChangeNotifierProvider(
         create: (_) => DtrProvider(),
-        child: const MaterialApp(
-          home: Scaffold(body: SingleChildScrollView(child: DtrReports())),
+        child: MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: const Scaffold(
+            body: SingleChildScrollView(child: DtrReports()),
+          ),
         ),
       ),
     );
@@ -150,6 +165,7 @@ void main() {
   }
 
   void expectOfficialActions(WidgetTester tester, {required bool enabled}) {
+    expect(find.text('Last day of service is missing'), findsNothing);
     expect(
       tester
               .widget<OutlinedButton>(
@@ -172,6 +188,42 @@ void main() {
       find.text('Official report unavailable'),
       enabled ? findsNothing : findsOneWidget,
     );
+  }
+
+  for (final width in [360.0, 768.0, 1280.0]) {
+    for (final brightness in Brightness.values) {
+      testWidgets('inactive employment warning explains the next step at '
+          '$width in $brightness', (tester) async {
+        employmentStatus = 'inactive';
+        await openReport(tester, width: width, brightness: brightness);
+
+        expect(find.text('Last day of service is missing'), findsOneWidget);
+        expect(
+          find.text(
+            "Update this employee's service dates in Employees to finalize their DTR.",
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Missing days are not counted as absences.'),
+          findsOneWidget,
+        );
+        expect(find.byIcon(Icons.warning_amber_rounded), findsWidgets);
+        expect(find.textContaining('assignment is still open'), findsNothing);
+
+        await tester.ensureVisible(find.text('Details'));
+        await tester.tap(find.text('Details'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('assignment is still open'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        final summary = tester.widget<DtrReportSummaryCard>(
+          find.byType(DtrReportSummaryCard),
+        );
+        expect(summary.hideCounts, isTrue);
+        expect(summary.actionsEnabled, isFalse);
+      });
+    }
   }
 
   testWidgets(
@@ -222,4 +274,56 @@ void main() {
     await openReport(tester);
     expectOfficialActions(tester, enabled: false);
   });
+  testWidgets(
+    'day filters update locally and reset reloads the current period',
+    (tester) async {
+      await openReport(tester);
+      final initialRequests = requests.length;
+      Finder dayFilter(String prefix) => find.byWidgetPredicate(
+        (widget) =>
+            widget is DropdownButton<int> &&
+            widget.items!.any(
+              (item) =>
+                  item.child is Text &&
+                  ((item.child as Text).data ?? '').startsWith(prefix),
+            ),
+      );
+      tester.widget<DropdownButton<int>>(dayFilter('From day ')).onChanged!(5);
+      await tester.pumpAndSettle();
+      tester.widget<DropdownButton<int>>(dayFilter('To day ')).onChanged!(7);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<int>>(dayFilter('From day ')).value,
+        5,
+      );
+      expect(tester.widget<DropdownButton<int>>(dayFilter('To day ')).value, 7);
+      expect(requests.length, initialRequests);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'RESET'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<int>>(dayFilter('From day ')).value,
+        1,
+      );
+      expect(
+        tester.widget<DropdownButton<int>>(dayFilter('To day ')).value,
+        monthEnd.day,
+      );
+      final employeeRequest = requests.lastWhere(
+        (r) => r.path == '/api/employees',
+      );
+      expect(employeeRequest.queryParameters['status'], 'Active');
+      expect(employeeRequest.queryParameters['start_date'], dateKey(month));
+      expect(employeeRequest.queryParameters['end_date'], dateKey(monthEnd));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final width in [360.0, 420.0, 768.0]) {
+    testWidgets('report lays out without overflow at width $width', (
+      tester,
+    ) async {
+      await openReport(tester, width: width);
+      expect(find.text('Test Employee'), findsWidgets);
+    });
+  }
 }

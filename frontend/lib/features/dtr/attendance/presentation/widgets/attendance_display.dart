@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:hrms_plaridel/features/dtr/attendance/models/time_record.dart';
 import 'package:hrms_plaridel/core/theme/app_theme.dart';
+import 'package:hrms_plaridel/features/dtr/reports/data/official_time.dart';
 
 /// Attendance display helpers shared by admin DTR Time Logs and employee My Attendance.
 
@@ -28,25 +29,48 @@ String getAttendanceRemark(TimeRecord r) {
       r.timeOut != null;
   if (!hasAnyLog) return 'Absent';
   if (r.status == 'invalid') return 'Invalid Log';
-  final hasAllFour =
-      r.timeIn != null &&
-      r.breakOut != null &&
-      r.breakIn != null &&
-      r.timeOut != null;
-  final complete = switch (r.shiftPunchMode) {
-    'single_session' =>
-      (r.timeIn ?? r.breakIn) != null && (r.timeOut ?? r.breakOut) != null,
-    'am_only' => r.timeIn != null && r.breakOut != null,
-    'pm_only' => r.breakIn != null && r.timeOut != null,
-    _ => hasAllFour,
-  };
-  if (!complete) return 'Incomplete';
+  if (!isShiftPunchComplete(r)) return 'Incomplete';
   final late = (r.lateMinutes ?? 0) > 0;
   final under = (r.undertimeMinutes ?? 0) > 0;
   if (late && under) return 'Late + Undertime';
   if (late) return 'Late';
   if (under) return 'Undertime';
   return 'On Time';
+}
+
+/// Whether every punch the record's shift requires is present.
+bool isShiftPunchComplete(TimeRecord r) => switch (r.shiftPunchMode) {
+  'single_session' =>
+    (r.timeIn ?? r.breakIn) != null && (r.timeOut ?? r.breakOut) != null,
+  'am_only' => r.timeIn != null && r.breakOut != null,
+  'pm_only' => r.breakIn != null && r.timeOut != null,
+  _ =>
+    r.timeIn != null &&
+        r.breakOut != null &&
+        r.breakIn != null &&
+        r.timeOut != null,
+};
+
+/// One-line punch summary for today's attendance card, showing only the
+/// punches the shift uses. Null when no punch has been recorded yet.
+String? todayPunchSummary(TimeRecord r) {
+  if (r.timeIn == null &&
+      r.breakOut == null &&
+      r.breakIn == null &&
+      r.timeOut == null) {
+    return null;
+  }
+  String t(DateTime? dt) => formatOfficialPhilippineTime(dt);
+  return switch (r.shiftPunchMode) {
+    'pm_only' => 'PM In: ${t(r.breakIn)}  PM Out: ${t(r.timeOut)}',
+    'am_only' => 'AM In: ${t(r.timeIn)}  AM Out: ${t(r.breakOut)}',
+    'single_session' =>
+      'In: ${t(r.timeIn ?? r.breakIn)}  Out: ${t(r.timeOut ?? r.breakOut)}',
+    _ =>
+      r.timeIn != null
+          ? 'AM In: ${t(r.timeIn)}  AM Out: ${t(r.breakOut)}  PM In: ${t(r.breakIn)}  PM Out: ${t(r.timeOut)}'
+          : 'AM: Absent  PM In: ${t(r.breakIn)}  PM Out: ${t(r.timeOut)}',
+  };
 }
 
 String normalizeAttendanceRemark(String remark) {

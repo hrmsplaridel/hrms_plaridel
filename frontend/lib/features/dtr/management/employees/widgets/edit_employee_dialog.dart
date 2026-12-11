@@ -153,7 +153,7 @@ class _EditEmployeeDialogState extends State<_EditEmployeeDialog> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('Push to device failed: $e')));
+        ).showSnackBar(SnackBar(content: Text('Push to device failed. ${userFacingApiError(e)}')));
       }
     } finally {
       if (mounted) setState(() => _pushingToDevice = false);
@@ -828,13 +828,24 @@ class _EditEmployeeDialogState extends State<_EditEmployeeDialog> {
             initialValue: _employmentStatus,
             decoration: _inputDecoration('Employment Status'),
             items: [
-              'active',
+              if (!_requiresSeparationDate(_profile.employmentStatus)) 'active',
               if (_profile.employmentStatus == 'inactive') 'inactive',
-              'resigned',
-              'retired',
-              'terminated',
-            ].map((o) => DropdownMenuItem(value: o, child: Text(o))).toList(),
-            onChanged: (v) => setState(() {
+              for (final reason
+                  in EmploymentStatusCatalog.selectableSeparationReasons(
+                    keep: _profile.employmentStatus,
+                  ))
+                reason.code,
+            ].map((o) => DropdownMenuItem(
+              value: o,
+              child: Text(_employmentStatusLabel(o)),
+            )).toList(),
+            // A final reason (e.g. Deceased) cannot be changed.
+            onChanged: _requiresSeparationDate(_profile.employmentStatus) &&
+                    !EmploymentStatusCatalog.allowsReturn(
+                      _profile.employmentStatus,
+                    )
+                ? null
+                : (v) => setState(() {
               _employmentStatus = v ?? 'active';
               if (_employmentStatus == 'inactive') {
                 _leaveCreditEligible = false;

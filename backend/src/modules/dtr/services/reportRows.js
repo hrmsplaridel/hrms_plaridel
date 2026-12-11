@@ -81,7 +81,8 @@ module.exports = function createDtrComponent({
         effectiveStatus,
         activeHolidayId,
         coverage,
-        shiftInfo
+        shiftInfo,
+        { breakOut: r.break_out, timeOut: r.time_out }
       );
       undertimeMinutes = await computeUndertimeMinutes(
         r.employee_id,

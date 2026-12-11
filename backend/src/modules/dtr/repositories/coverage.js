@@ -32,7 +32,8 @@ module.exports = function createDtrComponent({
       let cur = new Date(`${s}T00:00:00`);
       const end = new Date(`${e}T00:00:00`);
       while (cur <= end) {
-        const dStr = cur.toISOString().slice(0, 10);
+        // Build the local calendar date; toISOString() would shift it to UTC.
+        const dStr = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
         if (dStr >= startStr && dStr <= endStr) out.add(`${empId}|${dStr}`);
         cur.setDate(cur.getDate() + 1);
       }

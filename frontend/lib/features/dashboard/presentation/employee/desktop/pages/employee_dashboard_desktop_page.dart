@@ -40,6 +40,7 @@ import 'package:hrms_plaridel/features/dashboard/presentation/employee/shared/wi
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/shared/widgets/employee_dashboard_skeletons.dart';
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/shared/utils/employee_attendance_period.dart';
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/mobile/widgets/employee_attendance_mobile_list.dart';
+import 'package:hrms_plaridel/features/dashboard/presentation/employee/mobile/widgets/employee_attendance_month_calendar.dart';
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/mobile/widgets/employee_dashboard_mobile_shell.dart';
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/mobile/widgets/employee_summary_mobile_layout.dart';
 import 'package:hrms_plaridel/features/dashboard/presentation/employee/tutorial/employee_dashboard_tutorial.dart';
@@ -89,7 +90,7 @@ class _EmployeeDashboardState extends State<EmployeeDashboardDesktopPage>
     'Dashboard',
     'My Attendance',
     'My Leave',
-    'Locator Requests',
+    'My Locator Slips',
     'Training Reports',
     'Training Requirements',
     'DocuTracker',
@@ -1079,7 +1080,7 @@ class _EmployeeSidebar extends StatelessWidget {
         ),
         DashboardSidebarNavTile(
           icon: Icons.pin_drop_outlined,
-          label: 'Locator Requests',
+          label: 'My Locator Slips',
           selected: selectedIndex == 3,
           onTap: () => onTap(3),
         ),
@@ -1437,14 +1438,8 @@ class _BiometricAttendanceCard extends StatelessWidget {
         final isHoliday =
             record != null &&
             (record.status == 'holiday' || record.holidayId != null);
-        final hasAmIn = record != null && record.timeIn != null;
-        final hasAmOut = record != null && record.breakOut != null;
-        final hasPmIn = record != null && record.breakIn != null;
-        final hasPmOut = record != null && record.timeOut != null;
-        final isAfternoonOnly = hasPmIn && !hasAmIn;
-        final isComplete =
-            (hasAmIn && hasAmOut && hasPmIn && hasPmOut) ||
-            (isAfternoonOnly && hasPmOut);
+        final isComplete = record != null && isShiftPunchComplete(record);
+        final punchSummary = record == null ? null : todayPunchSummary(record);
         final latestPunch =
             record?.timeOut ??
             record?.breakIn ??
@@ -1506,13 +1501,10 @@ class _BiometricAttendanceCard extends StatelessWidget {
                   height: 1.35,
                 ),
               ),
-              if (record != null &&
-                  (record.timeIn != null || record.breakIn != null)) ...[
+              if (record != null && punchSummary != null) ...[
                 const SizedBox(height: 6),
                 Text(
-                  record.timeIn != null
-                      ? 'AM In: ${_formatTime(record.timeIn)}  AM Out: ${_formatTime(record.breakOut)}  PM In: ${_formatTime(record.breakIn)}  PM Out: ${_formatTime(record.timeOut)}'
-                      : 'AM: Absent  PM In: ${_formatTime(record.breakIn)}  PM Out: ${_formatTime(record.timeOut)}',
+                  punchSummary,
                   style: TextStyle(
                     color: AppTheme.dashTextSecondaryOf(context),
                     fontSize: detailFontSize,
@@ -2934,8 +2926,7 @@ class _EmployeeAttendanceContentState extends State<EmployeeAttendanceContent>
   }
 
   Widget _buildMobileMonthCalendar() {
-    // The calendar is a date picker for Day mode. Today already has a fixed
-    // date, while Monthly shows the whole period without requiring a day grid.
+    // Day mode retains its date picker; Monthly has a separate status calendar.
     if (_mobileAttendanceMode != 'day') {
       return const SizedBox.shrink();
     }
@@ -3051,6 +3042,33 @@ class _EmployeeAttendanceContentState extends State<EmployeeAttendanceContent>
       viewMode: _attendanceView,
       formatDate: _formatDate,
       formatTime: _formatTimeWithLocator,
+    );
+  }
+
+  void _showAttendanceMonth(DateTime month) {
+    setState(() {
+      _selectedYear = month.year;
+      _selectedMonth = month.month;
+      _selectedDay = null;
+      _mobileAttendanceMode = 'monthly';
+    });
+    unawaited(_load());
+  }
+
+  Widget _buildMobileMonthlyAttendance(List<TimeRecord> records) {
+    final months = [
+      for (final year in (_availableAttendanceYears.toList()..sort()))
+        for (final month in selectableEmployeeAttendanceMonths(year, _todayDateOnly))
+          DateTime(year, month),
+    ];
+    final index = months.indexWhere((date) => date.year == _selectedYear && date.month == _selectedMonth);
+    return EmployeeAttendanceMonthCalendar(
+      year: _selectedYear, month: _selectedMonth, officialDate: _todayDateOnly,
+      records: records, viewMode: _attendanceView, formatDate: _formatDate,
+      formatTime: _formatTimeWithLocator,
+      onPreviousMonth: index > 0 ? () => _showAttendanceMonth(months[index - 1]) : null,
+      onNextMonth: index >= 0 && index < months.length - 1 ? () => _showAttendanceMonth(months[index + 1]) : null,
+      onCurrentMonth: () => _showAttendanceMonth(DateTime(_todayDateOnly.year, _todayDateOnly.month)),
     );
   }
 
@@ -3437,28 +3455,23 @@ class _EmployeeAttendanceContentState extends State<EmployeeAttendanceContent>
             dtr.employeeAttendanceError == null &&
             dtr.employeeAttendanceHasResult &&
             visibleRecords.isEmpty)
-          Container(
+          LayoutBuilder(
             key: widget.recordsKey,
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: AppTheme.dashPanelOf(context),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.dashHairlineOf(context)),
-            ),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'No time records for the selected period.',
-                    style: TextStyle(
-                      color: AppTheme.dashTextPrimaryOf(context),
-                      fontSize: 14,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 600 && _selectedDay == null) {
+                return _buildMobileMonthlyAttendance(visibleRecords);
+              }
+              return Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: AppTheme.dashPanelOf(context),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.dashHairlineOf(context)),
+                ),
+                child: Center(child: Text('No time records for the selected period.',
+                  style: TextStyle(color: AppTheme.dashTextPrimaryOf(context), fontSize: 14))),
+              );
+            },
           ),
         if (!dtr.employeeAttendanceLoading &&
             dtr.employeeAttendanceHasResult &&
@@ -3467,6 +3480,7 @@ class _EmployeeAttendanceContentState extends State<EmployeeAttendanceContent>
             key: widget.recordsKey,
             builder: (context, constraints) {
               if (constraints.maxWidth < 600) {
+                if (_selectedDay == null) return _buildMobileMonthlyAttendance(visibleRecords);
                 return _buildMobileAttendanceList(visibleRecords);
               }
 

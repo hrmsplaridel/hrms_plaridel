@@ -35,6 +35,29 @@ $$ LANGUAGE plpgsql;
 -- =========================================
 -- USERS / EMPLOYEES
 -- =========================================
+-- Employment statuses: active/inactive plus admin-managed separation reasons.
+CREATE TABLE IF NOT EXISTS employment_statuses (
+  code TEXT PRIMARY KEY CHECK (code ~ '^[a-z][a-z0-9_]{1,39}$'),
+  label TEXT NOT NULL CHECK (char_length(btrim(label)) BETWEEN 2 AND 60),
+  kind TEXT NOT NULL CHECK (kind IN ('active', 'inactive', 'separation')),
+  allows_return BOOLEAN NOT NULL DEFAULT true,
+  is_enabled BOOLEAN NOT NULL DEFAULT true,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS employment_statuses_label_key
+  ON employment_statuses (lower(btrim(label)));
+INSERT INTO employment_statuses (code, label, kind, allows_return, sort_order) VALUES
+  ('active', 'Active', 'active', true, 0),
+  ('inactive', 'Inactive', 'inactive', true, 1),
+  ('resigned', 'Resigned', 'separation', true, 10),
+  ('retired', 'Retired', 'separation', true, 20),
+  ('terminated', 'Terminated', 'separation', true, 30),
+  ('deceased', 'Deceased', 'separation', false, 40),
+  ('contract_expired', 'Contract expired', 'separation', true, 50)
+ON CONFLICT (code) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS users (
   attendance_tracking_start_date DATE,
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -69,7 +92,7 @@ CREATE TABLE IF NOT EXISTS users (
   salary_grade TEXT,
   date_hired DATE,
   employment_status TEXT DEFAULT 'active'
-    CHECK (employment_status IN ('active', 'inactive', 'resigned', 'retired', 'terminated')),
+    CONSTRAINT users_employment_status_fkey REFERENCES employment_statuses(code),
   leave_credit_eligible BOOLEAN NOT NULL DEFAULT true,
   separation_date DATE,
   leave_credit_eligible_until DATE,
@@ -124,6 +147,34 @@ DROP TRIGGER IF EXISTS trg_users_jo_cos_credit_default ON users;
 CREATE TRIGGER trg_users_jo_cos_credit_default BEFORE INSERT OR UPDATE OF employment_type ON users
   FOR EACH ROW EXECUTE FUNCTION apply_jo_cos_credit_default();
 
+-- Effective-dated return to service and preserved completed service periods.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_service_return_date DATE;
+
+CREATE TABLE IF NOT EXISTS employee_service_returns (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  employee_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  service_started_on DATE NOT NULL,
+  separated_on DATE NOT NULL,
+  returned_on DATE NOT NULL,
+  prior_employment_status TEXT NOT NULL
+    CONSTRAINT employee_service_returns_prior_employment_status_fkey REFERENCES employment_statuses(code),
+  leave_credit_eligible BOOLEAN NOT NULL,
+  reason TEXT NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 5 AND 2000),
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT employee_service_returns_dates_check
+    CHECK (service_started_on <= separated_on AND separated_on < returned_on),
+  CONSTRAINT employee_service_returns_employee_date_key UNIQUE (employee_id, returned_on)
+);
+
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_service_return_dates_check;
+ALTER TABLE users ADD CONSTRAINT users_service_return_dates_check CHECK (
+  last_service_return_date IS NULL OR (
+    (date_hired IS NULL OR last_service_return_date >= date_hired)
+    AND (separation_date IS NULL OR separation_date >= last_service_return_date)
+  )
+);
+
 CREATE TABLE IF NOT EXISTS account_creation_access (
   admin_user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   allowed BOOLEAN NOT NULL,
@@ -139,6 +190,17 @@ CREATE TABLE IF NOT EXISTS dtr_admin_access (
   leave_allowed BOOLEAN NOT NULL DEFAULT false,
   approvals_allowed BOOLEAN NOT NULL DEFAULT false,
   locator_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_paper_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_types_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_ledger_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_card_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_balances_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_month_end_allowed BOOLEAN NOT NULL DEFAULT false,
+  leave_year_end_allowed BOOLEAN NOT NULL DEFAULT false,
+  locator_file_allowed BOOLEAN NOT NULL DEFAULT false,
+  locator_corrections_allowed BOOLEAN NOT NULL DEFAULT false,
+  locator_paper_allowed BOOLEAN NOT NULL DEFAULT false,
+  locator_types_allowed BOOLEAN NOT NULL DEFAULT false,
   updated_by UUID REFERENCES users(id),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -356,6 +418,10 @@ CREATE TABLE IF NOT EXISTS shifts (
     CONSTRAINT shifts_grace_period_range_check
     CHECK (grace_period_minutes BETWEEN 0 AND 240),
 
+  flexi_latest_start TIME
+    CONSTRAINT shifts_flexi_latest_start_check
+    CHECK (flexi_latest_start IS NULL OR flexi_latest_start > start_time),
+
   working_days INT[] NOT NULL DEFAULT ARRAY[1,2,3,4,5]
     CONSTRAINT shifts_working_days_check
     CHECK (public.is_valid_shift_working_days(working_days)),
@@ -367,6 +433,7 @@ CREATE TABLE IF NOT EXISTS shifts (
 
 COMMENT ON COLUMN shifts.working_days IS 'ISO weekday: 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 7=Sun';
 COMMENT ON COLUMN shifts.punch_mode IS 'Attendance punch interpretation: auto, full_day, am_only, pm_only, or single_session.';
+COMMENT ON COLUMN shifts.flexi_latest_start IS 'Flexi-time: latest allowed arrival. NULL = fixed shift. Expected time-out moves with arrival.';
 
 -- =========================================
 -- ATTENDANCE POLICIES
@@ -473,15 +540,23 @@ CREATE TABLE IF NOT EXISTS employee_schedule_overrides (
   employee_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   schedule_date DATE NOT NULL,
   is_working_day BOOLEAN NOT NULL,
+  shift_id UUID REFERENCES shifts(id) ON DELETE RESTRICT,
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT employee_schedule_overrides_employee_date_key
-    UNIQUE (employee_id, schedule_date)
+    UNIQUE (employee_id, schedule_date),
+  CONSTRAINT employee_schedule_overrides_roster_working_day_check
+    CHECK (shift_id IS NULL OR is_working_day = true)
 );
 
 CREATE INDEX IF NOT EXISTS idx_employee_schedule_overrides_date_employee
   ON employee_schedule_overrides (schedule_date, employee_id);
+CREATE INDEX IF NOT EXISTS idx_employee_schedule_overrides_shift_id
+  ON employee_schedule_overrides (shift_id)
+  WHERE shift_id IS NOT NULL;
+COMMENT ON COLUMN employee_schedule_overrides.shift_id IS
+  'Duty roster shift for this date; NULL uses the assignment''s regular shift.';
 
 -- Effective-dated delegates who may review alongside the official Department
 -- Head. The primary reviewer is always resolved from the assignment history.
@@ -1317,6 +1392,9 @@ CREATE TABLE IF NOT EXISTS leave_month_end_notification_state (
 CREATE UNIQUE INDEX IF NOT EXISTS user_notifications_month_end_failure_idx
   ON user_notifications(user_id, (metadata->>'service_month'))
   WHERE type = 'leave_month_end_failed';
+CREATE UNIQUE INDEX IF NOT EXISTS user_notifications_attendance_alert_idx
+  ON user_notifications (user_id, (metadata->>'attendance_date'))
+  WHERE type = 'attendance_alert';
 
 CREATE TABLE IF NOT EXISTS user_push_tokens (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -22000,5 +22078,33 @@ $$;
 
 COMMENT ON FUNCTION public.rsp_storage_path_allowed(text) IS
   'True if storage object path belongs to a recruitment application (preview/download via HRMS API).';
+
+-- Signature image encryption envelopes, integrity receipts and one-use confirmations.
+ALTER TABLE docutracker_signature_assets
+  DROP CONSTRAINT IF EXISTS docutracker_signature_assets_image_bytes_check;
+ALTER TABLE docutracker_signature_assets
+  ADD CONSTRAINT docutracker_signature_assets_image_bytes_check
+  CHECK (octet_length(image_bytes) BETWEEN 1 AND 2098176);
+
+CREATE TABLE IF NOT EXISTS signature_integrity_receipts (
+  subject_key TEXT PRIMARY KEY CHECK (subject_key ~ '^[a-f0-9]{64}$'),
+  sealed_manifest JSONB NOT NULL CHECK (jsonb_typeof(sealed_manifest)='object'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION prevent_signature_receipt_mutation() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Signature integrity receipts are append-only';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS signature_receipts_immutable ON signature_integrity_receipts;
+CREATE TRIGGER signature_receipts_immutable BEFORE UPDATE OR DELETE ON signature_integrity_receipts
+  FOR EACH ROW EXECUTE FUNCTION prevent_signature_receipt_mutation();
+
+CREATE TABLE IF NOT EXISTS signature_authorization_uses (
+  authorization_id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 COMMIT;

@@ -112,3 +112,9 @@ docs/docutracker-manuscript/
 /manuscript_screenshots/
 /UNITY_PILLAR_Docutracker_*.docx
 .codex_build/
+
+# Local signature key material must never be committed.
+backend/.signature-security-keys.json
+
+# Local Claude Code project skills (not shared via git)
+.claude/skills/

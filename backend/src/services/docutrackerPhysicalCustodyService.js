@@ -125,7 +125,7 @@ function validateReceiveRequest(body) {
 }
 
 function workflowError(error) {
-  if (error?.status) return error;
+  if (error?.status || error?.statusCode === 428) return error;
   if (error?.code === 'VALIDATION') return fail(409, error.message);
   if (error?.code === 'FORBIDDEN') return fail(403, error.message);
   if (error?.code === 'NOT_FOUND') return fail(404, error.message);

@@ -1,4 +1,6 @@
 'use strict';
+// node-pg returns DATE columns as Date objects; dateOnly reads either form.
+const { dateOnly } = require('../../../services/holidayOverlay');
 module.exports = function createLeaveComponent({
   expandNonRecurringToWindow,
   expandRecurringToWindow,
@@ -22,8 +24,8 @@ module.exports = function createLeaveComponent({
         [startStr, endStr],
       );
       for (const row of nonRec.rows) {
-        const df = String(row.date_from).split('T')[0].slice(0, 10);
-        const dt = String(row.date_to).split('T')[0].slice(0, 10);
+        const df = dateOnly(row.date_from);
+        const dt = dateOnly(row.date_to);
         for (const ds of expandNonRecurringToWindow(df, dt, startStr, endStr)) {
           holidayDates.add(ds);
         }
@@ -35,8 +37,8 @@ module.exports = function createLeaveComponent({
          AND holiday_type IN ('regular', 'special', 'local')`,
       );
       for (const row of rec.rows) {
-        const df = String(row.date_from).split('T')[0].slice(0, 10);
-        const dt = String(row.date_to).split('T')[0].slice(0, 10);
+        const df = dateOnly(row.date_from);
+        const dt = dateOnly(row.date_to);
         for (const ds of expandRecurringToWindow(df, dt, startStr, endStr)) {
           holidayDates.add(ds);
         }

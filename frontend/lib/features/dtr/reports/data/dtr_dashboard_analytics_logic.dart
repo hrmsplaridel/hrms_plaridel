@@ -18,6 +18,9 @@ bool _isLate(TimeRecord r) {
   return false;
 }
 
+/// PM-only shifts clock in with PM In, so either arrival punch counts.
+bool _hasArrival(TimeRecord r) => r.timeIn != null || r.breakIn != null;
+
 bool _isExplicitAbsent(TimeRecord r) =>
     (r.status ?? '').toLowerCase() == 'absent';
 
@@ -126,7 +129,7 @@ DtrDashboardAnalyticsSnapshot computeDashboardAnalytics({
         absentByDay[i]++;
       } else if (_isLate(r)) {
         lateByDay[i]++;
-      } else if (r.timeIn != null && st != 'on_leave') {
+      } else if (_hasArrival(r) && st != 'on_leave') {
         presentByDay[i]++;
       }
       if (!_isExplicitAbsent(r) && _hasUndertime(r)) {
@@ -164,7 +167,7 @@ DtrDashboardAnalyticsSnapshot computeDashboardAnalytics({
   for (final r in sortedRecent.take(20)) {
     recentRows.add(
       DtrRecentActivityRow(
-        employeeName: (r.employeeName ?? '—').trim().isEmpty
+        employeeName: (r.employeeName ?? '').trim().isEmpty
             ? '—'
             : r.employeeName!.trim(),
         department: userIdToDepartment[r.userId]?.trim() ?? '—',
@@ -216,7 +219,7 @@ String _statusLabel(TimeRecord r) {
   }
   if (s == 'holiday') return r.holidayName ?? 'Holiday';
   if (s == 'late' || _isLate(r)) return 'Late';
-  if (r.timeIn == null) {
+  if (!_hasArrival(r)) {
     if (s == 'absent') return 'Absent';
     return '—';
   }

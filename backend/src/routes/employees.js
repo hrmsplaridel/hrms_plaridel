@@ -2,25 +2,30 @@ const express = require('express');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const { pool } = require('../config/db');
+const { returnEmployeeToService } = require('../services/employeeReturnToService');
 const { leaveCardEligibilitySql } = require('../services/leaveCardEligibility');
 const { leaveCreditAdjustmentEligibilitySql } = require('../services/leaveCreditAdjustmentEligibility');
 const { authMiddleware } = require('../middleware/auth');
 const { requireAdmin, requireAdminOrSuperAdmin } = require('../middleware/rbac');
 const { requireAccountCreationAccess } = require('../middleware/accountCreationAccess');
-const { requireDtrFeatureIfAdmin } = require('../middleware/dtrAccess');
+const { loadDtrAccess, requireDtrFeatureIfAdmin } = require('../middleware/dtrAccess');
 const { sendSmtpMail, isSmtpConfigured } = require('../utils/smtpMail');
 const {
   normalizeEmploymentStatus,
   accountIsActiveForEmploymentStatus,
   leaveCreditEligibleForEmploymentStatus,
+  isSeparationEmploymentStatus,
 } = require('../utils/employeeStatus');
+const {
+  EmploymentStatusError,
+  findSelectableEmploymentStatus,
+} = require('../services/employmentStatuses');
 const {
   validateCreateEmployeePayload,
   validateUpdateEmployeePayload,
   EmployeeProfileValidationError,
   validateEmploymentType,
   validateEmployeeSeparationDates,
-  SEPARATION_EMPLOYMENT_STATUSES,
 } = require('../utils/employeeAccountValidation');
 const {
   EmployeeSetupValidationError,
@@ -398,8 +403,16 @@ function resolveEmployeeOrderBy(sortRaw, orderRaw) {
   return `${col} ${dir} NULLS LAST, u.id ASC`;
 }
 
-function employeeRowsForRequester(rows, requester) {
-  const privileged = ['admin', 'hr', 'supervisor', 'super_admin'].includes(requester?.role);
+async function canReadPrivateEmployeeFields(requester) {
+  if (requester?.role === 'admin') {
+    const access = await loadDtrAccess(requester.id, pool);
+    return access?.employees_allowed === true;
+  }
+  return ['hr', 'supervisor', 'super_admin'].includes(requester?.role);
+}
+
+async function employeeRowsForRequester(rows, requester) {
+  const privileged = await canReadPrivateEmployeeFields(requester);
   if (privileged) return rows;
   return rows.map((row) => ({
     id: row.id,
@@ -445,7 +458,7 @@ router.get('/', protect, async (req, res) => {
           [ids]
         );
         const rows = result.rows.map(mapEmployeeListRow);
-        return res.json(employeeRowsForRequester(rows, req.user));
+        return res.json(await employeeRowsForRequester(rows, req.user));
       }
     }
 
@@ -511,7 +524,7 @@ router.get('/', protect, async (req, res) => {
       dataParams
     );
 
-    const rows = employeeRowsForRequester(result.rows.map(mapEmployeeListRow), req.user);
+    const rows = await employeeRowsForRequester(result.rows.map(mapEmployeeListRow), req.user);
     if (usePaging) {
       return res.json({ employees: rows, total });
     }
@@ -695,7 +708,20 @@ router.post('/bulk-status', protect, requireAdmin, requireDtrFeatureIfAdmin('emp
   }
 });
 
-// GET /api/employees/:id - get one employee (matches profiles + list row department/position)
+// POST /api/employees/:id/return-to-service - begin a new service period.
+router.post('/:id/return-to-service', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_allowed'), async (req, res) => {
+  try {
+    const employee = await returnEmployeeToService(pool, {
+      employeeId: req.params.id, actorId: req.user.id, payload: req.body,
+    });
+    res.json(employee);
+  } catch (error) {
+    if (!error.statusCode) console.error('[employees return-to-service]', error);
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not return employee to service.' });
+  }
+});
+
+// GET /api/employees/:id/details - profile, assignments, credits and service history.
 router.get('/:id/details', protect, requireAdminOrSuperAdmin,
   requireDtrFeatureIfAdmin('employees_allowed'), async (req, res) => {
   try {
@@ -737,7 +763,11 @@ router.get('/:id/details', protect, requireAdminOrSuperAdmin,
        WHERE lb.user_id = $1::uuid
          AND (lb.leave_type IN ('vacationLeave', 'sickLeave') OR lt.balance_ledger_type = 'ownBalance')
        ORDER BY lb.leave_type`, [req.params.id]);
-    res.json({...mapEmployeeListRow(result.rows[0]), assignment_history: history.rows,
+    const returns = await pool.query(
+      `SELECT service_started_on::text, separated_on::text, returned_on::text,
+              prior_employment_status, leave_credit_eligible, reason, created_at
+       FROM employee_service_returns WHERE employee_id=$1::uuid ORDER BY returned_on DESC`, [req.params.id]);
+    res.json({...mapEmployeeListRow(result.rows[0]), service_return_history: returns.rows, assignment_history: history.rows,
       credit_balances: balances.rows});
   } catch (err) {
     console.error('[employees GET :id/details]', err);
@@ -765,8 +795,9 @@ router.get('/:id', protect, async (req, res) => {
     const r = result.rows[0];
     if (!r) return res.status(404).json({ error: 'Employee not found' });
 
-    const privileged = ['admin', 'hr', 'supervisor', 'super_admin'].includes(req.user?.role);
-    if (!privileged && String(req.user?.id) !== String(r.id)) {
+    const privileged = String(req.user?.id) === String(r.id) ||
+      await canReadPrivateEmployeeFields(req.user);
+    if (!privileged) {
       return res.json({
         id: r.id,
         full_name: r.full_name ?? 'Unknown',
@@ -816,6 +847,10 @@ router.get('/:id', protect, async (req, res) => {
 router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess, async (req, res) => {
   try {
     const { email, password, first_name, full_name, last_name, role = 'employee', middle_name, suffix, sex, date_of_birth, contact_number, address, civil_status, nationality, employment_type, salary_grade, date_hired, separation_date, employment_status, biometric_user_id, leave_credit_eligible, setup } = req.body;
+    // Check the status exists first so a mistyped reason is not reported as a date error.
+    if (employment_status !== undefined) {
+      await findSelectableEmploymentStatus(pool, employment_status);
+    }
     const validationError = validateCreateEmployeePayload(req.body);
     if (validationError) {
       return res.status(400).json({ error: validationError });
@@ -850,7 +885,7 @@ router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess
         boolField(leave_credit_eligible, true)
       );
     const leaveCreditEligibleUntil =
-      SEPARATION_EMPLOYMENT_STATUSES.has(normalizedEmploymentStatus) &&
+      isSeparationEmploymentStatus(normalizedEmploymentStatus) &&
       boolField(leave_credit_eligible, true)
         ? separation_date
         : null;
@@ -983,7 +1018,7 @@ router.post('/', protect, requireAdminOrSuperAdmin, requireAccountCreationAccess
       ...(skipAccountEmail ? {} : { temporary_password: temporaryPassword }),
     });
   } catch (err) {
-    if (err instanceof EmployeeSetupValidationError) {
+    if (err instanceof EmployeeSetupValidationError || err instanceof EmploymentStatusError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
     if (err.code === '22P02' || err.code === '23503') {
@@ -1041,7 +1076,8 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
       `SELECT biometric_user_id, employment_type, employment_status, date_hired::text AS date_hired,
               date_of_birth::text AS date_of_birth,
               separation_date::text AS separation_date,
-              leave_credit_eligible, leave_credit_eligible_until::text
+              leave_credit_eligible, leave_credit_eligible_until::text,
+              last_service_return_date::text AS last_service_return_date
        FROM users WHERE id = $1::uuid AND role <> 'super_admin'`,
       [id]
     );
@@ -1050,6 +1086,15 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     }
     const profileError = validateUpdateEmployeePayload(req.body, existingRes.rows[0]);
     if (profileError) return res.status(400).json({ error: profileError });
+    if (employment_status === 'active' && isSeparationEmploymentStatus(existingRes.rows[0].employment_status)) {
+      return res.status(409).json({ error: 'Use Return to service to reactivate a separated employee and preserve their service history.' });
+    }
+    if (typeof employment_status === 'string' && employment_status &&
+        employment_status !== existingRes.rows[0].employment_status) {
+      await findSelectableEmploymentStatus(pool, employment_status, {
+        currentCode: existingRes.rows[0].employment_status,
+      });
+    }
     const employmentTypeError = validateEmploymentType(employment_type, existingRes.rows[0].employment_type);
     if (employmentTypeError) return res.status(400).json({ error: employmentTypeError });
     const currentBioRaw = existingRes.rows[0].biometric_user_id;
@@ -1084,7 +1129,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     const suppliedSeparationDate = separation_date === null || separation_date === ''
       ? null
       : separation_date;
-    const effectiveSeparationDate = SEPARATION_EMPLOYMENT_STATUSES.has(
+    const effectiveSeparationDate = isSeparationEmploymentStatus(
       effectiveEmploymentStatus
     )
       ? (separation_date !== undefined
@@ -1098,6 +1143,10 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     });
     if (lifecycleError) {
       return res.status(400).json({ error: lifecycleError });
+    }
+    if (effectiveSeparationDate && existingRes.rows[0].last_service_return_date &&
+        effectiveSeparationDate < existingRes.rows[0].last_service_return_date) {
+      return res.status(400).json({ error: 'Separation date cannot be before the latest return to service.' });
     }
     const nonActiveEmploymentStatus =
       effectiveEmploymentStatus !== 'active';
@@ -1117,7 +1166,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
       existingRes.rows[0].leave_credit_eligible !== false ||
       Boolean(existingRes.rows[0].leave_credit_eligible_until);
     const effectiveLeaveCreditEligibleUntil =
-      SEPARATION_EMPLOYMENT_STATUSES.has(effectiveEmploymentStatus) &&
+      isSeparationEmploymentStatus(effectiveEmploymentStatus) &&
       (wasEligibleForAccrual || requestedLeaveCreditEligible)
         ? effectiveSeparationDate
         : null;
@@ -1179,7 +1228,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
         ) {
           continue;
         }
-        if (col === 'employment_status' && val && !['active', 'inactive', 'resigned', 'retired', 'terminated'].includes(val)) continue;
+        if (col === 'employment_status' && val && normalizeEmploymentStatus(val) !== val) continue;
         if (col === 'leave_credit_eligible') {
           updates.push(`${col} = $${i++}`);
           values.push(boolField(val, true));
@@ -1254,6 +1303,10 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
         nextIsActive: effectiveIsActive,
         nextEmploymentStatus: effectiveEmploymentStatus,
       });
+      if (effectiveEmploymentStatus === 'active' &&
+          isSeparationEmploymentStatus(accountTransition.previous?.employment_status)) {
+        throw new EmployeeProfileValidationError('Use Return to service to reactivate a separated employee.', 409);
+      }
       if (date_of_birth !== undefined || date_hired !== undefined) {
         // The account transition holds the target row lock. Re-read the merged
         // dates on this client so concurrent profile edits cannot invalidate
@@ -1280,7 +1333,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
 
       if (
         shouldUpdateSeparation &&
-        SEPARATION_EMPLOYMENT_STATUSES.has(effectiveEmploymentStatus)
+        isSeparationEmploymentStatus(effectiveEmploymentStatus)
       ) {
         await closeEmployeeAssignmentsForSeparation(
           client,
@@ -1314,7 +1367,7 @@ router.put('/:id', protect, requireAdmin, requireDtrFeatureIfAdmin('employees_al
     invalidateAttendancePolicyCache({ employeeId: id });
     res.json({ ...result.rows[0], updated_setup: updatedSetup });
   } catch (err) {
-    if (err instanceof EmployeeProfileValidationError) {
+    if (err instanceof EmployeeProfileValidationError || err instanceof EmploymentStatusError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
     if (err instanceof EmployeeAccountSecurityError) {

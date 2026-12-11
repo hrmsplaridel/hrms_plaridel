@@ -118,6 +118,8 @@ test('today endpoint returns the same corrected hours and preserves empty holida
       pool: { query: async () => ({ rows: [row] }) },
       todayInHrmsTimezone: () => '2026-11-08',
       loadHolidayOverlayMap: async () => new Map(),
+      getApprovedLocatorByDateInRange: async () => new Map(),
+      annotateLocatorReportRows: async () => {},
       resolveAttendanceHolidayOverlay: (r) => ({ status: r.status }),
       computeTotalHoursFromRecord: attendance.computeTotalHoursFromRecord,
       getAssignmentShiftForDate: async () => { assert.fail('saved shift must take priority'); },

@@ -1068,6 +1068,9 @@ async function recordPhysicalSignature(
         );
         transitioned = true;
       } catch (transitionErr) {
+        if (transitionErr?.statusCode === 428) {
+          throw transitionErr;
+        }
         const baseMsg =
           transitionErr?.message || `Unable to ${workflowAction} this document.`;
         throw serviceError(

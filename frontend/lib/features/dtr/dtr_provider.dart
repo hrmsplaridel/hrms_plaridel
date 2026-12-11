@@ -513,6 +513,14 @@ class DtrProvider extends ChangeNotifier {
   String? _error;
   String? get error => _error;
 
+  /// Record-fetch failures only; manual save errors use [error].
+  String? _timeRecordsError;
+  String? get timeRecordsError => _timeRecordsError;
+
+  /// Plain-language reason the dashboard summary failed to load; null when OK.
+  String? _summaryError;
+  String? get summaryError => _summaryError;
+
   bool _employeeAttendanceLoading = false;
   bool get employeeAttendanceLoading => _employeeAttendanceLoading;
 
@@ -632,10 +640,12 @@ class DtrProvider extends ChangeNotifier {
     _analyticsSnapshot = null;
     _analyticsDepartmentName = null;
     _summary = const DtrSummary();
+    _summaryError = null;
     _employees = [];
     _departments = [];
     _loading = false;
     _error = null;
+    _timeRecordsError = null;
     _employeeAttendanceLoading = false;
     _employeeAttendanceError = null;
     _employeeAttendanceHasResult = false;
@@ -730,8 +740,6 @@ class DtrProvider extends ChangeNotifier {
       return;
     }
     try {
-      _error = null;
-      _tableMissing = false;
       final c = await TimeRecordRepo.instance.fetchSummaryCounts();
       if (!_isCurrentAuthGeneration(authGeneration)) return;
       _summary = DtrSummary(
@@ -740,17 +748,14 @@ class DtrProvider extends ChangeNotifier {
         onLeaveToday: c.onLeaveToday,
         pendingApproval: c.pendingApproval,
       );
+      _summaryError = null;
       _summaryCache = _DtrCacheEntry<DtrSummary>(_summary, DateTime.now());
       notifyListeners();
     } catch (e) {
       if (!_isCurrentAuthGeneration(authGeneration)) return;
-      if (_isTableNotFoundError(e)) {
-        _tableMissing = true;
-        _error = null;
-        _summary = const DtrSummary();
-      } else {
-        _error = e.toString();
-      }
+      debugPrint('DTR summary load failed: $e');
+      _summary = const DtrSummary();
+      _summaryError = userFacingApiError(e);
       notifyListeners();
     }
   }
@@ -792,6 +797,7 @@ class DtrProvider extends ChangeNotifier {
     if (cached != null) {
       _tableMissing = false;
       _error = null;
+      _timeRecordsError = null;
       _filterStart = startDate;
       _filterEnd = endDate;
       _filterUserId = normalizedUserId;
@@ -807,6 +813,7 @@ class DtrProvider extends ChangeNotifier {
     if (!silent) {
       _loading = true;
       _error = null;
+      _timeRecordsError = null;
       notifyListeners();
     }
     try {
@@ -826,6 +833,8 @@ class DtrProvider extends ChangeNotifier {
       );
       if (!_isCurrentAuthGeneration(authGeneration)) return;
       _writeRecordsCache(cacheKey, page.items, total: page.total);
+      _error = null;
+      _timeRecordsError = null;
       _timeRecords = List<TimeRecord>.from(page.items);
       _timeRecordTotal = page.total;
       _timeRecordLimit = page.limit;
@@ -834,19 +843,25 @@ class DtrProvider extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       if (!_isCurrentAuthGeneration(authGeneration)) return;
+      debugPrint('Time Logs load failed: $e');
       if (_isTableNotFoundError(e)) {
         _tableMissing = true;
-        _error = null;
+        _error =
+            'Attendance records are unavailable. If this keeps happening, '
+            'contact your system administrator.';
         _timeRecords = [];
         _timeRecordTotal = 0;
       } else {
-        _error = isRateLimitError(e) ? userFacingApiError(e) : e.toString();
+        _error = userFacingApiError(e);
         final previous = isRateLimitError(e) ? _recordsCache[cacheKey] : null;
         _timeRecords = previous == null
-            ? [] : List<TimeRecord>.from(previous.value);
+            ? []
+            : List<TimeRecord>.from(previous.value);
         _timeRecordTotal = previous == null
-            ? 0 : (_recordTotalCache[cacheKey] ?? previous.value.length);
+            ? 0
+            : (_recordTotalCache[cacheKey] ?? previous.value.length);
       }
+      _timeRecordsError = _error;
       if (!silent) _loading = false;
       notifyListeners();
     }
@@ -1039,7 +1054,7 @@ class DtrProvider extends ChangeNotifier {
         : departmentDisplayName;
     if (_analyticsDepartmentName == v) return;
     _analyticsDepartmentName = v;
-    _recomputeAnalyticsSnapshot();
+    if (_analyticsSnapshot != null) _recomputeAnalyticsSnapshot();
     notifyListeners();
   }
 
@@ -1206,6 +1221,48 @@ class DtrProvider extends ChangeNotifier {
       return;
     }
     try {
+      final employees = await fetchEmployeeOptions(
+        departmentId: departmentId,
+        startDate: startDate,
+        endDate: endDate,
+        includePrivileged: includePrivileged,
+        forceRefresh: true,
+      );
+      if (!_isCurrentAuthGeneration(authGeneration)) return;
+      _employees = List<EmployeeOption>.from(employees);
+      notifyListeners();
+    } catch (_) {
+      if (!_isCurrentAuthGeneration(authGeneration)) return;
+      _employees = [];
+      notifyListeners();
+    }
+  }
+
+  /// Returns active employees for a filter without touching the shared
+  /// [employees] list, so a screen's own filter can't be overwritten by other
+  /// screens. Uses the same cache as [loadEmployees]. Throws on failure.
+  Future<List<EmployeeOption>> fetchEmployeeOptions({
+    String? departmentId,
+    DateTime? startDate,
+    DateTime? endDate,
+    bool includePrivileged = false,
+    bool forceRefresh = false,
+  }) async {
+    final authGeneration = _authGeneration;
+    final normalizedDepartmentId = _normalizeOptional(departmentId);
+    final normalizedStartDate = _dateKey(startDate);
+    final normalizedEndDate = _dateKey(endDate);
+    final cacheKey = _EmployeeOptionsCacheKey(
+      departmentId: normalizedDepartmentId,
+      includePrivileged: includePrivileged,
+      startDate: normalizedStartDate,
+      endDate: normalizedEndDate,
+    );
+    final cached = _employeesCache[cacheKey];
+    if (!forceRefresh && cached != null && cached.isFresh(_referenceCacheTtl)) {
+      return cached.value;
+    }
+    {
       final params = <String, dynamic>{'status': 'Active'};
       if (!includePrivileged) {
         params['role'] = 'User';
@@ -1221,7 +1278,13 @@ class DtrProvider extends ChangeNotifier {
         '/api/employees',
         queryParameters: params,
       );
-      if (!_isCurrentAuthGeneration(authGeneration)) return;
+      // An account change clears this cache. Do not refill it with a response
+      // from the previous session, or return that session's employees.
+      if (!_isCurrentAuthGeneration(authGeneration)) {
+        throw StateError(
+          'Employee options request belongs to an inactive session',
+        );
+      }
       final data = res.data ?? [];
       final employees = data.map((e) {
         final m = e as Map;
@@ -1238,16 +1301,12 @@ class DtrProvider extends ChangeNotifier {
           employmentStatus: m['employment_status']?.toString(),
         );
       }).toList();
+      final result = List<EmployeeOption>.unmodifiable(employees);
       _employeesCache[cacheKey] = _DtrCacheEntry<List<EmployeeOption>>(
-        List<EmployeeOption>.unmodifiable(employees),
+        result,
         DateTime.now(),
       );
-      _employees = List<EmployeeOption>.from(employees);
-      notifyListeners();
-    } catch (_) {
-      if (!_isCurrentAuthGeneration(authGeneration)) return;
-      _employees = [];
-      notifyListeners();
+      return result;
     }
   }
 
@@ -1417,7 +1476,8 @@ class DtrProvider extends ChangeNotifier {
       return true;
     } catch (e) {
       if (!_isCurrentAuthGeneration(authGeneration)) return false;
-      _error = e.toString();
+      debugPrint('dtr_provider.dart: $e');
+      _error = userFacingApiError(e);
       _loading = false;
       notifyListeners();
       return false;

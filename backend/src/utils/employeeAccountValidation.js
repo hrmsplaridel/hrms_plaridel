@@ -1,4 +1,4 @@
-const { normalizeEmploymentStatus } = require('./employeeStatus');
+const { isEmploymentStatusCode, isSeparationEmploymentStatus } = require('./employeeStatus');
 const { normalizePhilippinesMobileNumber } = require('./uniSmsSms');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -15,11 +15,6 @@ function validateEmploymentType(value, currentValue = null) {
        (value.trim() === 'regular' && currentValue === 'regular'))) return null;
   return 'Select a valid employment type';
 }
-const SEPARATION_EMPLOYMENT_STATUSES = new Set([
-  'resigned',
-  'retired',
-  'terminated',
-]);
 
 function isValidIsoDate(value) {
   if (typeof value !== 'string') return false;
@@ -66,14 +61,14 @@ function validateEmployeeSeparationDates({
   today = manilaTodayDate(),
 } = {}) {
   const status = String(employmentStatus || 'active').trim().toLowerCase();
-  const requiresSeparationDate = SEPARATION_EMPLOYMENT_STATUSES.has(status);
+  const requiresSeparationDate = isSeparationEmploymentStatus(status);
   const separation = separationDate == null ? '' : String(separationDate).trim();
 
   if (requiresSeparationDate && !separation) {
-    return 'Separation date is required for resigned, retired, or terminated employees';
+    return 'Separation date is required for separated employees';
   }
   if (!requiresSeparationDate && separation) {
-    return 'Separation date is allowed only for resigned, retired, or terminated employees';
+    return 'Separation date is allowed only for separated employees';
   }
   if (!separation) return null;
   if (!isValidIsoDate(separation)) {
@@ -134,11 +129,9 @@ function validateUpdateEmployeePayload(payload = {}, existing = {}, options = {}
 }
 
 function validateCreateEmployeePayload(payload = {}) {
-  if (payload.employment_status !== undefined && (
-    typeof payload.employment_status !== 'string' ||
-    normalizeEmploymentStatus(payload.employment_status) !== payload.employment_status
-  )) {
-    return 'Employment status must be active, inactive, resigned, retired, or terminated';
+  if (payload.employment_status !== undefined &&
+      !isEmploymentStatusCode(payload.employment_status)) {
+    return 'Select a valid employment status';
   }
   const employmentTypeError = validateEmploymentType(payload.employment_type);
   if (employmentTypeError) return employmentTypeError;
@@ -185,10 +178,10 @@ module.exports = {
   EMPLOYMENT_TYPES,
   validateEmploymentType,
   isValidIsoDate,
+  manilaTodayDate,
   isStrongTemporaryPassword,
   validateEmployeeSeparationDates,
   validateCreateEmployeePayload,
   validateUpdateEmployeePayload,
   EmployeeProfileValidationError,
-  SEPARATION_EMPLOYMENT_STATUSES,
 };
