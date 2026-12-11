@@ -81,6 +81,75 @@ void main() {
       },
     );
   }
+  testWidgets('successful import closes dialog and shows success snackbar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    ApiClient.instance.dio.interceptors.clear();
+    addTearDown(() => ApiClient.instance.dio.interceptors.clear());
+    ApiClient.instance.dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (o, h) {
+          final commit = (o.data as Map)['mode'] == 'import';
+          h.resolve(
+            Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: {
+                'valid': true,
+                'total': 2,
+                'imported': commit ? 2 : 0,
+                'rows': [
+                  {'row': 2, 'employee_number': '3', 'employee_name': 'A'},
+                  {'row': 3, 'employee_number': '4', 'employee_name': 'B'},
+                ],
+              },
+            ),
+          );
+        },
+      ),
+    );
+    bool? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => result = await showDialog<bool>(
+                context: context,
+                builder: (_) => const AdminLeaveOpeningImportDialog(),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('opening-import-csv')),
+      'CSV',
+    );
+    await tester.pump();
+    await tester.tap(find.text('Validate preview'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(CheckboxListTile));
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Import balances'));
+    await tester.pumpAndSettle();
+    expect(result, isTrue);
+    expect(find.byType(AdminLeaveOpeningImportDialog), findsNothing);
+    expect(
+      find.text('Imported opening balances for 2 employees.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('invalid preview shows row errors and keeps import disabled', (
     tester,
   ) async {

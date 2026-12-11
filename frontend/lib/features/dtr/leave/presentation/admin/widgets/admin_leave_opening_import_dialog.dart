@@ -107,8 +107,17 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
       if (!mounted) return;
       final data = response.data!;
       if (commit) {
+        final count = (data['imported'] as num?)?.toInt() ?? 0;
+        final messenger = ScaffoldMessenger.maybeOf(context);
         _setBusy(false);
         Navigator.of(context).pop(true);
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Imported opening balances for $count employee${count == 1 ? '' : 's'}.',
+            ),
+          ),
+        );
         return;
       }
       setState(() {
