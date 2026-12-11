@@ -2598,6 +2598,18 @@ CREATE TABLE IF NOT EXISTS docutracker_documents (
   print_template_version_id UUID,
   last_confirmed_physical_custodian_id UUID REFERENCES users(id) ON DELETE SET NULL,
   physical_receipt_gate_handoff_id UUID,
+  -- Existing Document Registration (Migration 41).
+  registration_mode TEXT NOT NULL DEFAULT 'native',
+  official_document_number TEXT,
+  document_format TEXT NOT NULL DEFAULT 'digital_only',
+  original_document_date DATE,
+  physical_page_count INT,
+  physical_condition TEXT,
+  physical_condition_notes TEXT,
+  supporting_attachments_summary TEXT,
+  registration_acknowledged_at TIMESTAMPTZ,
+  registration_acknowledged_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  registration_idempotency_key TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT docutracker_documents_release_native_check_v1
@@ -2632,6 +2644,44 @@ CREATE TABLE IF NOT EXISTS docutracker_documents (
       (print_form_selection = 'unset' AND print_template_version_id IS NULL)
       OR (print_form_selection = 'official' AND print_template_version_id IS NULL)
       OR (print_form_selection = 'custom' AND print_template_version_id IS NOT NULL)
+    ),
+  CONSTRAINT docutracker_documents_registration_mode_check_v1
+    CHECK (registration_mode IN ('native', 'external')),
+  CONSTRAINT docutracker_documents_official_number_check_v1
+    CHECK (
+      official_document_number IS NULL
+      OR length(btrim(official_document_number)) BETWEEN 1 AND 120
+    ),
+  CONSTRAINT docutracker_documents_document_format_check_v1
+    CHECK (document_format IN ('physical_only', 'digital_only', 'physical_and_digital')),
+  CONSTRAINT docutracker_documents_physical_page_count_check_v1
+    CHECK (physical_page_count IS NULL OR physical_page_count BETWEEN 1 AND 5000),
+  CONSTRAINT docutracker_documents_physical_condition_check_v1
+    CHECK (
+      physical_condition IS NULL
+      OR physical_condition IN ('intact', 'worn', 'damaged', 'incomplete', 'sealed')
+    ),
+  CONSTRAINT docutracker_documents_physical_notes_check_v1
+    CHECK (
+      physical_condition_notes IS NULL
+      OR length(btrim(physical_condition_notes)) <= 300
+    ),
+  CONSTRAINT docutracker_documents_supporting_attachments_check_v1
+    CHECK (
+      supporting_attachments_summary IS NULL
+      OR length(btrim(supporting_attachments_summary)) <= 300
+    ),
+  CONSTRAINT docutracker_documents_external_reg_check_v1
+    CHECK (
+      registration_mode = 'native'
+      OR (
+        registration_acknowledged_at IS NOT NULL
+        AND registration_acknowledged_by IS NOT NULL
+        AND (
+          document_format = 'digital_only'
+          OR (physical_page_count IS NOT NULL AND physical_condition IS NOT NULL)
+        )
+      )
     )
 );
 
@@ -3148,6 +3198,12 @@ CREATE INDEX IF NOT EXISTS idx_docutracker_documents_metadata_gin
 CREATE INDEX IF NOT EXISTS idx_docutracker_documents_released_to_department
   ON docutracker_documents(released_to_department_id, released_at DESC)
   WHERE released_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_docutracker_documents_official_number_norm
+  ON docutracker_documents (lower(btrim(official_document_number)), document_type)
+  WHERE official_document_number IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_documents_reg_idem
+  ON docutracker_documents (created_by, registration_idempotency_key)
+  WHERE registration_idempotency_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS docutracker_document_types (
   document_type TEXT PRIMARY KEY,

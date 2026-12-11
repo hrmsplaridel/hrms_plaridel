@@ -84,7 +84,8 @@ class _DocuTrackerWorkflowEditorScreenState
                 label: s.label,
                 enabled: s.enabled,
                 deadlineHours: s.deadlineHours,
-                requiresSignature: s.requiresSignature,
+                signaturePolicy: s.signaturePolicy,
+                signatureEvidencePolicy: s.signatureEvidencePolicy,
                 requiresPhysicalReceipt: s.requiresPhysicalReceipt,
                 allowedActions: List<String>.from(s.allowedActions),
               ),
@@ -274,7 +275,8 @@ class _DocuTrackerWorkflowEditorScreenState
                 label: step.label,
                 enabled: step.enabled,
                 deadlineHours: step.deadlineHours,
-                requiresSignature: step.requiresSignature,
+                signaturePolicy: step.signaturePolicy,
+                signatureEvidencePolicy: step.signatureEvidencePolicy,
                 requiresPhysicalReceipt: step.requiresPhysicalReceipt,
                 allowedActions: step.allowedActions.isNotEmpty
                     ? step.allowedActions
@@ -590,7 +592,8 @@ class _DocuTrackerWorkflowEditorScreenState
           label: _steps[i].label,
           enabled: _steps[i].enabled,
           deadlineHours: _steps[i].deadlineHours,
-          requiresSignature: _steps[i].requiresSignature,
+          signaturePolicy: _steps[i].signaturePolicy,
+          signatureEvidencePolicy: _steps[i].signatureEvidencePolicy,
           requiresPhysicalReceipt: _steps[i].requiresPhysicalReceipt,
           allowedActions: List<String>.from(_steps[i].allowedActions),
         ),
@@ -1308,18 +1311,53 @@ class _DocuTrackerWorkflowEditorScreenState
                   ),
                 PopupMenuButton<String>(
                   tooltip: 'More workflow settings',
+                  position: PopupMenuPosition.under,
+                  offset: const Offset(0, 6),
+                  color: DocuTrackerTokens.surfaceOf(context),
+                  surfaceTintColor: Colors.transparent,
+                  elevation: DocuTrackerTokens.isDark(context) ? 8 : 6,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  ),
                   onSelected: (value) {
                     if (value == 'escalation') openEscalationRules();
                     if (value == 'printed_form') openPrintedFormSettings();
                   },
-                  itemBuilder: (_) => const [
+                  itemBuilder: (menuContext) => [
                     PopupMenuItem(
                       value: 'printed_form',
-                      child: Text('Printed form'),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.print_outlined,
+                            size: 18,
+                            color: DocuTrackerTokens.textSecondaryOf(
+                              menuContext,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Text('Printed form'),
+                        ],
+                      ),
                     ),
                     PopupMenuItem(
                       value: 'escalation',
-                      child: Text('Escalation rules'),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.notifications_active_outlined,
+                            size: 18,
+                            color: DocuTrackerTokens.textSecondaryOf(
+                              menuContext,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Text('Escalation rules'),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -1366,17 +1404,19 @@ class _DocuTrackerWorkflowEditorScreenState
               ],
             ),
             body: DocuTrackerResponsiveBody(
-              maxWidth: 1220,
+              maxWidth: double.infinity,
               padding: EdgeInsets.symmetric(
-                horizontal: isPhone ? 12 : 24,
+                horizontal: isPhone ? 12 : 28,
                 vertical: isPhone ? 14 : 20,
               ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final useTwoColumns = constraints.maxWidth >= 980;
-                  final sidebarWidth = constraints.maxWidth >= 1140
-                      ? 360.0
-                      : 330.0;
+                  final useTwoColumns = constraints.maxWidth >= 960;
+                  final sidebarWidth = constraints.maxWidth >= 1400
+                      ? 440.0
+                      : constraints.maxWidth >= 1180
+                      ? 400.0
+                      : 360.0;
 
                   if (useTwoColumns) {
                     return Row(
@@ -1398,7 +1438,7 @@ class _DocuTrackerWorkflowEditorScreenState
                             ],
                           ),
                         ),
-                        const SizedBox(width: 22),
+                        const SizedBox(width: 24),
                         SizedBox(
                           width: sidebarWidth,
                           child: SingleChildScrollView(
@@ -3270,10 +3310,10 @@ class _WorkflowStepFlowCard extends StatelessWidget {
                                     tint: Color(0xFF0F766E),
                                   ),
                                 if (step.requiresSignature)
-                                  const _MetaPill(
+                                  _MetaPill(
                                     icon: Icons.draw_outlined,
-                                    label: 'Signature required',
-                                    tint: Color(0xFF7C3AED),
+                                    label: step.signaturePolicy.shortChipLabel,
+                                    tint: const Color(0xFF7C3AED),
                                   ),
                                 if (hasBlockingIssue)
                                   _MetaPill(

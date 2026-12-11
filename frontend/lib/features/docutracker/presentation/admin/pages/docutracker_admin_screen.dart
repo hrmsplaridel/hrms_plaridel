@@ -1017,61 +1017,209 @@ class _DocuTrackerAdminScreenState extends State<DocuTrackerAdminScreen> {
   }
 
   Widget _buildAdminMoreMenu(DocuTrackerProvider provider) {
-    return PopupMenuButton<String>(
-      tooltip: 'More admin tools',
-      enabled: !_panelBusy,
-      onSelected: (value) => _openAdminTool(() async {
-        switch (value) {
-          case 'access':
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerPermissionEditorScreen(),
-              ),
-            );
-            if (mounted) await _load(forceRefresh: true);
-          case 'audit':
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerGovernanceAuditScreen(),
-              ),
-            );
-          case 'escalation':
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerEscalationConfigScreen(),
-              ),
-            );
-          case 'signatories':
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DocuTrackerOfficialSignatoriesScreen(),
-              ),
-            );
-          case 'refresh':
-            await _load(forceRefresh: true);
-        }
-      }),
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'access', child: Text('System access')),
-        PopupMenuItem(value: 'audit', child: Text('Audit log')),
-        PopupMenuItem(value: 'escalation', child: Text('Escalation rules')),
-        PopupMenuItem(
-          value: 'signatories',
-          child: Text('Official signatories'),
-        ),
-        PopupMenuDivider(),
-        PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-      ],
-      child: const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.more_horiz_rounded),
-            SizedBox(width: 6),
-            Text('More'),
+    final isDark = DocuTrackerTokens.isDark(context);
+    final surface = DocuTrackerTokens.surfaceOf(context);
+    final border = DocuTrackerTokens.borderStrongOf(context);
+    final subtleBorder = DocuTrackerTokens.borderSubtleOf(context);
+    final textPrimary = DocuTrackerTokens.textPrimaryOf(context);
+    final textMuted = DocuTrackerTokens.textMutedOf(context);
+
+    return Opacity(
+      opacity: _panelBusy ? 0.55 : 1,
+      child: Material(
+        color: surface,
+        shape: StadiumBorder(side: BorderSide(color: border)),
+        clipBehavior: Clip.antiAlias,
+        child: PopupMenuButton<String>(
+          tooltip: 'More admin tools',
+          enabled: !_panelBusy,
+          position: PopupMenuPosition.under,
+          offset: const Offset(0, 8),
+          elevation: isDark ? 8 : 6,
+          shadowColor: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
+          color: surface,
+          surfaceTintColor: Colors.transparent,
+          menuPadding: const EdgeInsets.symmetric(vertical: 6),
+          constraints: const BoxConstraints(minWidth: 264, maxWidth: 300),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: subtleBorder),
+          ),
+          onSelected: (value) => _openAdminTool(() async {
+            switch (value) {
+              case 'access':
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DocuTrackerPermissionEditorScreen(),
+                  ),
+                );
+                if (mounted) await _load(forceRefresh: true);
+              case 'audit':
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DocuTrackerGovernanceAuditScreen(),
+                  ),
+                );
+              case 'escalation':
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DocuTrackerEscalationConfigScreen(),
+                  ),
+                );
+              case 'signatories':
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        const DocuTrackerOfficialSignatoriesScreen(),
+                  ),
+                );
+              case 'refresh':
+                await _load(forceRefresh: true);
+            }
+          }),
+          itemBuilder: (menuContext) => [
+            _buildAdminMoreMenuItem(
+              menuContext,
+              value: 'access',
+              icon: Icons.admin_panel_settings_outlined,
+              accent: DocuTrackerTokens.brand,
+              title: 'System access',
+              subtitle: 'Roles, exceptions, and custody rules',
+            ),
+            _buildAdminMoreMenuItem(
+              menuContext,
+              value: 'audit',
+              icon: Icons.history_rounded,
+              accent: const Color(0xFFB45309),
+              title: 'Audit log',
+              subtitle: 'Configuration change history',
+            ),
+            _buildAdminMoreMenuItem(
+              menuContext,
+              value: 'escalation',
+              icon: Icons.notifications_active_outlined,
+              accent: DocuTrackerTokens.escalatedBlue,
+              title: 'Escalation rules',
+              subtitle: 'Overdue alerts and routing',
+            ),
+            _buildAdminMoreMenuItem(
+              menuContext,
+              value: 'signatories',
+              icon: Icons.draw_outlined,
+              accent: const Color(0xFF0F766E),
+              title: 'Official signatories',
+              subtitle: 'Default memo signers',
+            ),
+            const PopupMenuDivider(height: 12),
+            _buildAdminMoreMenuItem(
+              menuContext,
+              value: 'refresh',
+              icon: Icons.refresh_rounded,
+              accent: textMuted,
+              title: 'Refresh',
+              subtitle: 'Reload workflows and rules',
+              compact: true,
+              navigates: false,
+            ),
           ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.more_horiz_rounded, size: 18, color: textPrimary),
+                const SizedBox(width: 6),
+                Text(
+                  'More',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: textMuted,
+                ),
+              ],
+            ),
+          ),
         ),
+      ),
+    );
+  }
+
+  PopupMenuItem<String> _buildAdminMoreMenuItem(
+    BuildContext context, {
+    required String value,
+    required IconData icon,
+    required Color accent,
+    required String title,
+    required String subtitle,
+    bool compact = false,
+    bool navigates = true,
+  }) {
+    final isDark = DocuTrackerTokens.isDark(context);
+    final iconColor = DocuTrackerTokens.toneOf(context, accent);
+    final iconBg = isDark
+        ? accent.withValues(alpha: 0.16)
+        : accent.withValues(alpha: 0.10);
+    final muted = DocuTrackerTokens.textMutedOf(context);
+
+    return PopupMenuItem<String>(
+      value: value,
+      height: compact ? 48 : 56,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: iconBg,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, size: 17, color: iconColor),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: DocuTrackerTokens.textPrimaryOf(context),
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: muted, height: 1.2),
+                ),
+              ],
+            ),
+          ),
+          if (navigates) ...[
+            const SizedBox(width: 8),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 16,
+              color: muted.withValues(alpha: 0.65),
+            ),
+          ],
+        ],
       ),
     );
   }

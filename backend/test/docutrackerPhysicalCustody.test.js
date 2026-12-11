@@ -38,6 +38,7 @@ test('receive requires possession and a known method', () => {
       idempotencyKey: null,
       alsoApprove: false,
       approvalAcknowledged: false,
+      identityVerified: false,
       workflowVersion: null,
     },
   );

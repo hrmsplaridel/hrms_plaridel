@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/doc
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_verification_summary.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_action.dart';
@@ -40,6 +42,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_reject_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_content_lock.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_sign_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_step_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_action_feedback.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_release_text.dart';
@@ -96,7 +99,74 @@ class _DocuTrackerDocumentDetailScreenState
   bool _routingLoading = true;
   bool? _typeRequiresRelease;
   DocumentRoutingConfig? _documentWorkflow;
+  DocuTrackerDocumentSignatureStatus? _signatureStatus;
   int _custodyRefreshSeed = 0;
+
+  Future<void> _loadSignatureStatus(String docId) async {
+    if (widget.document.sourceOnly) return;
+    try {
+      final status = await DocuTrackerRepository.instance
+          .getDocumentSignatureStatus(docId);
+      if (!mounted) return;
+      setState(() => _signatureStatus = status);
+    } catch (_) {
+      // Gracefully keep existing detail behavior if endpoint is unavailable.
+    }
+  }
+
+  Future<void> _openPhysicalSignDialog({
+    required DocuTrackerDocument doc,
+    String? preferredAction,
+  }) async {
+    final status = _signatureStatus;
+    if (status == null) return;
+    final res = await showDocuTrackerPhysicalSignDialog(
+      context: context,
+      document: doc,
+      signatureStatus: status,
+      preferredAction: preferredAction,
+    );
+    if (!mounted || res == null || !res.isSuccess) return;
+    final msg = res.transitioned
+        ? res.workflowAction == 'approve'
+              ? 'Physical signature recorded and document approved.'
+              : 'Physical signature recorded and document forwarded.'
+        : 'Physical signature recorded.';
+    await _refreshAfterPhysicalReceipt();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _openPhysicalSignatureEvidence(
+    DocuTrackerDocument doc,
+    DocuTrackerPhysicalSignatureRecord record, {
+    bool download = false,
+  }) async {
+    final docId = doc.id;
+    if (docId == null || docId.isEmpty) return;
+    try {
+      final file = await DocuTrackerRepository.instance
+          .downloadPhysicalSignatureEvidence(
+            documentId: docId,
+            signatureId: record.id,
+            download: download,
+          );
+      if (!mounted) return;
+      await locator_attachment.openLocatorAttachmentBytes(
+        Uint8List.fromList(file.bytes),
+        record.evidenceFileName ?? 'signed-evidence',
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not open signing evidence: ${err.toString().replaceFirst('Exception: ', '')}',
+          ),
+        ),
+      );
+    }
+  }
 
   Future<void> _refreshAfterPhysicalReceipt() async {
     final docId = widget.document.id;
@@ -117,6 +187,8 @@ class _DocuTrackerDocumentDetailScreenState
       auth: auth,
       isAdmin: widget.isAdmin,
     );
+    if (!mounted) return;
+    await _loadSignatureStatus(docId);
     if (!mounted) return;
     setState(() => _custodyRefreshSeed += 1);
   }
@@ -673,6 +745,7 @@ class _DocuTrackerDocumentDetailScreenState
         auth: auth,
         isAdmin: widget.isAdmin,
       );
+      unawaited(_loadSignatureStatus(docId));
 
       // Poll for server-side workflow changes (escalation, overdue transitions).
       _pollTimer?.cancel();
@@ -906,6 +979,7 @@ class _DocuTrackerDocumentDetailScreenState
         auth: auth,
         isAdmin: widget.isAdmin,
       );
+      await _loadSignatureStatus(docId);
     }
     if (!mounted) return;
     setState(() {});
@@ -1184,9 +1258,9 @@ class _DocuTrackerDocumentDetailScreenState
       backgroundColor: DocuTrackerTokens.canvasOf(context),
       body: SingleChildScrollView(
         child: DocuTrackerResponsiveBody(
-          maxWidth: 1280,
+          maxWidth: double.infinity,
           padding: EdgeInsets.symmetric(
-            horizontal: isNarrowViewport ? 14 : 24,
+            horizontal: isNarrowViewport ? 14 : 28,
             vertical: isNarrowViewport ? 16 : 20,
           ),
           child: Column(
@@ -1318,6 +1392,19 @@ class _DocuTrackerDocumentDetailScreenState
                   );
 
                   if (isDesktop) {
+                    if (constraints.maxWidth >= 1200) {
+                      final rightWidth = constraints.maxWidth >= 1520
+                          ? 480.0
+                          : 420.0;
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: leftColumn),
+                          const SizedBox(width: 24),
+                          SizedBox(width: rightWidth, child: rightColumn),
+                        ],
+                      );
+                    }
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -2310,6 +2397,13 @@ class _DocuTrackerDocumentDetailScreenState
         : 0;
     final actionBusy =
         provider.loading || provider.isWorkflowActionLocked(doc.id);
+    final sigStatus = _signatureStatus;
+    final requiresPhysicalOnlySign =
+        sigStatus != null &&
+        sigStatus.requiresSignature &&
+        !sigStatus.satisfied &&
+        sigStatus.supportsPhysical &&
+        !sigStatus.supportsInApp;
     final primaryActions = <Widget>[
       if (canAct && canSubmit)
         Tooltip(
@@ -2363,20 +2457,58 @@ class _DocuTrackerDocumentDetailScreenState
           child: FilledButton.icon(
             onPressed: actionBusy
                 ? null
-                : () => _runApproveOrForward(
-                    doc: doc,
-                    provider: provider,
-                    userId: userId,
-                    approve: true,
-                    requiresSignature: currentStepRequiresSignature,
-                    isFinalStep: isFinalStep,
-                  ),
+                : () => requiresPhysicalOnlySign && sigStatus.canSignAndApprove
+                      ? _openPhysicalSignDialog(
+                          doc: doc,
+                          preferredAction: 'approve',
+                        )
+                      : _runApproveOrForward(
+                          doc: doc,
+                          provider: provider,
+                          userId: userId,
+                          approve: true,
+                          requiresSignature: currentStepRequiresSignature,
+                          isFinalStep: isFinalStep,
+                        ),
             icon: const Icon(Icons.check_circle_rounded, size: 18),
-            label: Text(docuTrackerApproveActionLabel(choice)),
+            label: Text(
+              requiresPhysicalOnlySign && sigStatus.canSignAndApprove
+                  ? 'Sign & Approve'
+                  : docuTrackerApproveActionLabel(choice),
+            ),
             style: DocuTrackerStyles.approveButtonStyle().copyWith(
               padding: WidgetStateProperty.all(
                 const EdgeInsets.symmetric(vertical: 14),
               ),
+            ),
+          ),
+        ),
+      if (canAct &&
+          sigStatus != null &&
+          sigStatus.canRecordPhysical &&
+          !sigStatus.physicalCompleted)
+        OutlinedButton.icon(
+          key: const Key('docutracker-detail-physical-sign-btn'),
+          onPressed: actionBusy
+              ? null
+              : () => _openPhysicalSignDialog(
+                  doc: doc,
+                  preferredAction: sigStatus.canSignAndApprove
+                      ? 'approve'
+                      : sigStatus.canSignAndForward
+                      ? 'forward'
+                      : 'standalone',
+                ),
+          icon: const Icon(Icons.draw_outlined, size: 18),
+          label: const Text('Confirm physical signature'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: DocuTrackerTokens.brand,
+            side: BorderSide(
+              color: DocuTrackerTokens.brand.withValues(alpha: 0.45),
+            ),
+            minimumSize: const Size(double.infinity, 44),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
             ),
           ),
         ),
@@ -2392,16 +2524,25 @@ class _DocuTrackerDocumentDetailScreenState
           child: OutlinedButton.icon(
             onPressed: actionBusy
                 ? null
-                : () => _runApproveOrForward(
-                    doc: doc,
-                    provider: provider,
-                    userId: userId,
-                    approve: false,
-                    requiresSignature: currentStepRequiresSignature,
-                    isFinalStep: isFinalStep,
-                  ),
+                : () => requiresPhysicalOnlySign && sigStatus.canSignAndForward
+                      ? _openPhysicalSignDialog(
+                          doc: doc,
+                          preferredAction: 'forward',
+                        )
+                      : _runApproveOrForward(
+                          doc: doc,
+                          provider: provider,
+                          userId: userId,
+                          approve: false,
+                          requiresSignature: currentStepRequiresSignature,
+                          isFinalStep: isFinalStep,
+                        ),
             icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-            label: const Text('Forward to Next Step'),
+            label: Text(
+              requiresPhysicalOnlySign && sigStatus.canSignAndForward
+                  ? 'Sign & Forward'
+                  : 'Forward to Next Step',
+            ),
             style: DocuTrackerStyles.secondaryButtonStyle(),
           ),
         ),
@@ -2568,7 +2709,16 @@ class _DocuTrackerDocumentDetailScreenState
             ),
             const SizedBox(height: 12),
           ],
-          if (canAct &&
+          if (sigStatus != null &&
+              (sigStatus.requiresSignature ||
+                  sigStatus.physicalSignatures.isNotEmpty)) ...[
+            _DynamicSignatureStatusStrip(
+              status: sigStatus,
+              onOpenEvidence: (record) =>
+                  _openPhysicalSignatureEvidence(doc, record),
+            ),
+            const SizedBox(height: 12),
+          ] else if (canAct &&
               (canApprove || canForward) &&
               currentStepRequiresSignature) ...[
             KeyedSubtree(
@@ -3443,6 +3593,161 @@ class _QuickAccessChip extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DynamicSignatureStatusStrip extends StatelessWidget {
+  const _DynamicSignatureStatusStrip({
+    required this.status,
+    required this.onOpenEvidence,
+  });
+
+  final DocuTrackerDocumentSignatureStatus status;
+  final ValueChanged<DocuTrackerPhysicalSignatureRecord> onOpenEvidence;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = DocuTrackerTokens.textPrimaryOf(context);
+    final secondary = DocuTrackerTokens.textSecondaryOf(context);
+    final muted = DocuTrackerTokens.textMutedOf(context);
+    final border = DocuTrackerTokens.borderSubtleOf(context);
+    final evidenceLabel = status.evidenceStatusLabel;
+    final evidenceMissing = evidenceLabel == 'Required evidence missing';
+    final statusAccent = status.satisfied
+        ? DocuTrackerTokens.toneOf(context, const Color(0xFF15803D))
+        : DocuTrackerTokens.toneOf(context, const Color(0xFF7C3AED));
+    final activeSignatures = status.physicalSignatures
+        .where((s) => !s.isInvalidated)
+        .toList(growable: false);
+
+    return Container(
+      key: const Key('docutracker-detail-signature-required'),
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                status.satisfied
+                    ? Icons.verified_outlined
+                    : Icons.draw_outlined,
+                size: 16,
+                color: statusAccent,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  status.statusLabel,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (evidenceLabel != null) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Icon(
+                  evidenceMissing
+                      ? Icons.upload_file_rounded
+                      : Icons.attach_file_rounded,
+                  size: 14,
+                  color: evidenceMissing ? const Color(0xFFB45309) : muted,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    evidenceLabel,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: evidenceMissing
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: evidenceMissing ? const Color(0xFFB45309) : muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (!status.satisfied &&
+              status.supportsPhysical &&
+              !status.hasConfirmedCustody &&
+              (status.custodyBlockMessage ?? '').isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              status.custodyBlockMessage!,
+              style: TextStyle(fontSize: 11.5, height: 1.35, color: secondary),
+            ),
+          ],
+          if (activeSignatures.isNotEmpty) ...[
+            Divider(height: 14, color: border),
+            for (final sig in activeSignatures) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 14,
+                      color: DocuTrackerTokens.toneOf(
+                        context,
+                        const Color(0xFF15803D),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${sig.signerNameSnapshot} · Physical signature',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: secondary,
+                        ),
+                      ),
+                    ),
+                    if (sig.hasEvidence) ...[
+                      const SizedBox(width: 6),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => onOpenEvidence(sig),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            'View evidence',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: DocuTrackerTokens.brand,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }

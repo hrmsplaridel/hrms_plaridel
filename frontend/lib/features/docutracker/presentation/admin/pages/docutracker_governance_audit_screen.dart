@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
 import 'package:hrms_plaridel/features/docutracker/data/styles/docutracker_styles.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_routing_config.dart';
@@ -9,6 +11,27 @@ import 'package:hrms_plaridel/features/docutracker/models/docutracker_governance
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_responsive_body.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
+
+enum _AuditDateRange {
+  any('Any time'),
+  today('Today'),
+  last7Days('Last 7 days'),
+  last30Days('Last 30 days');
+
+  const _AuditDateRange(this.label);
+
+  final String label;
+
+  DateTime? startDate() {
+    final now = DateTime.now();
+    return switch (this) {
+      _AuditDateRange.any => null,
+      _AuditDateRange.today => DateTime(now.year, now.month, now.day),
+      _AuditDateRange.last7Days => now.subtract(const Duration(days: 7)),
+      _AuditDateRange.last30Days => now.subtract(const Duration(days: 30)),
+    };
+  }
+}
 
 /// Admin-only history of workflow, access, and signature configuration changes.
 class DocuTrackerGovernanceAuditScreen extends StatefulWidget {
@@ -41,11 +64,15 @@ class _DocuTrackerGovernanceAuditScreenState
 
   final _repo = DocuTrackerRepository.instance;
   final _searchController = TextEditingController();
+  Timer? _searchDebounce;
   List<DocuTrackerGovernanceAuditEntry> _entries = const [];
   List<String> _documentTypes = const [_anyType, '*'];
   DocuTrackerAuditCategory? _category;
   String _documentType = _anyType;
+  _AuditDateRange? _dateRange;
   bool _loading = true;
+
+  _AuditDateRange get _activeDateRange => _dateRange ?? _AuditDateRange.any;
   int _page = 0;
   bool _hasNextPage = false;
   String? _error;
@@ -69,6 +96,7 @@ class _DocuTrackerGovernanceAuditScreenState
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -92,6 +120,37 @@ class _DocuTrackerGovernanceAuditScreenState
     setState(() => _documentTypes = [_anyType, '*', ...types]);
   }
 
+  /// Pair historical workflow_published entries with the previous version
+  /// already loaded on the page if the server didn't attach `before_state`.
+  List<DocuTrackerGovernanceAuditEntry> _enrichLoadedEntries(
+    List<DocuTrackerGovernanceAuditEntry> rows,
+  ) {
+    final workflowSnapshots = <String, Map<String, dynamic>>{};
+    for (final row in rows) {
+      if (row.eventType == 'workflow_published' &&
+          row.documentType != null &&
+          row.workflowVersion != null &&
+          row.afterState != null) {
+        workflowSnapshots['${row.documentType}:${row.workflowVersion}'] =
+            row.afterState!;
+      }
+    }
+    return rows
+        .map((row) {
+          if (row.eventType == 'workflow_published' &&
+              row.beforeState == null &&
+              row.documentType != null &&
+              row.workflowVersion != null &&
+              row.workflowVersion! > 1) {
+            final prev =
+                workflowSnapshots['${row.documentType}:${row.workflowVersion! - 1}'];
+            if (prev != null) return row.withFallbackBeforeState(prev);
+          }
+          return row;
+        })
+        .toList(growable: false);
+  }
+
   Future<void> _load({int page = 0}) async {
     setState(() {
       _loading = true;
@@ -99,27 +158,31 @@ class _DocuTrackerGovernanceAuditScreenState
     });
 
     try {
-      // One extra row tells us whether a next page exists (the API has no total).
       final rows = await _repo.listGovernanceAudit(
         documentType: _documentType,
         eventType: _category?.eventTypes.join(','),
         targetUserId: _targetUserId,
         targetRoleId: _targetRoleId,
+        search: _searchController.text.trim().isEmpty
+            ? null
+            : _searchController.text.trim(),
+        from: _activeDateRange.startDate(),
         limit: _pageSize + 1,
         offset: page * _pageSize,
       );
       if (!mounted) return;
+      final enriched = _enrichLoadedEntries(rows);
       setState(() {
         _page = page;
-        _entries = rows.take(_pageSize).toList(growable: false);
-        _hasNextPage = rows.length > _pageSize;
+        _entries = enriched.take(_pageSize).toList(growable: false);
+        _hasNextPage = enriched.length > _pageSize;
         _loading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Unable to load the audit log. Please try again.';
+        _error = 'Unable to load the change history. Please try again.';
       });
     }
   }
@@ -136,16 +199,60 @@ class _DocuTrackerGovernanceAuditScreenState
     _load();
   }
 
+  void _setDateRange(_AuditDateRange? value) {
+    if (value == null || value == _activeDateRange) return;
+    setState(() => _dateRange = value);
+    _load();
+  }
+
+  void _onSearchChanged(String _) {
+    setState(() {});
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) _load(page: 0);
+    });
+  }
+
+  bool get _hasActiveFilters =>
+      _category != null ||
+      _documentType != _anyType ||
+      _activeDateRange != _AuditDateRange.any ||
+      _searchController.text.trim().isNotEmpty ||
+      _targetUserId != null ||
+      _targetRoleId != null;
+
+  void _resetFilters() {
+    _searchDebounce?.cancel();
+    setState(() {
+      _category = null;
+      _documentType = _anyType;
+      _dateRange = _AuditDateRange.any;
+      _targetUserId = null;
+      _targetRoleId = null;
+      _searchController.clear();
+    });
+    _load(page: 0);
+  }
+
   List<DocuTrackerGovernanceAuditEntry> get _visibleEntries {
     final query = _searchController.text.trim().toLowerCase();
-    if (query.isEmpty) return _entries;
+    final cutoff = _activeDateRange.startDate();
     return _entries.where((entry) {
+      if (cutoff != null &&
+          entry.createdAt != null &&
+          entry.createdAt!.toLocal().isBefore(cutoff)) {
+        return false;
+      }
+      if (query.isEmpty) return true;
       return [
         entry.actorLabel,
         entry.title,
         entry.summary,
+        entry.documentScopeLabel,
         entry.targetLabel ?? '',
         entry.reason ?? '',
+        for (final step in entry.workflowSteps) step.label,
+        for (final step in entry.workflowSteps) step.reviewersLabel,
       ].any((value) => value.toLowerCase().contains(query));
     }).toList();
   }
@@ -153,11 +260,12 @@ class _DocuTrackerGovernanceAuditScreenState
   String _documentTypeOptionLabel(String value) => value == _anyType
       ? 'Any document type'
       : value == '*'
-      ? 'All document types (global rules)'
+      ? 'All document types (global)'
       : docuTrackerAuditScopeLabel(value);
 
   @override
   Widget build(BuildContext context) {
+    final isPhone = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: DocuTrackerTokens.canvasOf(context),
       appBar: AppBar(
@@ -177,34 +285,29 @@ class _DocuTrackerGovernanceAuditScreenState
             onPressed: _loading ? null : () => _load(page: _page),
             icon: const Icon(Icons.refresh_rounded),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
         ],
       ),
       body: DocuTrackerResponsiveBody(
-        padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+        maxWidth: double.infinity,
+        padding: EdgeInsets.fromLTRB(
+          isPhone ? 12 : 28,
+          isPhone ? 12 : 16,
+          isPhone ? 12 : 28,
+          0,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Configuration audit log',
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                color: DocuTrackerTokens.textPrimaryOf(context),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Every saved change to access rules, workflows, escalations, and '
-              'signatories, with who made it and when.',
-              style: DocuTrackerTokens.subtitleStyle(context),
-            ),
+            _buildHeader(),
             if (_targetUserId != null || _targetRoleId != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Align(
                 alignment: Alignment.centerLeft,
                 child: InputChip(
                   key: const ValueKey('audit-target-filter'),
-                  avatar: const Icon(Icons.person_search_outlined, size: 18),
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.person_search_outlined, size: 17),
                   label: Text(
                     'History for ${widget.targetLabel ?? _targetRoleId ?? 'selected employee'}',
                   ),
@@ -220,22 +323,24 @@ class _DocuTrackerGovernanceAuditScreenState
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            _buildCategoryTabs(),
             const SizedBox(height: 12),
+            _buildCategoryTabs(),
+            const SizedBox(height: 10),
             _buildFilters(),
             if (_error != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               DocuTrackerErrorBanner(
                 message: _error!,
                 onDismiss: () => setState(() => _error = null),
               ),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Expanded(child: _buildBody()),
             if (!_loading && (_page > 0 || _hasNextPage))
               _AuditPager(
                 page: _page,
+                itemCount: _visibleEntries.length,
+                pageSize: _pageSize,
                 hasNextPage: _hasNextPage,
                 onPageChanged: (page) => _load(page: page),
               ),
@@ -245,12 +350,77 @@ class _DocuTrackerGovernanceAuditScreenState
     );
   }
 
+  Widget _buildHeader() {
+    final visibleCount = _visibleEntries.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'Configuration audit log',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                color: DocuTrackerTokens.textPrimaryOf(context),
+                height: 1.2,
+              ),
+            ),
+            if (!_loading)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.insetOf(context),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: DocuTrackerTokens.borderSubtleOf(context),
+                  ),
+                ),
+                child: Text(
+                  '$visibleCount ${visibleCount == 1 ? 'record' : 'records'} shown',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: DocuTrackerTokens.textSecondaryOf(context),
+                  ),
+                ),
+              ),
+            if (_hasActiveFilters)
+              TextButton.icon(
+                key: const ValueKey('audit-reset-filters'),
+                onPressed: _loading ? null : _resetFilters,
+                icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                label: const Text('Reset filters'),
+                style: TextButton.styleFrom(
+                  foregroundColor: DocuTrackerTokens.brand,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          'Track changes to access rules, workflows, overdue escalations, and official signatories—who made them, when, and what changed.',
+          style: DocuTrackerTokens.metaStyle(context).copyWith(fontSize: 12.5),
+        ),
+      ],
+    );
+  }
+
   Widget _buildCategoryTabs() {
     Widget chip(DocuTrackerAuditCategory? category, String label) {
       final selected = _category == category;
       return ChoiceChip(
         key: ValueKey('audit-category-${category?.name ?? 'all'}'),
-        label: Text(label),
+        visualDensity: VisualDensity.compact,
+        label: Text(label, style: const TextStyle(fontSize: 12.5)),
         selected: selected,
         showCheckmark: false,
         selectedColor: DocuTrackerTokens.brandSoftOf(context),
@@ -287,11 +457,25 @@ class _DocuTrackerGovernanceAuditScreenState
     final search = TextField(
       key: const ValueKey('audit-search'),
       controller: _searchController,
-      decoration: DocuTrackerTokens.warmSearchDecoration(
-        context,
-        'Search by person, role, or change',
-      ),
-      onChanged: (_) => setState(() {}),
+      decoration:
+          DocuTrackerTokens.warmSearchDecoration(
+            context,
+            'Search by person, role, workflow, or change',
+          ).copyWith(
+            suffixIcon: _searchController.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      _searchController.clear();
+                      _searchDebounce?.cancel();
+                      setState(() {});
+                      _load(page: 0);
+                    },
+                  ),
+          ),
+      onChanged: _onSearchChanged,
     );
     final type = DropdownButtonFormField<String>(
       key: ValueKey('audit-document-type-$_documentType'),
@@ -310,24 +494,68 @@ class _DocuTrackerGovernanceAuditScreenState
             child: Text(
               _documentTypeOptionLabel(value),
               overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13),
             ),
           ),
       ],
       onChanged: _loading ? null : _setDocumentType,
     );
+    final date = DropdownButtonFormField<_AuditDateRange>(
+      key: ValueKey('audit-date-range-${_activeDateRange.name}'),
+      initialValue: _activeDateRange,
+      isExpanded: true,
+      decoration: DocuTrackerStyles.dropdownDecoration(context, 'Time range'),
+      items: [
+        for (final range in _AuditDateRange.values)
+          DropdownMenuItem(
+            value: range,
+            child: Text(
+              range.label,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+      ],
+      onChanged: _loading ? null : _setDateRange,
+    );
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 700) {
+        if (constraints.maxWidth < 560) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [search, const SizedBox(height: 12), type],
+            children: [
+              search,
+              const SizedBox(height: 8),
+              type,
+              const SizedBox(height: 8),
+              date,
+            ],
+          );
+        }
+        if (constraints.maxWidth < 860) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              search,
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(flex: 3, child: type),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 2, child: date),
+                ],
+              ),
+            ],
           );
         }
         return Row(
           children: [
-            Expanded(child: search),
-            const SizedBox(width: 12),
-            SizedBox(width: 300, child: type),
+            Expanded(flex: 4, child: search),
+            const SizedBox(width: 10),
+            SizedBox(width: 240, child: type),
+            const SizedBox(width: 10),
+            SizedBox(width: 160, child: date),
           ],
         );
       },
@@ -346,18 +574,26 @@ class _DocuTrackerGovernanceAuditScreenState
             children: [
               Icon(
                 Icons.history_toggle_off_rounded,
-                size: 40,
+                size: 38,
                 color: DocuTrackerTokens.textMutedOf(context),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 _entries.isEmpty
                     ? 'No changes recorded for these filters yet.'
-                    : 'No changes on this page match your search.',
+                    : 'No changes match your search.',
                 key: const ValueKey('audit-empty'),
                 textAlign: TextAlign.center,
                 style: DocuTrackerTokens.subtitleStyle(context),
               ),
+              if (_hasActiveFilters) ...[
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: _resetFilters,
+                  style: DocuTrackerTokens.brandOutlinedStyle(context: context),
+                  child: const Text('Clear filters'),
+                ),
+              ],
             ],
           ),
         ),
@@ -397,7 +633,26 @@ class _DocuTrackerGovernanceAuditScreenState
     final diff = today.difference(day).inDays;
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
-    return MaterialLocalizations.of(context).formatMediumDate(local);
+    return _formatDateWithYear(local);
+  }
+
+  String _formatDateWithYear(DateTime local) {
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${weekdays[local.weekday - 1]}, ${months[local.month - 1]} ${local.day}, ${local.year}';
   }
 
   String _timeLabel(DateTime? timestamp) {
@@ -407,84 +662,18 @@ class _DocuTrackerGovernanceAuditScreenState
     ).formatTimeOfDay(TimeOfDay.fromDateTime(timestamp.toLocal()));
   }
 
+  String _fullTimestamp(DateTime? timestamp) {
+    if (timestamp == null) return '';
+    final local = timestamp.toLocal();
+    return '${_formatDateWithYear(local)} · ${_timeLabel(timestamp)}';
+  }
+
   void _showDetails(DocuTrackerGovernanceAuditEntry entry) {
-    final changes = entry.changes;
-    final timestamp = entry.createdAt;
+    final whenText = _fullTimestamp(entry.createdAt);
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(entry.title),
-        content: SizedBox(
-          width: 620,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  entry.summary,
-                  style: DocuTrackerTokens.subtitleStyle(dialogContext),
-                ),
-                const SizedBox(height: 16),
-                _DetailLine(label: 'Changed by', value: entry.actorLabel),
-                if (timestamp != null)
-                  _DetailLine(
-                    label: 'When',
-                    value: '${_dayLabel(timestamp)}, ${_timeLabel(timestamp)}',
-                  ),
-                if (entry.targetLabel != null)
-                  _DetailLine(label: 'Applies to', value: entry.targetLabel!),
-                if (entry.documentType != null)
-                  _DetailLine(
-                    label: 'Document type',
-                    value: entry.documentScopeLabel,
-                  ),
-                if (entry.workflowVersion != null)
-                  _DetailLine(
-                    label: 'Workflow version',
-                    value: 'v${entry.workflowVersion}',
-                  ),
-                if ((entry.reason ?? '').trim().isNotEmpty)
-                  _DetailLine(label: 'Reason', value: entry.reason!.trim()),
-                if (changes.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    'What changed',
-                    style: DocuTrackerTokens.titleStyle(dialogContext),
-                  ),
-                  const SizedBox(height: 8),
-                  _ChangeTable(changes: changes),
-                ],
-                const SizedBox(height: 12),
-                Theme(
-                  data: Theme.of(
-                    dialogContext,
-                  ).copyWith(dividerColor: Colors.transparent),
-                  child: ExpansionTile(
-                    key: const ValueKey('audit-technical-details'),
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: EdgeInsets.zero,
-                    title: Text(
-                      'Technical details',
-                      style: DocuTrackerTokens.metaStyle(dialogContext),
-                    ),
-                    children: [
-                      _JsonState(title: 'Before', value: entry.beforeState),
-                      const SizedBox(height: 12),
-                      _JsonState(title: 'After', value: entry.afterState),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
+      builder: (dialogContext) =>
+          _AuditDetailDialog(entry: entry, formattedWhen: whenText),
     );
   }
 }
@@ -513,20 +702,482 @@ class _DocuTrackerGovernanceAuditScreenState
       ),
     };
 
+class _AuditDetailDialog extends StatelessWidget {
+  const _AuditDetailDialog({required this.entry, required this.formattedWhen});
+
+  final DocuTrackerGovernanceAuditEntry entry;
+  final String formattedWhen;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, color) = _categoryVisual(entry.category);
+    final tone = DocuTrackerTokens.toneOf(context, color);
+    final changes = entry.changes;
+    final steps = entry.workflowSteps;
+    final size = MediaQuery.sizeOf(context);
+    final isPhone = size.width < 560;
+
+    final metadata = <(String, String)>[
+      ('Changed by', entry.actorLabel),
+      if (formattedWhen.isNotEmpty) ('When', formattedWhen),
+      if (entry.targetLabel != null) ('Applies to', entry.targetLabel!),
+      if (entry.documentType != null)
+        ('Document type', entry.documentScopeLabel),
+      if (entry.workflowVersion != null)
+        ('Workflow version', 'v${entry.workflowVersion}'),
+      if ((entry.reason ?? '').trim().isNotEmpty)
+        ('Reason', entry.reason!.trim()),
+    ];
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isPhone ? 12 : 24,
+        vertical: isPhone ? 16 : 24,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 640,
+          maxHeight: size.height * 0.88,
+        ),
+        child: Material(
+          color: DocuTrackerTokens.surfaceOf(context),
+          elevation: 16,
+          shadowColor: Colors.black.withValues(alpha: 0.24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Pinned Header
+              Container(
+                padding: const EdgeInsets.fromLTRB(18, 14, 10, 14),
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.insetOf(context),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: color.withValues(
+                          alpha: DocuTrackerTokens.isDark(context)
+                              ? 0.22
+                              : 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Icon(icon, size: 19, color: tone),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                entry.title,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: DocuTrackerTokens.textPrimaryOf(
+                                    context,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  entry.category.label,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: tone,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            entry.summary,
+                            style: DocuTrackerTokens.metaStyle(
+                              context,
+                            ).copyWith(fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+              // Scrollable Content
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _MetadataGrid(items: metadata),
+                      if (changes.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text(
+                          entry.changesSectionTitle,
+                          style: DocuTrackerTokens.titleStyle(
+                            context,
+                          ).copyWith(fontSize: 14, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        _ChangeTable(
+                          changes: changes,
+                          isComparison: entry.hasBeforeAndAfter,
+                        ),
+                      ],
+                      if (steps.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text(
+                          'Workflow steps (${steps.length})',
+                          style: DocuTrackerTokens.titleStyle(
+                            context,
+                          ).copyWith(fontSize: 14, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        for (var i = 0; i < steps.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          _WorkflowStepAuditCard(step: steps[i]),
+                        ],
+                      ],
+                      const SizedBox(height: 12),
+                      Theme(
+                        data: Theme.of(
+                          context,
+                        ).copyWith(dividerColor: Colors.transparent),
+                        child: ExpansionTile(
+                          key: const ValueKey('audit-technical-details'),
+                          tilePadding: EdgeInsets.zero,
+                          childrenPadding: const EdgeInsets.only(bottom: 4),
+                          dense: true,
+                          title: Text(
+                            'Technical details',
+                            style: DocuTrackerTokens.metaStyle(
+                              context,
+                            ).copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          children: [
+                            _JsonState(
+                              title: 'Before',
+                              value: entry.beforeState,
+                            ),
+                            const SizedBox(height: 10),
+                            _JsonState(title: 'After', value: entry.afterState),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // Pinned Footer
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  ),
+                ),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      key: const ValueKey('audit-copy-summary'),
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(
+                            text: entry.toPlainTextSummary(formattedWhen),
+                          ),
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                          const SnackBar(
+                            content: Text('Audit summary copied to clipboard.'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy summary'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: DocuTrackerTokens.textSecondaryOf(
+                          context,
+                        ),
+                      ),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: DocuTrackerTokens.brandFilledStyle(context),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetadataGrid extends StatelessWidget {
+  const _MetadataGrid({required this.items});
+
+  final List<(String, String)> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final twoCols = constraints.maxWidth >= 420;
+          final cellWidth = twoCols
+              ? (constraints.maxWidth - 14) / 2
+              : constraints.maxWidth;
+          return Wrap(
+            spacing: 14,
+            runSpacing: 10,
+            children: [
+              for (final item in items)
+                SizedBox(
+                  width: cellWidth,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.$1,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: DocuTrackerTokens.textMutedOf(context),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.$2,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: DocuTrackerTokens.textPrimaryOf(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _WorkflowStepAuditCard extends StatelessWidget {
+  const _WorkflowStepAuditCard({required this.step});
+
+  final DocuTrackerAuditWorkflowStep step;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = DocuTrackerTokens.textMutedOf(context);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
+        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: DocuTrackerTokens.brandSoftOf(context),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'Step ${step.stepOrder}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: DocuTrackerTokens.brand,
+                  ),
+                ),
+              ),
+              Text(
+                step.label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                ),
+              ),
+              if (!step.enabled) _StepBadge(label: 'Disabled', color: muted),
+              if (step.requiresPhysicalReceipt)
+                const _StepBadge(
+                  label: 'Paper receipt required',
+                  color: DocuTrackerTokens.brand,
+                ),
+              if (step.requiresSignature)
+                const _StepBadge(
+                  label: 'Signature required',
+                  color: Color(0xFF7C3AED),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _StepInfoRow(label: 'Reviewers', value: step.reviewersLabel),
+          if (step.departmentLabel != null)
+            _StepInfoRow(label: 'Office', value: step.departmentLabel!),
+          _StepInfoRow(label: 'Allowed actions', value: step.actionsLabel),
+          if (step.deadlineLabel != null)
+            _StepInfoRow(label: 'Step deadline', value: step.deadlineLabel!),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepBadge extends StatelessWidget {
+  const _StepBadge({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = DocuTrackerTokens.toneOf(context, color);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: tone,
+        ),
+      ),
+    );
+  }
+}
+
+class _StepInfoRow extends StatelessWidget {
+  const _StepInfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: DocuTrackerTokens.textMutedOf(context),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: DocuTrackerTokens.textPrimaryOf(context),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _AuditPager extends StatelessWidget {
   const _AuditPager({
     required this.page,
+    required this.itemCount,
+    required this.pageSize,
     required this.hasNextPage,
     required this.onPageChanged,
   });
 
   final int page;
+  final int itemCount;
+  final int pageSize;
   final bool hasNextPage;
   final ValueChanged<int> onPageChanged;
 
   @override
   Widget build(BuildContext context) {
     final muted = DocuTrackerTokens.textMutedOf(context);
+    final start = page * pageSize + 1;
+    final end = page * pageSize + itemCount;
     Widget arrow({
       required Key key,
       required IconData icon,
@@ -543,12 +1194,24 @@ class _AuditPager extends StatelessWidget {
       );
     }
 
-    return Padding(
+    return Container(
+      key: const ValueKey('audit-pager'),
       padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
+        ),
+      ),
       child: Row(
-        key: const ValueKey('audit-pager'),
-        mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          Expanded(
+            child: Text(
+              itemCount == 0
+                  ? 'No records on this page'
+                  : 'Showing $start–$end${hasNextPage ? '+' : ''}',
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+          ),
           arrow(
             key: const ValueKey('audit-first-page'),
             icon: Icons.keyboard_double_arrow_left_rounded,
@@ -565,7 +1228,7 @@ class _AuditPager extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 30),
             height: 30,
             alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               color: DocuTrackerTokens.surfaceOf(context),
               borderRadius: BorderRadius.circular(8),
@@ -575,7 +1238,7 @@ class _AuditPager extends StatelessWidget {
               'Page ${page + 1}',
               key: const ValueKey('audit-page-label'),
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 color: DocuTrackerTokens.brand,
               ),
@@ -600,13 +1263,13 @@ class _DayHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+    padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
     child: Text(
       label.toUpperCase(),
       style: TextStyle(
         fontSize: 11,
         fontWeight: FontWeight.w800,
-        letterSpacing: 1.1,
+        letterSpacing: 0.9,
         color: DocuTrackerTokens.textMutedOf(context),
       ),
     ),
@@ -628,6 +1291,7 @@ class _AuditRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final (icon, color) = _categoryVisual(entry.category);
     final tone = DocuTrackerTokens.toneOf(context, color);
+    final muted = DocuTrackerTokens.textMutedOf(context);
     final radius = BorderRadius.circular(DocuTrackerTokens.radiusMd);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -639,85 +1303,141 @@ class _AuditRow extends StatelessWidget {
           borderRadius: radius,
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
               borderRadius: radius,
               border: Border.all(
                 color: DocuTrackerTokens.borderSubtleOf(context),
               ),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  height: 38,
-                  width: 38,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: color.withValues(
-                      alpha: DocuTrackerTokens.isDark(context) ? 0.2 : 0.1,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 560;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      height: 36,
+                      width: 36,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: color.withValues(
+                          alpha: DocuTrackerTokens.isDark(context) ? 0.2 : 0.1,
+                        ),
+                        borderRadius: BorderRadius.circular(
+                          DocuTrackerTokens.radiusSm,
+                        ),
+                      ),
+                      child: Icon(icon, color: tone, size: 19),
                     ),
-                    borderRadius: BorderRadius.circular(
-                      DocuTrackerTokens.radiusSm,
-                    ),
-                  ),
-                  child: Icon(icon, color: tone, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            entry.title,
-                            style: DocuTrackerTokens.titleStyle(context),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: color.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              entry.category.label,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: tone,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      entry.title,
+                                      style: DocuTrackerTokens.titleStyle(
+                                        context,
+                                      ).copyWith(fontSize: 14),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: color.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        entry.category.label,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: tone,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
+                              if (wide && time.isNotEmpty) ...[
+                                const SizedBox(width: 10),
+                                Text(
+                                  time,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: muted,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            entry.summary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: DocuTrackerTokens.subtitleStyle(
+                              context,
+                            ).copyWith(fontSize: 13),
+                          ),
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                'by ${entry.actorLabel}',
+                                style: DocuTrackerTokens.metaStyle(
+                                  context,
+                                ).copyWith(fontSize: 12),
+                              ),
+                              if (!wide && time.isNotEmpty)
+                                Text(
+                                  '· $time',
+                                  style: DocuTrackerTokens.metaStyle(
+                                    context,
+                                  ).copyWith(fontSize: 12),
+                                ),
+                              if (entry.documentType != null)
+                                Text(
+                                  '· ${entry.documentScopeLabel}',
+                                  style: DocuTrackerTokens.metaStyle(
+                                    context,
+                                  ).copyWith(fontSize: 12),
+                                ),
+                            ],
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        entry.summary,
-                        style: DocuTrackerTokens.subtitleStyle(context),
+                    ),
+                    const SizedBox(width: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: muted,
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        [
-                          'by ${entry.actorLabel}',
-                          if (time.isNotEmpty) time,
-                        ].join(' · '),
-                        style: DocuTrackerTokens.metaStyle(context),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: DocuTrackerTokens.textMutedOf(context),
-                ),
-              ],
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -727,13 +1447,15 @@ class _AuditRow extends StatelessWidget {
 }
 
 class _ChangeTable extends StatelessWidget {
-  const _ChangeTable({required this.changes});
+  const _ChangeTable({required this.changes, required this.isComparison});
 
   final List<DocuTrackerAuditChange> changes;
+  final bool isComparison;
 
   @override
   Widget build(BuildContext context) {
     final muted = DocuTrackerTokens.textMutedOf(context);
+    final primary = DocuTrackerTokens.textPrimaryOf(context);
     return Container(
       decoration: BoxDecoration(
         color: DocuTrackerTokens.insetOf(context),
@@ -742,85 +1464,85 @@ class _ChangeTable extends StatelessWidget {
       ),
       child: Column(
         children: [
-          for (final change in changes)
+          for (var i = 0; i < changes.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 130,
-                    child: Text(
-                      change.field,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: DocuTrackerTokens.textSecondaryOf(context),
-                      ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final change = changes[i];
+                  final stacked = constraints.maxWidth < 380;
+                  final labelWidget = Text(
+                    change.field,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: DocuTrackerTokens.textSecondaryOf(context),
                     ),
-                  ),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(
-                            text: change.before ?? '(none)',
-                            style: TextStyle(color: muted),
-                          ),
-                          TextSpan(
-                            text: '  →  ',
-                            style: TextStyle(color: muted),
-                          ),
-                          TextSpan(
-                            text: change.after ?? '(removed)',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: DocuTrackerTokens.textPrimaryOf(context),
+                  );
+                  final valueWidget = isComparison
+                      ? Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              change.before ?? 'Not set',
+                              style: TextStyle(fontSize: 12.5, color: muted),
                             ),
+                            Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 13,
+                              color: muted,
+                            ),
+                            Text(
+                              change.after ?? 'Removed',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: primary,
+                              ),
+                            ),
+                          ],
+                        )
+                      : Text(
+                          change.after ?? change.before ?? '—',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: primary,
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                        );
+                  if (stacked) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        labelWidget,
+                        const SizedBox(height: 3),
+                        valueWidget,
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(width: 140, child: labelWidget),
+                      const SizedBox(width: 10),
+                      Expanded(child: valueWidget),
+                    ],
+                  );
+                },
               ),
             ),
+          ],
         ],
       ),
     );
   }
-}
-
-class _DetailLine extends StatelessWidget {
-  const _DetailLine({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 130,
-          child: Text(
-            label,
-            style: DocuTrackerTokens.metaStyle(context).copyWith(fontSize: 13),
-          ),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              color: DocuTrackerTokens.textPrimaryOf(context),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 class _JsonState extends StatelessWidget {
@@ -831,28 +1553,32 @@ class _JsonState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = value == null || value!.isEmpty
-        ? 'No recorded values'
+    final text = value == null
+        ? 'No snapshot recorded'
         : const JsonEncoder.withIndent('  ').convert(value);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: DocuTrackerTokens.metaStyle(context)),
-        const SizedBox(height: 5),
+        Text(
+          title,
+          style: DocuTrackerTokens.metaStyle(
+            context,
+          ).copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             color: DocuTrackerTokens.insetOf(context),
             borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
+            border: Border.all(
+              color: DocuTrackerTokens.borderSubtleOf(context),
+            ),
           ),
           child: SelectableText(
             text,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12,
-              color: DocuTrackerTokens.textSecondaryOf(context),
-            ),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
           ),
         ),
       ],

@@ -12,6 +12,7 @@ const {
   addDocumentRemark,
   createDocument: createDocumentEngine,
   getRegistrationContext,
+  getWorkflowCompatibility,
   checkDuplicateOfficialNumber,
   registerExternalDocument,
   deleteOwnDraft,
@@ -93,6 +94,13 @@ const {
 const {
   listHrWorkflowMirrors,
 } = require('../services/docutrackerHrWorkflowMirrorService');
+const {
+  normalizeStepSignaturePolicy,
+  validateStepSignaturePolicyInput,
+  getDocumentSignatureStatus,
+  recordPhysicalSignature,
+  getPhysicalSignatureEvidence,
+} = require('../services/docutrackerPhysicalSignatureService');
 
 const router = express.Router();
 const protect = [authMiddleware];
@@ -464,6 +472,35 @@ router.get('/registration-context', protect, async (req, res) => {
   } catch (err) {
     console.error('[docutracker GET /registration-context]', err);
     res.status(500).json({ error: 'Failed to load registration context' });
+  }
+});
+
+/**
+ * GET /api/docutracker/workflow-compatibility
+ * Read-only compatibility preview for document registration and draft submission.
+ * Query: ?document_type=&registration_mode=external&document_format=physical_only
+ */
+router.get('/workflow-compatibility', protect, async (req, res) => {
+  try {
+    const documentType = String(req.query.document_type || '').trim();
+    if (!documentType) {
+      return res.status(400).json({ error: 'document_type is required' });
+    }
+    const registrationMode = String(req.query.registration_mode || 'external').trim();
+    const documentFormat = String(req.query.document_format || 'physical_only').trim();
+    const result = await getWorkflowCompatibility(pool, {
+      documentType,
+      registrationMode,
+      documentFormat,
+    });
+    return res.json(result);
+  } catch (err) {
+    const mapped = mapWorkflowServiceError(err);
+    if (err?.code === 'VALIDATION') {
+      return res.status(mapped.status).json({ error: mapped.error });
+    }
+    console.error('[docutracker GET /workflow-compatibility]', err);
+    return res.status(500).json({ error: 'Failed to inspect workflow compatibility' });
   }
 });
 
@@ -1235,9 +1272,51 @@ router.get('/escalation-configs', protect, requireAdmin, async (req, res) => {
   }
 });
 
+function collectAuditLookupIds(rows) {
+  const userIds = new Set();
+  const departmentIds = new Set();
+  const addUser = (v) => {
+    const s = String(v || '').trim();
+    if (isUuid(s)) userIds.add(s);
+  };
+  const addDept = (v) => {
+    const s = String(v || '').trim();
+    if (isUuid(s)) departmentIds.add(s);
+  };
+  const walk = (state) => {
+    if (!state || typeof state !== 'object') return;
+    addUser(state.user_id);
+    addUser(state.employee_id);
+    addUser(state.assigned_signer_id);
+    addDept(state.department_id);
+    if (Array.isArray(state.user_ids)) state.user_ids.forEach(addUser);
+    if (Array.isArray(state.steps)) {
+      for (const step of state.steps) {
+        if (!step || typeof step !== 'object') continue;
+        addDept(step.department_id);
+        addUser(step.user_id);
+        if (Array.isArray(step.user_ids)) step.user_ids.forEach(addUser);
+      }
+    }
+    if (Array.isArray(state.assignees)) {
+      for (const a of state.assignees) {
+        if (a && typeof a === 'object') addUser(a.user_id);
+      }
+    }
+  };
+  for (const row of rows) {
+    walk(row.before_state);
+    walk(row.after_state);
+  }
+  return {
+    userIds: Array.from(userIds),
+    departmentIds: Array.from(departmentIds),
+  };
+}
+
 /**
  * GET /api/docutracker/governance-audit
- * Admin-only immutable configuration audit trail.
+ * Admin-only immutable configuration audit trail (read-only enrichment).
  */
 router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
   try {
@@ -1247,7 +1326,7 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
     const where = [];
     const add = (sql, value) => {
       params.push(value);
-      where.push(sql.replace('?', `$${params.length}`));
+      where.push(sql.replace(/\?/g, `$${params.length}`));
     };
     if (req.query.document_type) add('a.document_type = ?', String(req.query.document_type));
     if (req.query.event_type) {
@@ -1272,19 +1351,97 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
     if (req.query.target_role_id) {
       add('a.target_role_id = ?', String(req.query.target_role_id).trim().toLowerCase());
     }
+    if (req.query.q) {
+      const q = String(req.query.q).trim();
+      if (q) {
+        add(
+          `(COALESCE(u.full_name, '') ILIKE ? OR COALESCE(t.full_name, '') ILIKE ? OR COALESCE(a.target_role_id, '') ILIKE ? OR COALESCE(a.document_type, '') ILIKE ? OR COALESCE(a.event_type, '') ILIKE ? OR COALESCE(a.reason, '') ILIKE ? OR COALESCE(a.before_state::text, '') ILIKE ? OR COALESCE(a.after_state::text, '') ILIKE ?)`,
+          `%${q}%`
+        );
+      }
+    }
+    if (req.query.from) {
+      const fromDate = new Date(String(req.query.from));
+      if (!Number.isNaN(fromDate.getTime())) {
+        add('a.created_at >= ?::timestamptz', fromDate.toISOString());
+      }
+    }
+    if (req.query.to) {
+      const toDate = new Date(String(req.query.to));
+      if (!Number.isNaN(toDate.getTime())) {
+        add('a.created_at <= ?::timestamptz', toDate.toISOString());
+      }
+    }
     const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
     params.push(limit, offset);
     const result = await pool.query(
-      `SELECT a.*, u.full_name AS actor_name, t.full_name AS target_user_name
+      `SELECT a.*, u.full_name AS actor_name, t.full_name AS target_user_name,
+              CASE
+                WHEN a.event_type = 'workflow_published'
+                     AND a.before_state IS NULL
+                     AND a.workflow_version IS NOT NULL
+                     AND a.workflow_version > 1
+                     AND prev_v.version IS NOT NULL
+                THEN jsonb_build_object(
+                  'document_type', prev_v.document_type,
+                  'version', prev_v.version,
+                  'review_deadline_hours', prev_v.review_deadline_hours,
+                  'steps', prev_v.steps
+                )
+                ELSE a.before_state
+              END AS effective_before_state
        FROM docutracker_governance_audit a
        LEFT JOIN users u ON u.id = a.actor_id
        LEFT JOIN users t ON t.id = a.target_user_id
+       LEFT JOIN docutracker_routing_config_versions prev_v
+         ON a.event_type = 'workflow_published'
+        AND a.before_state IS NULL
+        AND a.workflow_version IS NOT NULL
+        AND a.workflow_version > 1
+        AND prev_v.document_type = a.document_type
+        AND prev_v.version = a.workflow_version - 1
        ${filter}
        ORDER BY a.created_at DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
-    res.json(result.rows);
+
+    const rows = result.rows.map((row) => {
+      const { effective_before_state, ...rest } = row;
+      return {
+        ...rest,
+        before_state: effective_before_state ?? row.before_state,
+      };
+    });
+
+    const { userIds, departmentIds } = collectAuditLookupIds(rows);
+    const resolvedNames = {};
+    const resolvedDepartments = {};
+    if (userIds.length) {
+      const uRes = await pool.query(
+        'SELECT id::text AS id, full_name FROM users WHERE id = ANY($1::uuid[])',
+        [userIds]
+      );
+      for (const r of uRes.rows) {
+        if (r.full_name) resolvedNames[r.id] = r.full_name;
+      }
+    }
+    if (departmentIds.length) {
+      const dRes = await pool.query(
+        'SELECT id::text AS id, name FROM departments WHERE id = ANY($1::uuid[])',
+        [departmentIds]
+      );
+      for (const r of dRes.rows) {
+        if (r.name) resolvedDepartments[r.id] = r.name;
+      }
+    }
+
+    const enriched = rows.map((row) => ({
+      ...row,
+      resolved_names: resolvedNames,
+      resolved_departments: resolvedDepartments,
+    }));
+    res.json(enriched);
   } catch (err) {
     console.error('[docutracker GET /governance-audit]', err);
     res.status(500).json({ error: 'Failed to fetch governance audit log' });
@@ -1404,6 +1561,15 @@ router.patch('/escalation-configs/:id', protect, requireAdmin, async (req, res) 
       return res.status(400).json({ error: 'No fields to update' });
     }
 
+    const beforeRes = await pool.query(
+      `SELECT * FROM docutracker_escalation_configs WHERE id = $1::uuid LIMIT 1`,
+      [id]
+    );
+    if (!beforeRes.rows.length) {
+      return res.status(404).json({ error: 'Escalation config not found' });
+    }
+    const beforeEscalation = beforeRes.rows[0];
+
     params.push(id);
     const result = await pool.query(
       `UPDATE docutracker_escalation_configs
@@ -1421,6 +1587,7 @@ router.patch('/escalation-configs/:id', protect, requireAdmin, async (req, res) 
       entityType: 'escalation_config',
       entityId: result.rows[0].id,
       documentType: result.rows[0].document_type,
+      beforeState: beforeEscalation,
       afterState: result.rows[0],
     });
     return res.json(result.rows[0]);
@@ -1968,39 +2135,51 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'document_type and steps[] are required' });
     }
     // Validate step structure before saving (basic guards).
+    for (let idx = 0; idx < steps.length; idx += 1) {
+      const rawStep = steps[idx] || {};
+      const order = Number(rawStep.step_order ?? rawStep.stepOrder ?? idx + 1);
+      const sigErr = validateStepSignaturePolicyInput(rawStep, order);
+      if (sigErr) {
+        return res.status(400).json({ error: sigErr });
+      }
+    }
     const normalizedSteps = steps
-      .map((s) => ({
-        step_order: Number(s.step_order ?? s.stepOrder ?? 0),
-        assignee_type: String(s.assignee_type ?? s.assigneeType ?? '').trim().toLowerCase(),
-        assignee_source: String(
-          s.assignee_source ?? s.assigneeSource ?? 'specific_users'
-        ).trim().toLowerCase(),
-        role_id: s.role_id ?? s.roleId ?? null,
-        department_id: s.department_id ?? s.departmentId ?? null,
-        user_ids: (Array.isArray(s.user_ids)
-          ? s.user_ids
-          : Array.isArray(s.userIds)
-            ? s.userIds
-            : null
-        )?.map((id) => String(id).trim()).filter(Boolean) ?? null,
-        label: s.label ?? null,
-        enabled: s.enabled !== false,
-        deadline_hours:
-          s.deadline_hours != null
-            ? Number(s.deadline_hours)
-            : s.deadlineHours != null
-              ? Number(s.deadlineHours)
+      .map((s) => {
+        const sigPolicy = normalizeStepSignaturePolicy(s);
+        return {
+          step_order: Number(s.step_order ?? s.stepOrder ?? 0),
+          assignee_type: String(s.assignee_type ?? s.assigneeType ?? '').trim().toLowerCase(),
+          assignee_source: String(
+            s.assignee_source ?? s.assigneeSource ?? 'specific_users'
+          ).trim().toLowerCase(),
+          role_id: s.role_id ?? s.roleId ?? null,
+          department_id: s.department_id ?? s.departmentId ?? null,
+          user_ids: (Array.isArray(s.user_ids)
+            ? s.user_ids
+            : Array.isArray(s.userIds)
+              ? s.userIds
+              : null
+          )?.map((id) => String(id).trim()).filter(Boolean) ?? null,
+          label: s.label ?? null,
+          enabled: s.enabled !== false,
+          deadline_hours:
+            s.deadline_hours != null
+              ? Number(s.deadline_hours)
+              : s.deadlineHours != null
+                ? Number(s.deadlineHours)
+                : null,
+          requires_signature: sigPolicy.requires_signature,
+          signature_policy: sigPolicy.signature_policy,
+          signature_evidence_policy: sigPolicy.signature_evidence_policy,
+          requires_physical_receipt:
+            s.requires_physical_receipt === true || s.requiresPhysicalReceipt === true,
+          allowed_actions: Array.isArray(s.allowed_actions)
+            ? s.allowed_actions.map((action) => String(action).trim().toLowerCase())
+            : Array.isArray(s.allowedActions)
+              ? s.allowedActions.map((action) => String(action).trim().toLowerCase())
               : null,
-        requires_signature:
-          s.requires_signature === true || s.requiresSignature === true,
-        requires_physical_receipt:
-          s.requires_physical_receipt === true || s.requiresPhysicalReceipt === true,
-        allowed_actions: Array.isArray(s.allowed_actions)
-          ? s.allowed_actions.map((action) => String(action).trim().toLowerCase())
-          : Array.isArray(s.allowedActions)
-            ? s.allowedActions.map((action) => String(action).trim().toLowerCase())
-            : null,
-      }))
+        };
+      })
       .filter((s) => Number.isFinite(s.step_order) && s.step_order > 0)
       .sort((a, b) => a.step_order - b.step_order);
 
@@ -2166,6 +2345,17 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
       );
       const nextVersion = nextVersionRes.rows?.[0]?.next_version ?? 1;
       const prevVersion = nextVersion > 1 ? nextVersion - 1 : null;
+      let prevVersionRow = null;
+      if (prevVersion != null) {
+        const prevRowRes = await client.query(
+          `SELECT document_type, steps, review_deadline_hours, version
+           FROM docutracker_routing_config_versions
+           WHERE document_type = $1 AND version = $2
+           LIMIT 1`,
+          [document_type, prevVersion]
+        );
+        prevVersionRow = prevRowRes.rows?.[0] || null;
+      }
 
       /** Preserve per-user allowed_actions from the previous workflow version. */
       const preservedActionsByStepUser = new Map();
@@ -2218,24 +2408,52 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
         [document_type, nextVersion]
       );
 
+      const hasStepPolicyColsRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'docutracker_workflow_steps'
+           AND column_name IN ('signature_policy', 'signature_evidence_policy')`
+      );
+      const hasStepPolicyCols = (hasStepPolicyColsRes.rows?.[0]?.cnt || 0) === 2;
+
       const stepIdByOrder = new Map();
       for (const s of normalizedSteps) {
-        const ins = await client.query(
-          `INSERT INTO docutracker_workflow_steps
-           (document_type, workflow_version, step_order, department_id,
-            assignee_source, label, enabled)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id`,
-          [
-            document_type,
-            nextVersion,
-            s.step_order,
-            s.department_id || null, // null is fine; no ::uuid cast needed for null
-            s.assignee_source,
-            s.label || null,
-            s.enabled !== false,
-          ]
-        );
+        const ins = hasStepPolicyCols
+          ? await client.query(
+              `INSERT INTO docutracker_workflow_steps
+               (document_type, workflow_version, step_order, department_id,
+                assignee_source, label, enabled, signature_policy, signature_evidence_policy)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               RETURNING id`,
+              [
+                document_type,
+                nextVersion,
+                s.step_order,
+                s.department_id || null,
+                s.assignee_source,
+                s.label || null,
+                s.enabled !== false,
+                s.signature_policy,
+                s.signature_evidence_policy,
+              ]
+            )
+          : await client.query(
+              `INSERT INTO docutracker_workflow_steps
+               (document_type, workflow_version, step_order, department_id,
+                assignee_source, label, enabled)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               RETURNING id`,
+              [
+                document_type,
+                nextVersion,
+                s.step_order,
+                s.department_id || null, // null is fine; no ::uuid cast needed for null
+                s.assignee_source,
+                s.label || null,
+                s.enabled !== false,
+              ]
+            );
         stepIdByOrder.set(s.step_order, ins.rows?.[0]?.id);
       }
 
@@ -2276,6 +2494,7 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
         entityId: `${document_type}:${nextVersion}`,
         documentType: document_type,
         workflowVersion: nextVersion,
+        beforeState: prevVersionRow,
         afterState: vRes.rows[0],
       });
       await client.query('COMMIT');
@@ -2454,7 +2673,7 @@ router.put('/workflow-steps/:stepId/assignees', protect, requireAdmin, async (re
     try {
       await client.query('BEGIN');
       const stepExists = await client.query(
-        `SELECT id, department_id, assignee_source,
+        `SELECT id, department_id, assignee_source, document_type, workflow_version, step_order, step_label,
             EXISTS(SELECT 1 FROM docutracker_routing_config_versions v
               WHERE v.document_type=s.document_type AND v.version=s.workflow_version
                 AND v.shared_workflow_id IS NOT NULL) AS shared_version
@@ -2532,6 +2751,15 @@ router.put('/workflow-steps/:stepId/assignees', protect, requireAdmin, async (re
         }
       }
 
+      const prevAssigneesRes = await client.query(
+        `SELECT user_id::text AS user_id, is_primary, backup_rank, is_enabled, allowed_actions
+         FROM docutracker_workflow_step_assignees
+         WHERE step_id = $1::uuid
+         ORDER BY is_primary DESC, backup_rank ASC NULLS LAST`,
+        [stepId]
+      );
+      const prevAssignees = prevAssigneesRes.rows || [];
+
       await client.query(
         `DELETE FROM docutracker_workflow_step_assignees WHERE step_id = $1::uuid`,
         [stepId]
@@ -2546,12 +2774,24 @@ router.put('/workflow-steps/:stepId/assignees', protect, requireAdmin, async (re
         );
       }
 
+      const stepMeta = stepExists.rows[0] || {};
       await writeGovernanceAudit(client, {
         actorId: req.user.id,
         eventType: 'step_assignees_updated',
         entityType: 'workflow_step',
         entityId: stepId,
-        afterState: { assignees: normalized },
+        documentType: stepMeta.document_type || null,
+        workflowVersion: stepMeta.workflow_version ?? null,
+        beforeState: {
+          step_order: stepMeta.step_order ?? null,
+          step_label: stepMeta.step_label || null,
+          assignees: prevAssignees,
+        },
+        afterState: {
+          step_order: stepMeta.step_order ?? null,
+          step_label: stepMeta.step_label || null,
+          assignees: normalized,
+        },
       });
       await client.query('COMMIT');
       return res.json({ ok: true, step_id: stepId, updated: normalized.length });
@@ -2899,6 +3139,127 @@ router.post('/documents/:id/remark', protect, async (req, res) => {
 });
 
 /**
+ * GET /api/docutracker/documents/:id/signature-status
+ * Read-only current-step dynamic signature policy, custody readiness, and
+ * recorded physical signatures.
+ */
+router.get('/documents/:id/signature-status', protect, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
+    const status = await getDocumentSignatureStatus(pool, req.user, id);
+    return res.json(status);
+  } catch (err) {
+    const mapped = mapWorkflowServiceError(err);
+    if (err?.status || err?.code === 'NOT_FOUND' || err?.code === 'FORBIDDEN' || err?.code === 'VALIDATION') {
+      return res.status(err.status || mapped.status).json({ error: mapped.error });
+    }
+    console.error('[docutracker GET /documents/:id/signature-status]', err);
+    return res.status(500).json({ error: 'Failed to load document signature status' });
+  }
+});
+
+/**
+ * POST /api/docutracker/documents/:id/physical-signatures
+ * Records a physical signing attestation (optional/required multipart evidence
+ * or JSON) and optionally executes Sign & Approve or Sign & Forward atomically.
+ */
+router.post(
+  '/documents/:id/physical-signatures',
+  protect,
+  optionalRegistrationUploadMw,
+  async (req, res) => {
+    const { id } = req.params;
+    let uploadedRelPath = null;
+    try {
+      if (isSourceOnlyDocumentId(id)) {
+        if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        return sourceOnlyDocumentResponse(res);
+      }
+      let uploadedFile = null;
+      if (req.file) {
+        uploadedRelPath = `${DOCUTRACKER_ATTACHMENT_SUBDIR}/${req.file.filename}`;
+        uploadedFile = {
+          relPath: uploadedRelPath,
+          absPath: req.file.path,
+          fileName: req.file.originalname || req.file.filename,
+          mimeType: req.file.mimetype || null,
+          fileSize: req.file.size,
+        };
+      }
+      const result = await recordPhysicalSignature(
+        pool,
+        req.user,
+        id,
+        req.body || {},
+        uploadedFile
+      );
+      if (result.already_recorded && uploadedRelPath) {
+        unlinkUploadedDocuTrackerFile(uploadedRelPath);
+      }
+      uploadedRelPath = null;
+      return res.status(result.already_recorded ? 200 : 201).json(result);
+    } catch (err) {
+      if (uploadedRelPath) {
+        unlinkUploadedDocuTrackerFile(uploadedRelPath);
+      }
+      const mapped = mapWorkflowServiceError(err);
+      if (
+        err?.status ||
+        err?.code === 'VALIDATION' ||
+        err?.code === 'FORBIDDEN' ||
+        err?.code === 'NOT_FOUND' ||
+        err?.code === 'CONFLICT'
+      ) {
+        return res.status(err.status || mapped.status).json({ error: mapped.error });
+      }
+      console.error('[docutracker POST /documents/:id/physical-signatures]', err);
+      return res.status(500).json({ error: 'Failed to record physical signature' });
+    }
+  }
+);
+
+/**
+ * GET /api/docutracker/documents/:id/physical-signatures/:signatureId/evidence
+ * Streams authorized physical signature supporting evidence.
+ */
+router.get(
+  '/documents/:id/physical-signatures/:signatureId/evidence',
+  protect,
+  async (req, res) => {
+    try {
+      const { id, signatureId } = req.params;
+      if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
+      const docRow = await loadDocumentRowForAccess(id);
+      if (!docRow) return res.status(404).json({ error: 'Document not found' });
+      if (!(await assertDocumentReadable(req, id)) || !(await canDownloadDocumentFile(pool, docRow, req.user))) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const evidence = await getPhysicalSignatureEvidence(pool, req.user, id, signatureId);
+      const filePath = path.join(UPLOAD_DIR, evidence.file_path);
+      const root = path.resolve(UPLOAD_DIR);
+      const resolved = path.resolve(filePath);
+      if (!resolved.startsWith(`${root}${path.sep}`) || !fs.existsSync(resolved)) {
+        return res.status(404).json({ error: 'Evidence file not found' });
+      }
+      const disposition =
+        String(req.query.download || '').toLowerCase() === 'true' ? 'attachment' : 'inline';
+      const safeName = String(evidence.file_name || 'evidence').replace(/["\r\n]/g, '_');
+      if (evidence.mime_type) res.setHeader('Content-Type', evidence.mime_type);
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+      return res.sendFile(resolved);
+    } catch (err) {
+      const mapped = mapWorkflowServiceError(err);
+      if (err?.status || err?.code === 'NOT_FOUND' || err?.code === 'FORBIDDEN') {
+        return res.status(err.status || mapped.status).json({ error: mapped.error });
+      }
+      console.error('[docutracker GET /physical-signatures/:signatureId/evidence]', err);
+      return res.status(500).json({ error: 'Failed to load signing evidence' });
+    }
+  }
+);
+
+/**
  * POST /api/docutracker/documents/:id/attachment
  * multipart/form-data: file (PDF, JPG, JPEG, PNG; max 10MB)
  */
@@ -2915,7 +3276,14 @@ router.post('/documents/:id/attachment', protect, uploadDocutrackerAttachmentMw,
     const docRow = await loadDocumentRowForAccess(id);
     if (!docRow) return res.status(404).json({ error: 'Document not found' });
     if (!(await assertDocumentReadable(req, id))) {
+      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
       return res.status(403).json({ error: 'Forbidden' });
+    }
+    if (String(docRow.registration_mode || 'native').toLowerCase() === 'external') {
+      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(403).json({
+        error: 'Registered existing documents preserve their original reference file and cannot replace it.',
+      });
     }
     const lockMessage = nativeDocumentContentLockMessage(docRow);
     if (lockMessage || !(await canModifyDocumentAttachment(pool, docRow, req.user))) {
@@ -3022,6 +3390,11 @@ router.delete('/documents/:id/attachment', protect, async (req, res) => {
     if (!docRow) return res.status(404).json({ error: 'Document not found' });
     if (!(await assertDocumentReadable(req, id))) {
       return res.status(403).json({ error: 'Forbidden' });
+    }
+    if (String(docRow.registration_mode || 'native').toLowerCase() === 'external') {
+      return res.status(403).json({
+        error: 'Registered existing documents preserve their original reference file and cannot remove it.',
+      });
     }
     const lockMessage = nativeDocumentContentLockMessage(docRow);
     if (lockMessage || !(await canModifyDocumentAttachment(pool, docRow, req.user))) {

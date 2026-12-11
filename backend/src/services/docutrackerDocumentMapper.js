@@ -45,6 +45,7 @@ function mapDocumentRow(row) {
     registration_acknowledged_by: row.registration_acknowledged_by ?? null,
     current_holder_id: row.current_holder_id,
     current_step: row.current_step,
+    current_step_occurrence_id: row.current_step_occurrence_id ?? null,
     status: normalizeStatus(row.status),
     sent_time: row.sent_time,
     deadline_time: row.deadline_time,

@@ -14,6 +14,7 @@ import 'package:hrms_plaridel/features/docutracker/models/document_notification.
 import 'package:hrms_plaridel/features/docutracker/models/document_release.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_action.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_governance_audit_entry.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_permission.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_effective_access_preview.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_permission_policy.dart';
@@ -228,6 +229,9 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String? actorId,
     String? targetUserId,
     String? targetRoleId,
+    String? search,
+    DateTime? from,
+    DateTime? to,
     int limit = 50,
     int offset = 0,
   }) async {
@@ -245,6 +249,9 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
             'event_type': eventType.trim(),
           if (actorId != null && actorId.trim().isNotEmpty)
             'actor_id': actorId.trim(),
+          if (search != null && search.trim().isNotEmpty) 'q': search.trim(),
+          if (from != null) 'from': from.toUtc().toIso8601String(),
+          if (to != null) 'to': to.toUtc().toIso8601String(),
           'limit': limit.clamp(1, 200),
           'offset': offset < 0 ? 0 : offset,
         },
@@ -1853,6 +1860,97 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
+  Future<DocuTrackerWorkflowCompatibility> getWorkflowCompatibility({
+    required String documentType,
+    String registrationMode = 'external',
+    String documentFormat = 'physical_only',
+  }) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/workflow-compatibility',
+      queryParameters: {
+        'document_type': documentType,
+        'registration_mode': registrationMode,
+        'document_format': documentFormat,
+      },
+    );
+    return DocuTrackerWorkflowCompatibility.fromJson(
+      Map<String, dynamic>.from(res.data ?? const {}),
+    );
+  }
+
+  Future<DocuTrackerDocumentSignatureStatus> getDocumentSignatureStatus(
+    String documentId,
+  ) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/documents/$documentId/signature-status',
+    );
+    return DocuTrackerDocumentSignatureStatus.fromJson(
+      Map<String, dynamic>.from(res.data ?? const {}),
+    );
+  }
+
+  Future<Map<String, dynamic>> recordPhysicalSignature({
+    required String documentId,
+    required bool acknowledgedPersonalSignature,
+    required String workflowAction,
+    String? remarks,
+    String? idempotencyKey,
+    List<int>? evidenceBytes,
+    String? evidenceFileName,
+  }) async {
+    final dynamic body;
+    if (evidenceBytes != null &&
+        evidenceBytes.isNotEmpty &&
+        (evidenceFileName ?? '').trim().isNotEmpty) {
+      final fields = <String, dynamic>{
+        'acknowledged_personal_signature': acknowledgedPersonalSignature
+            .toString(),
+        'workflow_action': workflowAction,
+        if (remarks != null && remarks.trim().isNotEmpty)
+          'remarks': remarks.trim(),
+        if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+          'idempotency_key': idempotencyKey.trim(),
+        'file': MultipartFile.fromBytes(
+          evidenceBytes,
+          filename: evidenceFileName!.trim(),
+        ),
+      };
+      body = FormData.fromMap(fields);
+    } else {
+      body = <String, dynamic>{
+        'acknowledged_personal_signature': acknowledgedPersonalSignature,
+        'workflow_action': workflowAction,
+        if (remarks != null && remarks.trim().isNotEmpty)
+          'remarks': remarks.trim(),
+        if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+          'idempotency_key': idempotencyKey.trim(),
+      };
+    }
+
+    final res = await ApiClient.instance.post<Map<String, dynamic>>(
+      '$_base/documents/$documentId/physical-signatures',
+      data: body,
+    );
+    return Map<String, dynamic>.from(res.data ?? const {});
+  }
+
+  Future<({List<int> bytes, String? contentType})>
+  downloadPhysicalSignatureEvidence({
+    required String documentId,
+    required String signatureId,
+    bool download = false,
+  }) async {
+    final res = await ApiClient.instance.get<List<int>>(
+      '$_base/documents/$documentId/physical-signatures/$signatureId/evidence',
+      queryParameters: download ? const {'download': 'true'} : null,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return (
+      bytes: res.data ?? const <int>[],
+      contentType: res.headers.value('content-type'),
+    );
+  }
+
   Future<List<Map<String, dynamic>>> listPendingPhysicalHandoffs() async {
     final res = await ApiClient.instance.get<Map<String, dynamic>>(
       '$_base/physical-handoffs/pending',
@@ -1904,6 +2002,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String? idempotencyKey,
     bool alsoApprove = false,
     bool approvalAcknowledged = false,
+    bool identityVerified = false,
     int? workflowVersion,
   }) async {
     final res = await ApiClient.instance.post<Map<String, dynamic>>(
@@ -1916,6 +2015,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
         if (alsoApprove) 'alsoApprove': true,
         if (alsoApprove) 'approvalAcknowledged': approvalAcknowledged,
+        if (identityVerified) 'identityVerified': true,
         if (workflowVersion != null) 'workflowVersion': workflowVersion,
       },
     );

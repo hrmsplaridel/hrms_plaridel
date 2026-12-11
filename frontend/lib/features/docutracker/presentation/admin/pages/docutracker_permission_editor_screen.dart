@@ -1000,17 +1000,21 @@ class _DocuTrackerPermissionEditorScreenState
           ],
         ),
         body: DocuTrackerResponsiveBody(
-          maxWidth: 1320,
+          maxWidth: double.infinity,
           padding: EdgeInsets.fromLTRB(
-            MediaQuery.sizeOf(context).width < 600 ? 12 : 20,
+            MediaQuery.sizeOf(context).width < 600 ? 12 : 28,
             14,
-            MediaQuery.sizeOf(context).width < 600 ? 12 : 20,
+            MediaQuery.sizeOf(context).width < 600 ? 12 : 28,
             0,
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final useTwoColumns = constraints.maxWidth >= 1040;
-              final previewWidth = constraints.maxWidth >= 1280 ? 430.0 : 380.0;
+              final previewWidth = constraints.maxWidth >= 1440
+                  ? 480.0
+                  : constraints.maxWidth >= 1220
+                  ? 430.0
+                  : 380.0;
               final previewCard = DocuTrackerEffectiveAccessPreviewCard(
                 employees: _directory.entries,
                 selectedUserId: _previewUserId,
@@ -1066,7 +1070,7 @@ class _DocuTrackerPermissionEditorScreenState
                               child: mainEditor,
                             ),
                           ),
-                          const SizedBox(width: 18),
+                          const SizedBox(width: 24),
                           SizedBox(
                             width: previewWidth,
                             child: SingleChildScrollView(

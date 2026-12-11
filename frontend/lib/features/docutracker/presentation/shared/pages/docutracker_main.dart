@@ -55,7 +55,7 @@ class _DocuTrackerMainState extends State<DocuTrackerMain> {
     return ColoredBox(
       color: AppTheme.dashCanvasOf(context),
       child: DocuTrackerResponsiveBody(
-        maxWidth: 1440,
+        maxWidth: double.infinity,
         padding: EdgeInsets.symmetric(
           horizontal: narrow ? 16 : 28,
           vertical: narrow ? 16 : 24,

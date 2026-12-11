@@ -58,7 +58,8 @@ class _SimplifiedWorkflowStepEditorState
   final _deadlineController = TextEditingController();
 
   late bool _enabled;
-  late bool _requiresSignature;
+  late DocuTrackerSignaturePolicy _signaturePolicy;
+  late DocuTrackerSignatureEvidencePolicy _signatureEvidencePolicy;
   late bool _requiresPhysicalReceipt;
   late _AssigneeMode _assigneeMode;
   late Set<String> _allowedActions;
@@ -77,7 +78,14 @@ class _SimplifiedWorkflowStepEditorState
     _nameController.text = step.label ?? '';
     _deadlineController.text = step.deadlineHours?.toString() ?? '';
     _enabled = step.enabled;
-    _requiresSignature = widget.approvalOnly || step.requiresSignature;
+    _signaturePolicy = widget.approvalOnly
+        ? (step.signaturePolicy.requiresAnySignature
+              ? step.signaturePolicy
+              : DocuTrackerSignaturePolicy.inApp)
+        : step.signaturePolicy;
+    _signatureEvidencePolicy = _signaturePolicy.allowsPhysical
+        ? step.signatureEvidencePolicy
+        : DocuTrackerSignatureEvidencePolicy.notRequired;
     _requiresPhysicalReceipt = step.requiresPhysicalReceipt;
     if (step.assigneeSource == 'submitter_department_reviewers') {
       _assigneeMode = _AssigneeMode.submitterDepartmentHead;
@@ -266,7 +274,10 @@ class _SimplifiedWorkflowStepEditorState
         label: name,
         enabled: _enabled,
         deadlineHours: deadline,
-        requiresSignature: _requiresSignature,
+        signaturePolicy: _signaturePolicy,
+        signatureEvidencePolicy: _signaturePolicy.allowsPhysical
+            ? _signatureEvidencePolicy
+            : DocuTrackerSignatureEvidencePolicy.notRequired,
         requiresPhysicalReceipt: _requiresPhysicalReceipt,
         allowedActions: _allowedActions.toList(growable: false),
       ),
@@ -647,69 +658,42 @@ class _SimplifiedWorkflowStepEditorState
                     const _InfoBanner(
                       text: 'Note: At least one action must be selected.',
                     ),
-                    const SizedBox(height: 12),
-                    SwitchListTile(
-                      key: const Key('workflow-step-requires-signature'),
-                      contentPadding: EdgeInsets.zero,
-                      secondary: Icon(
-                        Icons.draw_outlined,
-                        color: DocuTrackerTokens.brand,
-                      ),
-                      title: Text(
-                        'Signature required',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: primary,
-                        ),
-                      ),
-                      subtitle: Text(
-                        'The reviewer must sign the document before they can '
-                        'approve or forward it at this step.',
-                        style: TextStyle(color: muted, fontSize: 12),
-                      ),
-                      value: _requiresSignature,
-                      activeThumbColor: DocuTrackerTokens.brand,
-                      onChanged: widget.approvalOnly
-                          ? null
-                          : (value) =>
-                                setState(() => _requiresSignature = value),
-                    ),
-                    SwitchListTile(
-                      key: const Key('workflow-step-requires-physical-receipt'),
-                      contentPadding: EdgeInsets.zero,
-                      secondary: Icon(
-                        Icons.inventory_2_outlined,
-                        color: DocuTrackerTokens.brand,
-                      ),
-                      title: Text(
-                        'Physical receipt required',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: primary,
-                        ),
-                      ),
-                      subtitle: Text(
-                        'Digital forwarding does not count as receiving the paper. '
-                        'This step stays blocked until an authorized employee confirms the original is in hand. '
-                        'Specific people can receive without a destination department. '
-                        'Department recovery then depends on the document\'s sending office, '
-                        'unless HR recovery is still unconfigured.',
-                        style: TextStyle(color: muted, fontSize: 12),
-                      ),
-                      value: _requiresPhysicalReceipt,
-                      activeThumbColor: DocuTrackerTokens.brand,
-                      onChanged: (value) =>
+                    const SizedBox(height: 14),
+                    _StepRequirementsCard(
+                      approvalOnly: widget.approvalOnly,
+                      requiresPhysicalReceipt: _requiresPhysicalReceipt,
+                      signaturePolicy: _signaturePolicy,
+                      signatureEvidencePolicy: _signatureEvidencePolicy,
+                      receivingOfficeHint:
+                          _usesSpecificPeople && _requiresPhysicalReceipt
+                          ? _receivingOfficeReview(_selectedUserIds)
+                          : null,
+                      onPhysicalReceiptChanged: (value) =>
                           setState(() => _requiresPhysicalReceipt = value),
+                      onSignaturePolicyChanged: widget.approvalOnly
+                          ? null
+                          : (policy) => setState(() {
+                              final wasPhysical =
+                                  _signaturePolicy.allowsPhysical;
+                              _signaturePolicy = policy;
+                              if (!policy.allowsPhysical) {
+                                _signatureEvidencePolicy =
+                                    DocuTrackerSignatureEvidencePolicy
+                                        .notRequired;
+                              } else if (!wasPhysical ||
+                                  _signatureEvidencePolicy ==
+                                      DocuTrackerSignatureEvidencePolicy
+                                          .notRequired) {
+                                _signatureEvidencePolicy =
+                                    DocuTrackerSignatureEvidencePolicy.optional;
+                              }
+                            }),
+                      onEvidencePolicyChanged: widget.approvalOnly
+                          ? null
+                          : (evidence) => setState(
+                              () => _signatureEvidencePolicy = evidence,
+                            ),
                     ),
-                    if (_usesSpecificPeople && _requiresPhysicalReceipt)
-                      Padding(
-                        key: const Key('workflow-step-receiving-office'),
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(
-                          _receivingOfficeReview(_selectedUserIds),
-                          style: TextStyle(color: muted, fontSize: 12),
-                        ),
-                      ),
                     if (!widget.approvalOnly)
                       Theme(
                         data: Theme.of(
@@ -1599,6 +1583,275 @@ class _InfoBanner extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StepRequirementsCard extends StatelessWidget {
+  const _StepRequirementsCard({
+    required this.approvalOnly,
+    required this.requiresPhysicalReceipt,
+    required this.signaturePolicy,
+    required this.signatureEvidencePolicy,
+    required this.onPhysicalReceiptChanged,
+    required this.onSignaturePolicyChanged,
+    required this.onEvidencePolicyChanged,
+    this.receivingOfficeHint,
+  });
+
+  final bool approvalOnly;
+  final bool requiresPhysicalReceipt;
+  final DocuTrackerSignaturePolicy signaturePolicy;
+  final DocuTrackerSignatureEvidencePolicy signatureEvidencePolicy;
+  final String? receivingOfficeHint;
+  final ValueChanged<bool> onPhysicalReceiptChanged;
+  final ValueChanged<DocuTrackerSignaturePolicy>? onSignaturePolicyChanged;
+  final ValueChanged<DocuTrackerSignatureEvidencePolicy>?
+  onEvidencePolicyChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = DocuTrackerTokens.textPrimaryOf(context);
+    final muted = DocuTrackerTokens.textMutedOf(context);
+    final surface = DocuTrackerTokens.surfaceOf(context);
+    final border = DocuTrackerTokens.borderSubtleOf(context);
+    final showPhysicalCustodyWarning =
+        !requiresPhysicalReceipt &&
+        (signaturePolicy == DocuTrackerSignaturePolicy.physical ||
+            signaturePolicy == DocuTrackerSignaturePolicy.both);
+    final showEvidenceDropdown = signaturePolicy.allowsPhysical;
+
+    return Material(
+      color: DocuTrackerTokens.insetOf(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'STEP REQUIREMENTS',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.6,
+                color: muted,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              key: const Key('workflow-step-requires-physical-receipt'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              secondary: const Icon(
+                Icons.inventory_2_outlined,
+                size: 19,
+                color: DocuTrackerTokens.brand,
+              ),
+              title: Text(
+                'Physical receipt required',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: primary,
+                ),
+              ),
+              subtitle: Text(
+                'Block workflow actions until an authorized receiver confirms the original paper is in hand.',
+                style: TextStyle(color: muted, fontSize: 12, height: 1.3),
+              ),
+              value: requiresPhysicalReceipt,
+              activeThumbColor: DocuTrackerTokens.brand,
+              onChanged: onPhysicalReceiptChanged,
+            ),
+            if (receivingOfficeHint != null)
+              Padding(
+                key: const Key('workflow-step-receiving-office'),
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  receivingOfficeHint!,
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+              ),
+            Divider(height: 18, color: border),
+            Text(
+              'Signature method',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: primary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<DocuTrackerSignaturePolicy>(
+              key: const Key('workflow-step-signature-policy'),
+              initialValue: signaturePolicy,
+              isExpanded: true,
+              dropdownColor: surface,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: surface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                prefixIcon: const Icon(
+                  Icons.draw_outlined,
+                  size: 18,
+                  color: DocuTrackerTokens.brand,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: border),
+                ),
+              ),
+              items: [
+                for (final policy in DocuTrackerSignaturePolicy.values)
+                  DropdownMenuItem(
+                    value: policy,
+                    child: Text(
+                      policy.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: primary,
+                      ),
+                    ),
+                  ),
+              ],
+              onChanged: approvalOnly || onSignaturePolicyChanged == null
+                  ? null
+                  : (value) {
+                      if (value != null) onSignaturePolicyChanged!(value);
+                    },
+            ),
+            const SizedBox(height: 5),
+            Text(
+              signaturePolicy.helperText,
+              style: TextStyle(fontSize: 11.5, height: 1.35, color: muted),
+            ),
+            if (showEvidenceDropdown) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Supporting evidence',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: primary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<DocuTrackerSignatureEvidencePolicy>(
+                key: const Key('workflow-step-signature-evidence-policy'),
+                initialValue: signatureEvidencePolicy,
+                isExpanded: true,
+                dropdownColor: surface,
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: surface,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.attach_file_rounded,
+                    size: 18,
+                    color: muted,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: border),
+                  ),
+                ),
+                items: [
+                  for (final ev in DocuTrackerSignatureEvidencePolicy.values)
+                    DropdownMenuItem(
+                      value: ev,
+                      child: Text(
+                        ev.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: primary,
+                        ),
+                      ),
+                    ),
+                ],
+                onChanged: approvalOnly || onEvidencePolicyChanged == null
+                    ? null
+                    : (value) {
+                        if (value != null) onEvidencePolicyChanged!(value);
+                      },
+              ),
+              const SizedBox(height: 5),
+              Text(
+                signatureEvidencePolicy.helperText,
+                style: TextStyle(fontSize: 11.5, height: 1.35, color: muted),
+              ),
+            ],
+            if (showPhysicalCustodyWarning) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('workflow-step-physical-sign-custody-warning'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD97706).withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: const Color(0xFFD97706).withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.warning_amber_rounded,
+                        size: 16,
+                        color: Color(0xFFB45309),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Physical signing requires confirmed custody of the original. '
+                        'Enable Physical receipt required unless the same custodian keeps the original from an earlier step.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: DocuTrackerTokens.textSecondaryOf(context),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

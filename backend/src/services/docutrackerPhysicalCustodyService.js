@@ -100,6 +100,8 @@ function validateReceiveRequest(body) {
   const alsoApprove = input.alsoApprove === true || input.also_approve === true;
   const approvalAcknowledged = input.approvalAcknowledged === true
     || input.approval_acknowledged === true;
+  const identityVerified = input.identityVerified === true
+    || input.identity_verified === true;
   const workflowVersion = input.workflowVersion ?? input.workflow_version ?? null;
   if (alsoApprove && !approvalAcknowledged) {
     throw fail(400, 'Confirm that this receipt will also approve the workflow step.');
@@ -117,6 +119,7 @@ function validateReceiveRequest(body) {
     idempotencyKey: idempotencyKey || null,
     alsoApprove,
     approvalAcknowledged,
+    identityVerified,
     workflowVersion,
   };
 }
@@ -236,6 +239,9 @@ function receiveRequestFingerprint(parsed) {
   if (parsed.alsoApprove) {
     fields.alsoApprove = true;
     fields.approvalAcknowledged = parsed.approvalAcknowledged === true;
+  }
+  if (parsed.identityVerified) {
+    fields.identityVerified = true;
   }
   return requestFingerprint('receive', fields);
 }
@@ -501,6 +507,8 @@ async function receiptApprovalFields(db, user, row) {
     combined_action_available: false,
     signature_required: false,
     signature_complete: false,
+    signature_policy: 'none',
+    signature_evidence_policy: 'not_required',
     release_follows_approval: false,
     approval_block: null,
   };
@@ -514,12 +522,17 @@ async function receiptApprovalFields(db, user, row) {
       status: row.digital_status,
       source_module: row.source_module,
       created_by: row.created_by,
+      registration_mode: row.registration_mode,
+      document_format: row.document_format,
+      current_step_occurrence_id: row.current_step_occurrence_id || null,
     });
     fields.final_step = approval.final_step === true;
     fields.can_approve_current_step = approval.can_approve === true;
     fields.combined_action_available = combinedActionAvailable(row, approval);
     fields.signature_required = approval.signature_required === true;
     fields.signature_complete = approval.signature_complete === true;
+    fields.signature_policy = approval.signature_policy || (approval.signature_required ? 'in_app' : 'none');
+    fields.signature_evidence_policy = approval.signature_evidence_policy || 'not_required';
     fields.release_follows_approval = approval.release_follows_approval === true;
     fields.approval_block = approval.approval_block || null;
   } catch (_) {
@@ -651,10 +664,13 @@ async function openPhysicalHandoffForTransition(client, {
 
 async function loadHandoff(client, handoffId, { lock = false } = {}) {
   const q = await client.query(
-    `SELECT h.*, d.document_number, d.title, d.document_type, d.status AS digital_status,
-            d.confidentiality_level, d.created_by, d.last_confirmed_physical_custodian_id,
-            d.physical_receipt_gate_handoff_id, d.workflow_version, d.current_step,
-            d.source_module
+    `SELECT h.*, d.document_number, d.official_document_number, d.title, d.document_type,
+            d.status AS digital_status, d.confidentiality_level, d.created_by,
+            d.last_confirmed_physical_custodian_id, d.physical_receipt_gate_handoff_id,
+            d.workflow_version, d.current_step, d.source_module,
+            d.registration_mode, d.document_format, d.physical_page_count,
+            d.physical_condition, d.physical_condition_notes, d.supporting_attachments_summary,
+            (d.file_path IS NOT NULL) AS has_reference_attachment
      FROM docutracker_physical_handoffs h
      JOIN docutracker_documents d ON d.id = h.document_id
      WHERE h.id = $1::uuid
@@ -717,6 +733,15 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
     }
     if (handoff.status !== 'awaiting_receipt') {
       throw fail(409, 'A missing, disputed, or closed handoff cannot be received.');
+    }
+    if (
+      String(handoff.registration_mode || 'native').toLowerCase() === 'external' &&
+      parsed.identityVerified !== true
+    ) {
+      throw fail(
+        400,
+        'Confirm that you verified the registered physical document details before confirming receipt.',
+      );
     }
     if (parsed.method === 'exception') {
       const approved = await client.query(
@@ -804,6 +829,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       metadata: {
         explanation: parsed.explanation,
         also_approve: parsed.alsoApprove === true,
+        identity_verified: parsed.identityVerified === true,
       },
     });
     await notify(client, {
@@ -2055,6 +2081,7 @@ module.exports = {
   confirmRestrictedSender,
   listCustody,
   reissueQrLabel,
+  appendEvent,
   userMayReceive,
   userMayReportIncident,
   userMayResolveIncident,

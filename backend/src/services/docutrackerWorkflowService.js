@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { normalizeStatus, mapDocumentRow } = require('./docutrackerDocumentMapper');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
@@ -105,10 +106,47 @@ async function hasDocutrackerDocumentFilesTable(client) {
 
 async function recordInitialDocumentFile(
   client,
-  { documentId, fileName, filePath, uploadedBy, mimeType = null, fileSize = null, checksum = null }
+  {
+    documentId,
+    fileName,
+    filePath,
+    uploadedBy,
+    mimeType = null,
+    fileSize = null,
+    checksum = null,
+    fileKind = 'attachment',
+  }
 ) {
   if (!documentId || !fileName || !filePath) return;
   if (!(await hasDocutrackerDocumentFilesTable(client))) return;
+  const includeKind = await hasDynamicSignatureSchema(client);
+  if (includeKind) {
+    await client.query(
+      `INSERT INTO docutracker_document_files
+         (document_id, file_name, file_path, mime_type, file_size, checksum, version, uploaded_by, is_current, file_kind)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, true, $8)
+       ON CONFLICT (document_id, file_name, version)
+       DO UPDATE SET
+         file_path = EXCLUDED.file_path,
+         mime_type = COALESCE(EXCLUDED.mime_type, docutracker_document_files.mime_type),
+         file_size = COALESCE(EXCLUDED.file_size, docutracker_document_files.file_size),
+         checksum = COALESCE(EXCLUDED.checksum, docutracker_document_files.checksum),
+         uploaded_by = COALESCE(EXCLUDED.uploaded_by, docutracker_document_files.uploaded_by),
+         file_kind = EXCLUDED.file_kind,
+         is_current = true`,
+      [
+        documentId,
+        fileName,
+        filePath,
+        mimeType || null,
+        fileSize != null ? Number(fileSize) : null,
+        checksum || null,
+        uploadedBy || null,
+        fileKind,
+      ]
+    );
+    return;
+  }
   await client.query(
     `INSERT INTO docutracker_document_files
        (document_id, file_name, file_path, mime_type, file_size, checksum, version, uploaded_by, is_current)
@@ -520,40 +558,82 @@ async function listSourceBackedDocuments(pool, user, filters = {}) {
   };
 }
 
+async function hasDynamicSignatureSchema(client) {
+  try {
+    const res = await client.query(
+      `SELECT to_regclass('public.docutracker_physical_signatures') IS NOT NULL AS exists`
+    );
+    return res.rows?.[0]?.exists === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function rotateStepOccurrenceIfSupported(client, documentId, routingRecordId = null) {
+  if (!(await hasDynamicSignatureSchema(client))) return null;
+  const occurrenceId = crypto.randomUUID();
+  await client.query(
+    `UPDATE docutracker_documents
+     SET current_step_occurrence_id = $2::uuid
+     WHERE id = $1::uuid`,
+    [documentId, occurrenceId]
+  );
+  if (routingRecordId) {
+    await client.query(
+      `UPDATE docutracker_routing_records
+       SET occurrence_id = $2::uuid
+       WHERE id = $1::uuid`,
+      [routingRecordId, occurrenceId]
+    );
+  }
+  return occurrenceId;
+}
+
+const {
+  normalizeStepSignaturePolicy,
+  evaluateWorkflowFormatCompatibility,
+  evaluateStepSignatureFulfillment,
+  hasUserPhysicallySignedStep,
+} = require('./docutrackerPhysicalSignatureService');
+
 function parseSteps(steps) {
   if (!Array.isArray(steps)) return [];
   return steps
-    .map((step) => ({
-      step_order: Number(step.step_order ?? step.stepOrder ?? 0),
-      assignee_type: String(step.assignee_type ?? step.assigneeType ?? '').trim().toLowerCase(),
-      assignee_source: String(
-        step.assignee_source ?? step.assigneeSource ?? 'specific_users'
-      ).trim().toLowerCase(),
-      role_id: step.role_id ?? step.roleId ?? null,
-      department_id: step.department_id ?? step.departmentId ?? null,
-      label: step.label ?? null,
-      enabled: step.enabled !== false,
-      deadline_hours:
-        step.deadline_hours != null
-          ? Number(step.deadline_hours)
-          : step.deadlineHours != null
-            ? Number(step.deadlineHours)
-            : null,
-      requires_signature:
-        step.requires_signature === true || step.requiresSignature === true,
-      requires_physical_receipt:
-        step.requires_physical_receipt === true || step.requiresPhysicalReceipt === true,
-      user_ids: Array.isArray(step.user_ids)
-        ? step.user_ids
-        : Array.isArray(step.userIds)
-          ? step.userIds
-          : [],
-      allowed_actions: Array.isArray(step.allowed_actions)
-        ? step.allowed_actions.map((action) => String(action).trim().toLowerCase())
-        : Array.isArray(step.allowedActions)
-          ? step.allowedActions.map((action) => String(action).trim().toLowerCase())
-          : ['approve', 'forward', 'return', 'reject'],
-    }))
+    .map((step) => {
+      const sigPolicy = normalizeStepSignaturePolicy(step);
+      return {
+        step_order: Number(step.step_order ?? step.stepOrder ?? 0),
+        assignee_type: String(step.assignee_type ?? step.assigneeType ?? '').trim().toLowerCase(),
+        assignee_source: String(
+          step.assignee_source ?? step.assigneeSource ?? 'specific_users'
+        ).trim().toLowerCase(),
+        role_id: step.role_id ?? step.roleId ?? null,
+        department_id: step.department_id ?? step.departmentId ?? null,
+        label: step.label ?? null,
+        enabled: step.enabled !== false,
+        deadline_hours:
+          step.deadline_hours != null
+            ? Number(step.deadline_hours)
+            : step.deadlineHours != null
+              ? Number(step.deadlineHours)
+              : null,
+        requires_signature: sigPolicy.requires_signature,
+        signature_policy: sigPolicy.signature_policy,
+        signature_evidence_policy: sigPolicy.signature_evidence_policy,
+        requires_physical_receipt:
+          step.requires_physical_receipt === true || step.requiresPhysicalReceipt === true,
+        user_ids: Array.isArray(step.user_ids)
+          ? step.user_ids
+          : Array.isArray(step.userIds)
+            ? step.userIds
+            : [],
+        allowed_actions: Array.isArray(step.allowed_actions)
+          ? step.allowed_actions.map((action) => String(action).trim().toLowerCase())
+          : Array.isArray(step.allowedActions)
+            ? step.allowedActions.map((action) => String(action).trim().toLowerCase())
+            : ['approve', 'forward', 'return', 'reject'],
+      };
+    })
     .filter((step) => step.step_order > 0)
     .sort((a, b) => a.step_order - b.step_order);
 }
@@ -2884,6 +2964,51 @@ function validateExternalRegistrationInput(input) {
   };
 }
 
+async function getWorkflowCompatibility(
+  pool,
+  { documentType, registrationMode = 'external', documentFormat = 'physical_only' } = {}
+) {
+  const type = String(documentType || '').trim();
+  if (!type) {
+    throw validationError('document_type is required');
+  }
+  const config = await getRoutingConfig(pool, type);
+  if (!config) {
+    return {
+      document_type: type,
+      workflow_version: null,
+      compatible: false,
+      issues: [
+        {
+          code: 'WORKFLOW_NOT_CONFIGURED',
+          step_order: null,
+          message: `No published workflow configuration was found for '${type}'.`,
+        },
+      ],
+      summary: {
+        step_count: 0,
+        requires_physical_receipt: false,
+        requires_any_signature: false,
+        requires_in_app_signature: false,
+        allows_physical_signature: false,
+        signature_policies: [],
+      },
+    };
+  }
+  const steps = parseSteps(config.steps || []);
+  const result = evaluateWorkflowFormatCompatibility({
+    steps,
+    documentType: type,
+    registrationMode,
+    documentFormat,
+  });
+  return {
+    document_type: type,
+    workflow_version: config.version || 1,
+    ...result,
+  };
+}
+
 async function getRegistrationContext(pool, user) {
   const dept = await getEmployeeDepartmentForDate(
     pool,
@@ -2944,8 +3069,8 @@ async function checkDuplicateOfficialNumber(
     });
   }
   return {
-    has_matches: true,
-    match_count: totalCount,
+    has_matches: viewable.length > 0,
+    match_count: viewable.length,
     visible_matches: viewable.slice(0, 5).map((row) => ({
       id: row.id,
       document_number: row.document_number,
@@ -2958,15 +3083,66 @@ async function checkDuplicateOfficialNumber(
   };
 }
 
+function normalizeDateString(value) {
+  if (value == null) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  }
+  const s = String(value).trim();
+  return s ? s.slice(0, 10) : null;
+}
+
 function externalRegistrationMatches(existingRow, normalizedInput) {
   const existingOfficial = String(existingRow.official_document_number || '').trim().toLowerCase();
   const nextOfficial = String(normalizedInput.official_document_number || '').trim().toLowerCase();
+  const existingDesc = String(existingRow.description || '').trim();
+  const nextDesc = String(normalizedInput.description || '').trim();
+  const existingNotes = String(existingRow.physical_condition_notes || '').trim();
+  const nextNotes = String(normalizedInput.physical_condition_notes || '').trim();
+  const existingSupport = String(existingRow.supporting_attachments_summary || '').trim();
+  const nextSupport = String(normalizedInput.supporting_attachments_summary || '').trim();
+  const existingFileName = String(existingRow.file_name || '').trim();
+  const nextFileName = String(normalizedInput.file_name || '').trim();
+  const existingChecksum = String(existingRow.current_file_checksum || '').trim().toLowerCase();
+  const nextChecksum = String(normalizedInput.file_checksum || '').trim().toLowerCase();
+  const existingPages = existingRow.physical_page_count == null ? null : Number(existingRow.physical_page_count);
+  const nextPages = normalizedInput.physical_page_count == null ? null : Number(normalizedInput.physical_page_count);
+  const existingCond = String(existingRow.physical_condition || '').trim().toLowerCase();
+  const nextCond = String(normalizedInput.physical_condition || '').trim().toLowerCase();
+  const checksumMatches = !existingChecksum && !nextChecksum
+    ? true
+    : existingChecksum === nextChecksum;
   return (
     String(existingRow.document_type || '') === normalizedInput.document_type &&
     String(existingRow.title || '').trim() === normalizedInput.title &&
+    existingDesc === nextDesc &&
     String(existingRow.document_format || '') === normalizedInput.document_format &&
-    existingOfficial === nextOfficial
+    existingOfficial === nextOfficial &&
+    normalizeDateString(existingRow.original_document_date) === normalizeDateString(normalizedInput.original_document_date) &&
+    existingPages === nextPages &&
+    existingCond === nextCond &&
+    existingNotes === nextNotes &&
+    existingSupport === nextSupport &&
+    existingFileName === nextFileName &&
+    checksumMatches
   );
+}
+
+async function loadExistingRegistrationByIdemKey(client, userId, idempotencyKey) {
+  const existing = await client.query(
+    `SELECT d.*,
+            orig_dept.name AS originating_department_name,
+            df.checksum AS current_file_checksum
+     FROM docutracker_documents d
+     LEFT JOIN departments orig_dept ON orig_dept.id = d.originating_department_id
+     LEFT JOIN docutracker_document_files df
+       ON df.document_id = d.id AND df.is_current = true
+     WHERE d.created_by = $1::uuid
+       AND d.registration_idempotency_key = $2
+     LIMIT 1`,
+    [userId, idempotencyKey]
+  );
+  return existing.rowCount > 0 ? existing.rows[0] : null;
 }
 
 async function registerExternalDocument(pool, user, input) {
@@ -2976,24 +3152,19 @@ async function registerExternalDocument(pool, user, input) {
     await client.query('BEGIN');
 
     if (normalized.idempotency_key) {
-      const existing = await client.query(
-        `SELECT d.*, orig_dept.name AS originating_department_name
-         FROM docutracker_documents d
-         LEFT JOIN departments orig_dept ON orig_dept.id = d.originating_department_id
-         WHERE d.created_by = $1::uuid
-           AND d.registration_idempotency_key = $2
-         LIMIT 1`,
-        [user.id, normalized.idempotency_key]
+      const existingRow = await loadExistingRegistrationByIdemKey(
+        client,
+        user.id,
+        normalized.idempotency_key
       );
-      if (existing.rowCount > 0) {
-        const row = existing.rows[0];
-        if (!externalRegistrationMatches(row, normalized)) {
+      if (existingRow) {
+        if (!externalRegistrationMatches(existingRow, normalized)) {
           throw conflictError(
             'This registration request key was already used with different document details'
           );
         }
         await client.query('COMMIT');
-        return { document: mapDocumentRow(row), idempotent_replay: true };
+        return { document: mapDocumentRow(existingRow), idempotent_replay: true };
       }
     }
 
@@ -3028,6 +3199,9 @@ async function registerExternalDocument(pool, user, input) {
       normalized.document_type
     );
 
+    const initialCustodianId =
+      normalized.document_format === 'digital_only' ? null : user.id;
+
     const docRes = await client.query(
       `INSERT INTO docutracker_documents
        (document_number, document_type, title, description,
@@ -3039,7 +3213,7 @@ async function registerExternalDocument(pool, user, input) {
         original_document_date, physical_page_count, physical_condition,
         physical_condition_notes, supporting_attachments_summary,
         registration_acknowledged_at, registration_acknowledged_by,
-        registration_idempotency_key)
+        registration_idempotency_key, last_confirmed_physical_custodian_id)
        VALUES (NULL, $1, $2, $3,
                $4, $5, $6, $7,
                NULL, NULL,
@@ -3049,7 +3223,7 @@ async function registerExternalDocument(pool, user, input) {
                $13, $14, $15,
                $16, $17,
                NOW(), $6,
-               $18)
+               $18, $19::uuid)
        RETURNING *`,
       [
         normalized.document_type,
@@ -3070,6 +3244,7 @@ async function registerExternalDocument(pool, user, input) {
         normalized.physical_condition_notes,
         normalized.supporting_attachments_summary,
         normalized.idempotency_key,
+        initialCustodianId,
       ]
     );
 
@@ -3090,6 +3265,7 @@ async function registerExternalDocument(pool, user, input) {
       fileSize: normalized.file_size,
       checksum: normalized.file_checksum,
       uploadedBy: user.id,
+      fileKind: 'registration_reference',
     });
 
     const refSummary = normalized.official_document_number
@@ -3106,15 +3282,40 @@ async function registerExternalDocument(pool, user, input) {
       remarks: registrationRemarks,
     });
 
+    if (initialCustodianId && (await hasDynamicSignatureSchema(client))) {
+      const { appendEvent } = require('./docutrackerPhysicalCustodyService');
+      await appendEvent(client, {
+        documentId: doc.id,
+        eventType: 'custody_registered',
+        actorId: user.id,
+        metadata: {
+          document_format: normalized.document_format,
+          physical_page_count: normalized.physical_page_count,
+          physical_condition: normalized.physical_condition,
+        },
+      });
+    }
+
     await client.query('COMMIT');
     return { document: mapDocumentRow(doc), idempotent_replay: false };
   } catch (error) {
     await client.query('ROLLBACK');
     if (
       error?.code === '23505' &&
-      String(error?.constraint || '').includes('reg_idem')
+      String(error?.constraint || '').includes('reg_idem') &&
+      normalized.idempotency_key
     ) {
-      throw conflictError('This registration request was already submitted');
+      const winner = await loadExistingRegistrationByIdemKey(
+        client,
+        user.id,
+        normalized.idempotency_key
+      );
+      if (winner && externalRegistrationMatches(winner, normalized)) {
+        return { document: mapDocumentRow(winner), idempotent_replay: true };
+      }
+      throw conflictError(
+        'This registration request key was already used with different document details'
+      );
     }
     throw error;
   } finally {
@@ -3347,11 +3548,22 @@ async function describePhysicalApproval(client, user, document) {
   const current = getStepByOrder(steps, stepOrder);
   const next = nextStepFromConfig(config, stepOrder);
   const finalStep = Boolean(current) && !next;
-  const signatureRequired = current?.requires_signature === true;
-  const signatureComplete = !signatureRequired || await hasUserSignedDocument(client, {
-    documentId: document.id,
+  let mayorFinal = false;
+  if (
+    finalStep
+    && MAYOR_FINAL_AUTHORITY_TYPES.has(String(document.document_type || ''))
+  ) {
+    mayorFinal = await isMayorFinalApproval(client, { document, config });
+  }
+  const fulfillment = await evaluateStepSignatureFulfillment(client, {
+    document,
+    stepConfig: current,
     userId: user.id,
+    isMayorFinal: mayorFinal,
+    hasInAppSignedFn: hasUserSignedDocument,
   });
+  const signatureRequired = fulfillment.requires_signature;
+  const signatureComplete = !signatureRequired || fulfillment.satisfied;
   const assignee = await getWorkflowStepAssigneeRecord(client, {
     document,
     userId: user.id,
@@ -3359,14 +3571,7 @@ async function describePhysicalApproval(client, user, document) {
   const actionAllowed = assigneeAllowsAction(assignee, 'approve');
   const status = normalizeStatus(document.status);
   const statusOk = TRANSITION_ALLOWED_FROM.approve.has(status);
-  let mayorBlocked = false;
-  if (
-    finalStep
-    && MAYOR_FINAL_AUTHORITY_TYPES.has(String(document.document_type || ''))
-  ) {
-    const memoFinal = await isMayorFinalApproval(client, { document, config });
-    if (memoFinal) mayorBlocked = !(await isActiveMayor(client, user.id));
-  }
+  const mayorBlocked = mayorFinal ? !(await isActiveMayor(client, user.id)) : false;
   let approvalBlock = null;
   if (!statusOk) approvalBlock = 'status';
   else if (!actionAllowed) approvalBlock = 'not_reviewer';
@@ -3381,6 +3586,8 @@ async function describePhysicalApproval(client, user, document) {
     approval_block: approvalBlock,
     signature_required: signatureRequired,
     signature_complete: signatureComplete,
+    signature_policy: fulfillment.signature_policy,
+    signature_evidence_policy: fulfillment.signature_evidence_policy,
     release_follows_approval: releaseFollows,
   };
 }
@@ -3503,33 +3710,83 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
           'This step is waiting for physical receipt. Confirm the original document is in hand before continuing the workflow.',
         );
       }
-      if (
-        STEP_SIGNATURE_GATED_ACTIONS.has(action) &&
-        currentConfigStep.requires_signature === true &&
-        !(await hasUserSignedDocument(client, { documentId, userId: user.id }))
-      ) {
-        const signature = payload.signature;
-        if (!signature || typeof signature !== 'object' || Array.isArray(signature)) {
-          throw validationError(
-            `This step requires your signature. Open the document and sign it before you ${action}.`
-          );
-        }
-        // Loaded lazily so this service and the builder service can call each other.
-        const { applyTransitionSignature } = require('./docutrackerDocumentBuilderService');
-        await applyTransitionSignature(client, user, doc, signature);
-        if (!(await hasUserSignedDocument(client, { documentId, userId: user.id }))) {
-          throw validationError(
-            `This step requires your signature. Open the document and sign it before you ${action}.`
-          );
+      if (STEP_SIGNATURE_GATED_ACTIONS.has(action)) {
+        let fulfillment = await evaluateStepSignatureFulfillment(client, {
+          document: doc,
+          stepConfig: currentConfigStep,
+          userId: user.id,
+          isMayorFinal: false,
+          hasInAppSignedFn: hasUserSignedDocument,
+        });
+        if (fulfillment.requires_signature && !fulfillment.satisfied) {
+          const signature = payload.signature;
+          if (
+            fulfillment.available_methods.includes('in_app') &&
+            !fulfillment.in_app_completed &&
+            signature &&
+            typeof signature === 'object' &&
+            !Array.isArray(signature)
+          ) {
+            // Loaded lazily so this service and the builder service can call each other.
+            const { applyTransitionSignature } = require('./docutrackerDocumentBuilderService');
+            await applyTransitionSignature(client, user, doc, signature);
+            fulfillment = await evaluateStepSignatureFulfillment(client, {
+              document: doc,
+              stepConfig: currentConfigStep,
+              userId: user.id,
+              isMayorFinal: false,
+              hasInAppSignedFn: hasUserSignedDocument,
+            });
+          }
+          if (!fulfillment.satisfied) {
+            if (fulfillment.signature_policy === 'physical') {
+              throw validationError(
+                `This step requires confirming your physical signature on the original document before you ${action}.`
+              );
+            }
+            if (fulfillment.signature_policy === 'both') {
+              if (!fulfillment.physical_completed && !fulfillment.in_app_completed) {
+                throw validationError(
+                  `This step requires both an in-app signature and a physical signature before you ${action}.`
+                );
+              }
+              if (!fulfillment.physical_completed) {
+                throw validationError(
+                  `Your in-app signature is recorded, but this step also requires confirming your physical signature before you ${action}.`
+                );
+              }
+              throw validationError(
+                `Your physical signature is recorded, but this step also requires your in-app signature before you ${action}.`
+              );
+            }
+            if (fulfillment.signature_policy === 'either') {
+              const externalOnly =
+                String(doc.registration_mode || 'native').toLowerCase() === 'external';
+              throw validationError(
+                externalOnly
+                  ? `This step requires confirming your physical signature on the original document before you ${action}.`
+                  : `This step requires your signature (in-app or physical) before you ${action}.`
+              );
+            }
+            throw validationError(
+              `This step requires your signature. Open the document and sign it before you ${action}.`
+            );
+          }
         }
       }
     }
 
-    if (
-      memoFinalApproval &&
-      !(await hasUserSignedDocument(client, { documentId, userId: user.id }))
-    ) {
-      throw validationError('Sign the Memo before giving final approval.');
+    if (memoFinalApproval) {
+      const mayorFulfillment = await evaluateStepSignatureFulfillment(client, {
+        document: doc,
+        stepConfig: currentConfigStep,
+        userId: user.id,
+        isMayorFinal: true,
+        hasInAppSignedFn: hasUserSignedDocument,
+      });
+      if (!mayorFulfillment.satisfied) {
+        throw validationError('Sign the Memo before giving final approval.');
+      }
     }
 
     if (action !== 'submit' && !doc.current_holder_id) {
@@ -3556,6 +3813,16 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
     let transitionExplicitSanitized = null;
 
     if (action === 'submit') {
+      const compatibility = evaluateWorkflowFormatCompatibility({
+        steps,
+        documentType: doc.document_type,
+        registrationMode: doc.registration_mode || 'native',
+        documentFormat: doc.document_format || 'digital_only',
+        hasConfirmedPhysicalCustody: Boolean(doc.last_confirmed_physical_custodian_id),
+      });
+      if (!compatibility.compatible) {
+        throw validationError(compatibility.issues[0].message);
+      }
       nextStatus = 'in_review';
       nextStep = 1;
       const stepOne = getStepByOrder(steps, 1);
@@ -3840,6 +4107,14 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       );
 
       const routingRecordId = routingUpsert.rows?.[0]?.id || null;
+      if (!['approved', 'rejected', 'cancelled'].includes(nextStatus)) {
+        const occId = await rotateStepOccurrenceIfSupported(
+          client,
+          documentId,
+          routingRecordId
+        );
+        if (occId) updated.current_step_occurrence_id = occId;
+      }
       if (routingRecordId) {
         await client.query(`DELETE FROM docutracker_routing_record_assignees WHERE routing_record_id = $1`, [
           routingRecordId,
@@ -3874,25 +4149,65 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       nextHolder &&
       !['approved', 'rejected', 'cancelled'].includes(nextStatus)
     ) {
-      const { openPhysicalHandoffForTransition } = require('./docutrackerPhysicalCustodyService');
-      const handoff = await openPhysicalHandoffForTransition(client, {
-        document: updated,
-        actorId: user.id,
-        receiverIds: Array.from(new Set([...(nextStepAssignees || []), nextHolder].filter(Boolean))),
-        destinationDepartmentId: physicalStep.department_id || null,
-        expectedReceiptAt: updated.deadline_time,
-        workflowTransitionAction: historyAction,
-      });
-      if (handoff?.id) {
-        const gated = await client.query(
-          `UPDATE docutracker_documents
-           SET physical_receipt_gate_handoff_id = $2::uuid, updated_at = now()
-           WHERE id = $1::uuid
-           RETURNING *`,
-          [documentId, handoff.id],
+      const receiverIds = Array.from(
+        new Set([...(nextStepAssignees || []), nextHolder].filter(Boolean))
+      );
+      let hasUnresolvedHandoff = false;
+      if (
+        receiverIds.length === 1 &&
+        updated.last_confirmed_physical_custodian_id &&
+        sameEntityId(updated.last_confirmed_physical_custodian_id, receiverIds[0]) &&
+        !updated.physical_receipt_gate_handoff_id
+      ) {
+        const activeH = await client.query(
+          `SELECT 1
+           FROM docutracker_physical_handoffs
+           WHERE document_id = $1::uuid
+             AND status = ANY($2::text[])
+           LIMIT 1`,
+          [documentId, ['awaiting_receipt', 'disputed', 'missing']]
         );
-        updated = gated.rows[0] || updated;
-        updated.physical_qr_token = handoff.qr_token;
+        hasUnresolvedHandoff = activeH.rowCount > 0;
+      }
+      const soleRetainedCustodian =
+        receiverIds.length === 1 &&
+        updated.last_confirmed_physical_custodian_id &&
+        sameEntityId(updated.last_confirmed_physical_custodian_id, receiverIds[0]) &&
+        !updated.physical_receipt_gate_handoff_id &&
+        !hasUnresolvedHandoff;
+      if (!soleRetainedCustodian) {
+        const { openPhysicalHandoffForTransition } = require('./docutrackerPhysicalCustodyService');
+        const handoff = await openPhysicalHandoffForTransition(client, {
+          document: updated,
+          actorId: user.id,
+          receiverIds,
+          destinationDepartmentId: physicalStep.department_id || null,
+          expectedReceiptAt: updated.deadline_time,
+          workflowTransitionAction: historyAction,
+        });
+        if (handoff?.id) {
+          const gated = await client.query(
+            `UPDATE docutracker_documents
+             SET physical_receipt_gate_handoff_id = $2::uuid, updated_at = now()
+             WHERE id = $1::uuid
+             RETURNING *`,
+            [documentId, handoff.id],
+          );
+          updated = gated.rows[0] || updated;
+          updated.physical_qr_token = handoff.qr_token;
+        }
+      } else if (await hasDynamicSignatureSchema(client)) {
+        const { appendEvent } = require('./docutrackerPhysicalCustodyService');
+        await appendEvent(client, {
+          documentId,
+          eventType: 'custody_retained',
+          actorId: user.id,
+          metadata: {
+            step_order: nextStep,
+            custodian_id: updated.last_confirmed_physical_custodian_id,
+            workflow_action: historyAction,
+          },
+        });
       }
     }
 
@@ -4002,7 +4317,16 @@ async function updateDocumentMetadata(pool, user, documentId, payload = {}) {
       throw forbiddenError('You do not have permission to edit this document');
     }
 
-    const allowedFields = ['title', 'description', 'file_path', 'file_name', 'deadline_time', 'needs_admin_intervention'];
+    const isExternal = String(doc.registration_mode || 'native').toLowerCase() === 'external';
+    if (isExternal && (payload.file_path !== undefined || payload.file_name !== undefined)) {
+      throw forbiddenError(
+        'Registered existing documents preserve their original reference file and cannot replace it.'
+      );
+    }
+
+    const allowedFields = isExternal
+      ? ['title', 'description', 'deadline_time', 'needs_admin_intervention']
+      : ['title', 'description', 'file_path', 'file_name', 'deadline_time', 'needs_admin_intervention'];
     const updates = [];
     const values = [];
     let i = 1;
@@ -4268,6 +4592,12 @@ async function recoverDocumentAssignment(pool, user, documentId, payload = {}) {
        WHERE id = $5`,
       [assigneeId, deadline, status, remarks, routingRecordId]
     );
+    const rotatedOccurrence = await rotateStepOccurrenceIfSupported(
+      client,
+      documentId,
+      routingRecordId
+    );
+    if (rotatedOccurrence) updated.current_step_occurrence_id = rotatedOccurrence;
 
     const resolvedAssignees = isDynamicDepartmentAssigneeSource(stepConfig.assignee_source)
       ? [assigneeId]
@@ -4399,12 +4729,21 @@ module.exports = {
   getDocumentBundle,
   createDocument,
   getRegistrationContext,
+  getWorkflowCompatibility,
   checkDuplicateOfficialNumber,
   registerExternalDocument,
   validateExternalRegistrationInput,
   deleteOwnDraft,
   describePhysicalApproval,
   transitionDocument,
+  getStepByOrder,
+  nextStepFromConfig,
+  isMayorFinalApproval,
+  isActiveMayor,
+  getWorkflowStepAssigneeRecord,
+  assigneeAllowsAction,
+  hasUserPhysicallySignedStep,
+  rotateStepOccurrenceIfSupported,
   insertNotificationIfNotRecent,
   updateDocumentMetadata,
   listRecoveryCandidates,

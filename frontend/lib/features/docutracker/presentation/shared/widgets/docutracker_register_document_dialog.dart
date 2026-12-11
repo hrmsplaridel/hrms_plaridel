@@ -8,6 +8,7 @@ import 'package:hrms_plaridel/features/docutracker/data/navigation/docutracker_d
 import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_provider.dart';
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_document_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
@@ -97,6 +98,11 @@ typedef DocuTrackerRegisterSubmitter =
     );
 typedef DocuTrackerReferenceFilePicker =
     Future<DocuTrackerPickedReferenceFile?> Function();
+typedef DocuTrackerWorkflowCompatibilityLoader =
+    Future<DocuTrackerWorkflowCompatibility?> Function({
+      required String documentType,
+      required String documentFormat,
+    });
 
 /// Opens the compact Register Existing Document dialog on desktop/tablet
 /// (max 640px, <= 90% viewport height) or a bottom sheet on mobile.
@@ -230,6 +236,7 @@ class DocuTrackerRegisterDocumentForm extends StatefulWidget {
     this.loadContext,
     this.checkDuplicate,
     this.pickFile,
+    this.loadCompatibility,
   });
 
   final List<DocumentType> typeOptions;
@@ -239,6 +246,7 @@ class DocuTrackerRegisterDocumentForm extends StatefulWidget {
   final DocuTrackerRegistrationContextLoader? loadContext;
   final DocuTrackerDuplicateCheckLoader? checkDuplicate;
   final DocuTrackerReferenceFilePicker? pickFile;
+  final DocuTrackerWorkflowCompatibilityLoader? loadCompatibility;
 
   @override
   State<DocuTrackerRegisterDocumentForm> createState() =>
@@ -283,6 +291,8 @@ class _DocuTrackerRegisterDocumentFormState
   String? _serverError;
   bool _touchedValidation = false;
   late String _idempotencyKey;
+  DocuTrackerWorkflowCompatibility? _workflowCompatibility;
+  int _compatibilityRequestId = 0;
 
   @override
   void initState() {
@@ -292,6 +302,7 @@ class _DocuTrackerRegisterDocumentFormState
       _selectedType = widget.typeOptions.single;
     }
     _loadRegistrationContext();
+    _refreshCompatibility();
   }
 
   @override
@@ -333,6 +344,34 @@ class _DocuTrackerRegisterDocumentFormState
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingContext = false);
+    }
+  }
+
+  Future<void> _refreshCompatibility() async {
+    final type = _selectedType;
+    if (type == null) {
+      if (_workflowCompatibility != null && mounted) {
+        setState(() => _workflowCompatibility = null);
+      }
+      return;
+    }
+    final reqId = ++_compatibilityRequestId;
+    try {
+      final result = widget.loadCompatibility != null
+          ? await widget.loadCompatibility!(
+              documentType: type.value,
+              documentFormat: _format.apiValue,
+            )
+          : await DocuTrackerRepository.instance.getWorkflowCompatibility(
+              documentType: type.value,
+              registrationMode: 'external',
+              documentFormat: _format.apiValue,
+            );
+      if (!mounted || reqId != _compatibilityRequestId) return;
+      setState(() => _workflowCompatibility = result);
+    } catch (_) {
+      if (!mounted || reqId != _compatibilityRequestId) return;
+      setState(() => _workflowCompatibility = null);
     }
   }
 
@@ -693,10 +732,13 @@ class _DocuTrackerRegisterDocumentFormState
                   borderRadius: BorderRadius.circular(8),
                   onTap: _submitting
                       ? null
-                      : () => setState(() {
-                          _format = option;
-                          _serverError = null;
-                        }),
+                      : () {
+                          setState(() {
+                            _format = option;
+                            _serverError = null;
+                          });
+                          _refreshCompatibility();
+                        },
                   child: Container(
                     constraints: BoxConstraints(minHeight: narrow ? 44 : 38),
                     padding: const EdgeInsets.symmetric(
@@ -1068,6 +1110,12 @@ class _DocuTrackerRegisterDocumentFormState
                         const SizedBox(height: 14),
                       ],
                       _buildFormatSelector(context),
+                      if (_workflowCompatibility != null) ...[
+                        const SizedBox(height: 10),
+                        _WorkflowCompatibilityNotice(
+                          compatibility: _workflowCompatibility!,
+                        ),
+                      ],
                       const SizedBox(height: 18),
                       _sectionHeading(context, 'DOCUMENT INFORMATION'),
                       _responsivePair(
@@ -1110,6 +1158,7 @@ class _DocuTrackerRegisterDocumentFormState
                                         _serverError = null;
                                       });
                                       _scheduleDuplicateCheck();
+                                      _refreshCompatibility();
                                     },
                             ),
                           ],
@@ -1511,6 +1560,91 @@ class _DocuTrackerRegisterDocumentFormState
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WorkflowCompatibilityNotice extends StatelessWidget {
+  const _WorkflowCompatibilityNotice({required this.compatibility});
+
+  final DocuTrackerWorkflowCompatibility compatibility;
+
+  @override
+  Widget build(BuildContext context) {
+    final border = DocuTrackerTokens.borderSubtleOf(context);
+    final secondary = DocuTrackerTokens.textSecondaryOf(context);
+
+    if (!compatibility.compatible && compatibility.issues.isNotEmpty) {
+      return Container(
+        key: const ValueKey('register-workflow-incompatible'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFFD97706).withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: const Color(0xFFD97706).withValues(alpha: 0.35),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                size: 16,
+                color: Color(0xFFB45309),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                compatibility.issues.first.message,
+                style: TextStyle(fontSize: 12, height: 1.35, color: secondary),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final reqs = <String>[];
+    if (compatibility.requiresPhysicalReceipt) {
+      reqs.add('physical receipt');
+    }
+    if (compatibility.allowsPhysicalSignature) {
+      reqs.add('physical signature');
+    }
+    if (reqs.isEmpty) return const SizedBox.shrink();
+
+    final versionLabel = compatibility.workflowVersion != null
+        ? 'Workflow v${compatibility.workflowVersion}'
+        : 'Active workflow';
+    return Container(
+      key: const ValueKey('register-workflow-compatible'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: DocuTrackerTokens.insetOf(context),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.info_outline_rounded,
+            size: 15,
+            color: DocuTrackerTokens.toneOf(context, DocuTrackerTokens.brand),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '$versionLabel · Uses ${reqs.join(' and ')}.',
+              style: TextStyle(fontSize: 12, height: 1.35, color: secondary),
             ),
           ),
         ],

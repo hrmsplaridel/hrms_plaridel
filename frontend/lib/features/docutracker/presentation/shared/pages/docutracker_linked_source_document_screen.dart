@@ -124,8 +124,8 @@ class _DocuTrackerLinkedSourceDocumentScreenState
       backgroundColor: DocuTrackerTokens.canvasOf(context),
       appBar: AppBar(title: const Text('L&D document')),
       body: DocuTrackerResponsiveBody(
-        maxWidth: 920,
-        padding: const EdgeInsets.all(20),
+        maxWidth: 1360,
+        padding: const EdgeInsets.all(24),
         child: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null

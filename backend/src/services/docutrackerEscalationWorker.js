@@ -2,7 +2,10 @@ const { pool } = require('../config/db');
 const {
   ESCALATION_ELIGIBLE_WORKFLOW_STATUSES,
 } = require('./docutrackerStatusSemantics');
-const { resolveDepartmentReviewEscalation } = require('./docutrackerWorkflowService');
+const {
+  resolveDepartmentReviewEscalation,
+  rotateStepOccurrenceIfSupported,
+} = require('./docutrackerWorkflowService');
 
 let timer = null;
 let running = false;
@@ -274,6 +277,7 @@ async function escalateDepartmentReviewStep(client, doc, review, { nextLevel, ne
     remarks: `Escalated to the next eligible ${reviewerLabel}`,
   });
   await replaceRoutingSnapshot(client, routingRecordId, nextReviewerId);
+  await rotateStepOccurrenceIfSupported(client, doc.id, routingRecordId);
   await insertHistoryIfMissing(client, {
     document_id: doc.id,
     action: 'escalated',
@@ -598,7 +602,7 @@ async function runEscalationPass(db) {
           ]
         );
 
-        await upsertRoutingRecord(client, {
+        const routingRecordId = await upsertRoutingRecord(client, {
           document_id: doc.id,
           step_order: doc.current_step,
           assignee_id: escalationRecipient.assigneeId,
@@ -606,6 +610,7 @@ async function runEscalationPass(db) {
           deadline_time: nextDeadline,
           remarks: `Escalated to ${normalizeRole(doc.escalation_target_role) || 'target role'}`,
         });
+        await rotateStepOccurrenceIfSupported(client, doc.id, routingRecordId);
 
         await insertHistoryIfMissing(client, {
           document_id: doc.id,

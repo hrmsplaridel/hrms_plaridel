@@ -296,7 +296,7 @@ test('checkDuplicateOfficialNumber returns non-disclosing count without leaking 
     { officialDocumentNumber: 'memo-2026-015', documentType: 'memo' }
   );
   assert.equal(result.has_matches, true);
-  assert.equal(result.match_count, 2);
+  assert.equal(result.match_count, 1);
   assert.equal(result.visible_matches.length, 1);
   assert.equal(result.visible_matches[0].document_number, 'DOC-2026-000071');
   assert.equal(

@@ -341,6 +341,7 @@ class _DocuTrackerReceivePhysicalScreenState
   bool _changed = false;
   bool _hasSearched = false;
   bool _inHand = false;
+  bool _identityVerified = false;
   bool _approvalAcknowledged = false;
   PhysicalReceivingNotice? _notice;
   String? _lastToken;
@@ -446,6 +447,7 @@ class _DocuTrackerReceivePhysicalScreenState
       _notice = null;
       _handoff = null;
       _inHand = false;
+      _identityVerified = false;
       _approvalAcknowledged = false;
     });
     try {
@@ -517,7 +519,10 @@ class _DocuTrackerReceivePhysicalScreenState
 
   Future<void> _confirm({required bool alsoApprove}) async {
     final handoff = _handoff;
+    final isExternal =
+        handoff?['registration_mode']?.toString().toLowerCase() == 'external';
     if (handoff == null || !_inHand) return;
+    if (isExternal && !_identityVerified) return;
     if (alsoApprove && !_approvalAcknowledged) return;
     setState(() {
       _busy = true;
@@ -536,6 +541,7 @@ class _DocuTrackerReceivePhysicalScreenState
             : 'receive:${handoff['id']}',
         alsoApprove: alsoApprove,
         approvalAcknowledged: alsoApprove,
+        identityVerified: isExternal && _identityVerified,
         workflowVersion: version,
       );
       if (!mounted) return;
@@ -554,6 +560,7 @@ class _DocuTrackerReceivePhysicalScreenState
         _mode = 'home';
         _handoff = null;
         _inHand = false;
+        _identityVerified = false;
         _approvalAcknowledged = false;
       });
       await _loadPending();
@@ -633,6 +640,7 @@ class _DocuTrackerReceivePhysicalScreenState
       _handoff = null;
       _hasSearched = false;
       _inHand = false;
+      _identityVerified = false;
       _approvalAcknowledged = false;
     });
   }
@@ -1857,9 +1865,12 @@ class _DocuTrackerReceivePhysicalScreenState
               PhysicalReceiptDecision(
                 handoff: handoff,
                 inHand: _inHand,
+                identityVerified: _identityVerified,
                 approvalAcknowledged: _approvalAcknowledged,
                 busy: _busy,
                 onInHand: (value) => setState(() => _inHand = value),
+                onIdentityVerified: (value) =>
+                    setState(() => _identityVerified = value),
                 onApprovalAcknowledged: (value) =>
                     setState(() => _approvalAcknowledged = value),
                 onReceiptOnly: () => _confirm(alsoApprove: false),
@@ -2203,9 +2214,11 @@ class PhysicalReceiptDecision extends StatelessWidget {
     super.key,
     required this.handoff,
     required this.inHand,
+    this.identityVerified = false,
     required this.approvalAcknowledged,
     required this.busy,
     required this.onInHand,
+    this.onIdentityVerified,
     required this.onApprovalAcknowledged,
     required this.onReceiptOnly,
     required this.onReceiptAndApprove,
@@ -2213,9 +2226,11 @@ class PhysicalReceiptDecision extends StatelessWidget {
 
   final Map<String, dynamic> handoff;
   final bool inHand;
+  final bool identityVerified;
   final bool approvalAcknowledged;
   final bool busy;
   final ValueChanged<bool> onInHand;
+  final ValueChanged<bool>? onIdentityVerified;
   final ValueChanged<bool> onApprovalAcknowledged;
   final VoidCallback onReceiptOnly;
   final VoidCallback onReceiptAndApprove;
@@ -2301,6 +2316,9 @@ class PhysicalReceiptDecision extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final combined = physicalReceiptCanCombine(handoff);
+    final isExternal =
+        handoff['registration_mode']?.toString().toLowerCase() == 'external';
+    final identityReady = !isExternal || identityVerified;
     final finalStep = handoff['final_step'] == true;
     final signatureMissing =
         handoff['signature_required'] == true &&
@@ -2338,6 +2356,17 @@ class PhysicalReceiptDecision extends StatelessWidget {
           onChanged: busy ? null : (value) => onInHand(value == true),
           label: 'The original physical document is in my possession',
         ),
+        if (isExternal)
+          _ackBox(
+            context,
+            checkboxKey: const Key('physical-identity-verified-ack'),
+            value: identityVerified,
+            onChanged: busy || onIdentityVerified == null
+                ? null
+                : (value) => onIdentityVerified!(value == true),
+            label:
+                'I verified the registered reference, page count, and condition match the paper in hand',
+          ),
         if (combined)
           _ackBox(
             context,
@@ -2357,7 +2386,8 @@ class PhysicalReceiptDecision extends StatelessWidget {
               FilledButton.icon(
                 key: const Key('physical-confirm-and-approve'),
                 style: DocuTrackerTokens.brandFilledStyle(context),
-                onPressed: busy || !inHand || !approvalAcknowledged
+                onPressed:
+                    busy || !inHand || !identityReady || !approvalAcknowledged
                     ? null
                     : onReceiptAndApprove,
                 icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
@@ -2368,7 +2398,9 @@ class PhysicalReceiptDecision extends StatelessWidget {
               style: combined
                   ? DocuTrackerTokens.brandOutlinedStyle(context: context)
                   : DocuTrackerTokens.brandFilledStyle(context),
-              onPressed: busy || !inHand ? null : onReceiptOnly,
+              onPressed: busy || !inHand || !identityReady
+                  ? null
+                  : onReceiptOnly,
               icon: const Icon(Icons.inventory_2_outlined, size: 18),
               label: Text(receiptLabel),
             ),

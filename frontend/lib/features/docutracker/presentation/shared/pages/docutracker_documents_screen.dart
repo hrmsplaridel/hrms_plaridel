@@ -1102,28 +1102,45 @@ class _RequiredActionsPanelState
         _searchQuery.trim().isNotEmpty ||
         _moduleFilter != null ||
         _formFilter != null;
+    final surface = DocuTrackerTokens.surfaceOf(context);
+    final borderSubtle = DocuTrackerTokens.borderSubtleOf(context);
+    final borderStrong = DocuTrackerTokens.borderStrongOf(context);
+    final textPrimary = DocuTrackerTokens.textPrimaryOf(context);
+    final textSecondary = DocuTrackerTokens.textSecondaryOf(context);
+    final muted = DocuTrackerTokens.textMutedOf(context);
+    final hasExtraFilters = modules.length > 1 || forms.length > 1;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 12),
-        TextField(
-          controller: _searchController,
-          onChanged: (value) {
-            setState(() {
-              _searchQuery = value;
-              _page = 1;
-              // Searching signed forms should reveal them automatically.
-              if (value.trim().isNotEmpty) _showSecondary = true;
-            });
-          },
-          decoration: InputDecoration(
+    final searchField = TextField(
+      controller: _searchController,
+      style: TextStyle(fontSize: 13, color: textPrimary),
+      onChanged: (value) {
+        setState(() {
+          _searchQuery = value;
+          _page = 1;
+          // Searching signed forms should reveal them automatically.
+          if (value.trim().isNotEmpty) _showSecondary = true;
+        });
+      },
+      decoration:
+          DocuTrackerTokens.warmSearchDecoration(
+            context,
+            'Find a form by title, type, or module…',
+          ).copyWith(
             isDense: true,
-            hintText: 'Find a form by title, type, or module…',
-            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 36,
+              minHeight: 36,
+            ),
+            prefixIcon: Icon(Icons.search_rounded, size: 18, color: muted),
+            suffixIconConstraints: const BoxConstraints(
+              minWidth: 34,
+              minHeight: 34,
+            ),
             suffixIcon: hasFilters
                 ? IconButton(
                     tooltip: 'Clear filters',
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
                     onPressed: () {
                       _searchController.clear();
                       setState(() {
@@ -1133,135 +1150,228 @@ class _RequiredActionsPanelState
                         _page = 1;
                       });
                     },
-                    icon: const Icon(Icons.close_rounded, size: 18),
+                    icon: Icon(Icons.close_rounded, size: 16, color: muted),
                   )
                 : null,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 12,
-              vertical: 10,
+              vertical: 9,
             ),
           ),
-        ),
-        if (modules.length > 1 || forms.length > 1) ...[
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final maxWidth = constraints.maxWidth;
-              final dropdownWidth = maxWidth < 240 ? maxWidth : 240.0;
-              Widget moduleChip({
-                required String label,
-                required bool selected,
-                required ValueChanged<bool> onSelected,
-              }) {
-                return FilterChip(
-                  label: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: maxWidth - 48),
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  selected: selected,
-                  onSelected: onSelected,
-                );
-              }
+    );
 
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  moduleChip(
-                    label: 'All modules',
-                    selected: _moduleFilter == null,
-                    onSelected: (_) => setState(() {
-                      _moduleFilter = null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxWidth = constraints.maxWidth;
+          final singleRow = maxWidth >= 980;
+          final dropdownWidth = maxWidth < 220 ? maxWidth : 210.0;
+
+          Widget moduleChip({
+            required String label,
+            required bool selected,
+            required ValueChanged<bool> onSelected,
+          }) {
+            return FilterChip(
+              label: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (maxWidth - 48).clamp(80, 260),
+                ),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              selected: selected,
+              onSelected: onSelected,
+              showCheckmark: false,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+              backgroundColor: surface,
+              selectedColor: DocuTrackerTokens.brandSoftOf(context),
+              side: BorderSide(
+                color: selected
+                    ? DocuTrackerTokens.brand.withValues(alpha: 0.45)
+                    : borderSubtle,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+              ),
+              labelStyle: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? DocuTrackerTokens.brand : textSecondary,
+              ),
+            );
+          }
+
+          final moduleChips = <Widget>[
+            if (modules.length > 1) ...[
+              moduleChip(
+                label: 'All modules',
+                selected: _moduleFilter == null,
+                onSelected: (_) => setState(() {
+                  _moduleFilter = null;
+                  _page = 1;
+                }),
+              ),
+              ...modules.map(
+                (module) => moduleChip(
+                  label: module,
+                  selected: _moduleFilter == module,
+                  onSelected: (selected) {
+                    setState(() {
+                      _moduleFilter = selected ? module : null;
                       _page = 1;
-                    }),
-                  ),
-                  ...modules.map(
-                    (module) => moduleChip(
-                      label: module,
-                      selected: _moduleFilter == module,
-                      onSelected: (selected) {
-                        setState(() {
-                          _moduleFilter = selected ? module : null;
-                          _page = 1;
-                          if (_formFilter != null &&
-                              !allEntries.any(
-                                (e) =>
-                                    _moduleKey(e) == _moduleFilter &&
-                                    _formKey(e) == _formFilter,
-                              )) {
-                            _formFilter = null;
-                          }
-                          if (_moduleFilter != null) _showSecondary = true;
-                        });
-                      },
+                      if (_formFilter != null &&
+                          !allEntries.any(
+                            (e) =>
+                                _moduleKey(e) == _moduleFilter &&
+                                _formKey(e) == _formFilter,
+                          )) {
+                        _formFilter = null;
+                      }
+                      if (_moduleFilter != null) _showSecondary = true;
+                    });
+                  },
+                ),
+              ),
+            ],
+          ];
+
+          final formDropdown = forms.length > 1
+              ? Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _formFilter != null
+                          ? DocuTrackerTokens.brand.withValues(alpha: 0.5)
+                          : borderStrong,
                     ),
                   ),
-                  if (forms.length > 1)
-                    SizedBox(
-                      width: dropdownWidth,
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String?>(
-                          value: _formFilter,
-                          isDense: true,
-                          isExpanded: true,
-                          hint: const Text(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String?>(
+                      value: _formFilter,
+                      isDense: true,
+                      isExpanded: true,
+                      dropdownColor: surface,
+                      borderRadius: BorderRadius.circular(12),
+                      icon: Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                        color: muted,
+                      ),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: textPrimary,
+                      ),
+                      hint: Text(
+                        'All form types',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: textSecondary,
+                        ),
+                      ),
+                      selectedItemBuilder: (context) => [
+                        for (final form in <String?>[null, ...forms])
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              form ?? 'All form types',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(
                             'All form types',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          selectedItemBuilder: (context) => [
-                            for (final form in <String?>[null, ...forms])
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  form ?? 'All form types',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          items: [
-                            const DropdownMenuItem<String?>(
-                              value: null,
-                              child: Text(
-                                'All form types',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            ...forms.map(
-                              (form) => DropdownMenuItem<String?>(
-                                value: form,
-                                child: Text(
-                                  form,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                          ],
-                          onChanged: (value) {
-                            setState(() {
-                              _formFilter = value;
-                              _page = 1;
-                              if (value != null) _showSecondary = true;
-                            });
-                          },
                         ),
-                      ),
+                        ...forms.map(
+                          (form) => DropdownMenuItem<String?>(
+                            value: form,
+                            child: Text(
+                              form,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        setState(() {
+                          _formFilter = value;
+                          _page = 1;
+                          if (value != null) _showSecondary = true;
+                        });
+                      },
                     ),
+                  ),
+                )
+              : null;
+
+          if (singleRow) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(width: 280, child: searchField),
+                if (moduleChips.isNotEmpty) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: moduleChips,
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+                if (formDropdown != null) ...[
+                  const SizedBox(width: 10),
+                  SizedBox(width: 210, child: formDropdown),
                 ],
-              );
-            },
-          ),
-        ],
-      ],
+              ],
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              searchField,
+              if (hasExtraFilters) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ...moduleChips,
+                    if (formDropdown != null)
+                      SizedBox(width: dropdownWidth, child: formDropdown),
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1351,55 +1461,95 @@ class _RequiredActionsPanelState
         _formFilter != null;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: DocuTrackerTokens.cardDecoration(context: context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(10),
             onTap: () => setState(() => _collapsed = !_collapsed),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(
                 children: [
-                  Icon(
-                    _collapsed
-                        ? Icons.expand_more_rounded
-                        : Icons.expand_less_rounded,
-                    size: 22,
-                    color: muted,
-                  ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.task_alt_rounded, size: 21),
-                  const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      'Required actions',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: DocuTrackerTokens.brandSoftOf(context),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(
+                            Icons.task_alt_rounded,
+                            size: 17,
+                            color: DocuTrackerTokens.brand,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(
+                            'Required actions',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: DocuTrackerTokens.textPrimaryOf(
+                                    context,
+                                  ),
+                                ),
+                          ),
+                        ),
+                        if (actionableCount > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: DocuTrackerTokens.brand.withValues(
+                                alpha: 0.12,
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '$actionableCount',
+                              style: const TextStyle(
+                                color: DocuTrackerTokens.brand,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (actionableCount > 0)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: DocuTrackerTokens.brand.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '$actionableCount',
-                        style: const TextStyle(
-                          color: DocuTrackerTokens.brand,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
-                        ),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: DocuTrackerTokens.insetOf(context),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: DocuTrackerTokens.borderSubtleOf(context),
                       ),
                     ),
+                    child: Icon(
+                      _collapsed
+                          ? Icons.expand_more_rounded
+                          : Icons.expand_less_rounded,
+                      size: 18,
+                      color: muted,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1456,21 +1606,36 @@ class _RequiredActionsPanelState
                 context,
                 title: 'Needs your review',
                 entries: pageReview,
+                accent: DocuTrackerTokens.escalatedBlue,
               ),
             if (pageSignature.isNotEmpty)
               _buildSection(
                 context,
                 title: 'Needs your signature',
                 entries: pageSignature,
+                accent: DocuTrackerTokens.brand,
               ),
             if (pageSetup.isNotEmpty)
-              _buildSection(context, title: 'Needs setup', entries: pageSetup),
+              _buildSection(
+                context,
+                title: 'Needs setup',
+                entries: pageSetup,
+                accent: const Color(0xFFD97706),
+              ),
             if (secondary.isNotEmpty) ...[
               if (pageEndsPrimary) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      foregroundColor: DocuTrackerTokens.brand,
+                    ),
                     onPressed: () => setState(() {
                       _showSecondary = !_showSecondary;
                       _page = 1;
@@ -1479,12 +1644,17 @@ class _RequiredActionsPanelState
                       _showSecondary
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
+                      size: 18,
                     ),
                     label: Text(
                       _showSecondary
                           ? 'Hide waiting & signed'
                           : 'Show waiting (${waiting.length}) & fully signed '
                                 '(${completed.length})',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
@@ -1494,12 +1664,14 @@ class _RequiredActionsPanelState
                   context,
                   title: 'Waiting on other signers',
                   entries: pageWaiting,
+                  accent: muted,
                 ),
               if (pageCompleted.isNotEmpty)
                 _buildSection(
                   context,
                   title: 'Fully signed',
                   entries: pageCompleted,
+                  accent: const Color(0xFF15803D),
                 ),
             ],
             if (pageCount > 1) ...[
@@ -1514,10 +1686,23 @@ class _RequiredActionsPanelState
               ),
             ],
             if (allEntries.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                'DTR, RSP, and L&D records remain managed by their source modules.',
-                style: TextStyle(color: muted, fontSize: 11),
+              const SizedBox(height: 10),
+              Divider(
+                height: 1,
+                color: DocuTrackerTokens.borderSubtleOf(context),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 13, color: muted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'DTR, RSP, and L&D records remain managed by their source modules.',
+                      style: TextStyle(color: muted, fontSize: 11),
+                    ),
+                  ),
+                ],
               ),
             ],
           ],
@@ -1530,6 +1715,7 @@ class _RequiredActionsPanelState
     BuildContext context, {
     required String title,
     required List<_RequiredActionEntry> entries,
+    Color? accent,
   }) {
     // Group cards under module labels within the section.
     final byModule = <String, List<_RequiredActionEntry>>{};
@@ -1537,35 +1723,89 @@ class _RequiredActionsPanelState
       byModule.putIfAbsent(_moduleKey(entry), () => []).add(entry);
     }
     final modules = byModule.keys.toList()..sort(_compareModules);
+    final sectionAccent = accent ?? DocuTrackerTokens.brand;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 14),
-        Text(
-          title,
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 13,
-            color: DocuTrackerTokens.textMutedOf(context),
-            letterSpacing: 0.2,
-          ),
+        LayoutBuilder(
+          builder: (context, headerConstraints) {
+            final titleWidget = Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                color: DocuTrackerTokens.textSecondaryOf(context),
+                letterSpacing: 0.25,
+              ),
+            );
+            final showRule = headerConstraints.maxWidth >= 300;
+            return Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: sectionAccent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                if (showRule) ...[
+                  titleWidget,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Divider(
+                      height: 1,
+                      color: DocuTrackerTokens.borderSubtleOf(context),
+                    ),
+                  ),
+                ] else
+                  Expanded(child: titleWidget),
+              ],
+            );
+          },
         ),
         for (final module in modules) ...[
           const SizedBox(height: 8),
-          Text(
-            module,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: DocuTrackerTokens.insetOf(context),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: DocuTrackerTokens.borderSubtleOf(context),
+                ),
+              ),
+              child: Text(
+                module,
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11,
+                  color: DocuTrackerTokens.textSecondaryOf(context),
+                ),
+              ),
+            ),
           ),
           const SizedBox(height: 6),
           LayoutBuilder(
             builder: (context, constraints) {
-              final itemWidth = constraints.maxWidth >= 720
-                  ? (constraints.maxWidth - 12) / 2
-                  : constraints.maxWidth;
+              const spacing = 10.0;
+              final columns = constraints.maxWidth >= 1120
+                  ? 3
+                  : constraints.maxWidth >= 680
+                  ? 2
+                  : 1;
+              final itemWidth =
+                  (constraints.maxWidth - spacing * (columns - 1)) / columns;
               return Wrap(
-                spacing: 12,
-                runSpacing: 10,
+                spacing: spacing,
+                runSpacing: spacing,
                 children: byModule[module]!
                     .map(
                       (entry) => SizedBox(
@@ -1694,6 +1934,18 @@ class _RequiredActionsPanelState
       dark: const Color(0xFFFCD34D),
     );
 
+    final cardAccent = needsSetup
+        ? setupAccent
+        : fullySigned
+        ? const Color(0xFF15803D)
+        : isDtr
+        ? DocuTrackerTokens.escalatedBlue
+        : DocuTrackerTokens.brand;
+    final isDark = DocuTrackerTokens.isDark(context);
+    final iconBg = isDark
+        ? cardAccent.withValues(alpha: 0.16)
+        : cardAccent.withValues(alpha: 0.10);
+
     // Transparent Material + Ink so the hover/pressed overlay paints above
     // the panel's filled card instead of underneath it.
     return Material(
@@ -1712,7 +1964,7 @@ class _RequiredActionsPanelState
           if (document != null) await widget.onDocumentTap(document);
         },
         child: Ink(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             border: Border.all(
               color: needsSetup
@@ -1723,23 +1975,34 @@ class _RequiredActionsPanelState
             color: needsSetup
                 ? DocuTrackerTokens.tintOf(
                     context,
-                    light: const Color(0xFFFFFBEB).withValues(alpha: 0.65),
+                    light: const Color(0xFFFFFBEB).withValues(alpha: 0.7),
                     accent: const Color(0xFFF59E0B),
                     darkAlpha: 0.1,
                   )
-                : null,
+                : DocuTrackerTokens.surfaceOf(context),
           ),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                request != null
-                    ? (needsSetup
-                          ? Icons.person_add_alt_1_rounded
-                          : Icons.draw_outlined)
-                    : isDtr
-                    ? Icons.event_note_rounded
-                    : Icons.description_outlined,
-                color: needsSetup ? setupAccent : DocuTrackerTokens.brand,
+              Container(
+                width: 34,
+                height: 34,
+                margin: const EdgeInsets.only(top: 1),
+                decoration: BoxDecoration(
+                  color: iconBg,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  request != null
+                      ? (needsSetup
+                            ? Icons.person_add_alt_1_rounded
+                            : Icons.draw_outlined)
+                      : isDtr
+                      ? Icons.event_note_rounded
+                      : Icons.description_outlined,
+                  size: 18,
+                  color: DocuTrackerTokens.toneOf(context, cardAccent),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -1756,7 +2019,7 @@ class _RequiredActionsPanelState
                             style: TextStyle(
                               color: muted,
                               fontSize: 11,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
@@ -1798,31 +2061,49 @@ class _RequiredActionsPanelState
                         ],
                       ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      actionLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: needsSetup
-                            ? setupAccent
-                            : DocuTrackerTokens.brand,
-                        fontSize: 12,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w700,
+                        color: DocuTrackerTokens.textPrimaryOf(context),
                       ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            actionLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: needsSetup
+                                  ? setupAccent
+                                  : DocuTrackerTokens.brand,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 14,
+                          color: needsSetup
+                              ? setupAccent
+                              : DocuTrackerTokens.brand,
+                        ),
+                      ],
                     ),
                     if (statusHint != null) ...[
                       const SizedBox(height: 2),
                       Text(
                         statusHint,
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(color: muted, fontSize: 11),
                       ),
@@ -1830,8 +2111,6 @@ class _RequiredActionsPanelState
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              const Icon(Icons.chevron_right_rounded, size: 20),
             ],
           ),
         ),

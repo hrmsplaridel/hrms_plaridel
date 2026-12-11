@@ -109,8 +109,8 @@ void main() {
     expect(find.text('Access rule changed'), findsOneWidget);
     expect(
       find.text(
-        'Employee · Submit own drafts · All document types: '
-        'Allowed → Blocked',
+        'Employee · Submit drafts · All document types: '
+        'Allowed → Not allowed',
       ),
       findsOneWidget,
     );
@@ -125,7 +125,7 @@ void main() {
 
     expect(
       auditRequests.last['event_type'],
-      'workflow_published,step_assignees_updated',
+      'workflow_published,step_assignees_updated,release_policy_updated',
     );
     expect(find.text('Access rule changed'), findsNothing);
     expect(find.text('Workflow published'), findsOneWidget);
@@ -134,7 +134,7 @@ void main() {
   testWidgets('search narrows the loaded changes by person', (tester) async {
     await pumpScreen(tester);
     await tester.enterText(find.byKey(const ValueKey('audit-search')), 'maria');
-    await tester.pumpAndSettle();
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
 
     expect(find.text('Workflow published'), findsOneWidget);
     expect(find.text('Access rule changed'), findsNothing);
@@ -147,8 +147,9 @@ void main() {
 
     expect(find.text('What changed'), findsOneWidget);
     expect(find.text('Changed by'), findsOneWidget);
-    expect(find.text('System Admin'), findsOneWidget);
+    expect(find.text('System Admin'), findsWidgets);
     expect(find.text('Applies to'), findsOneWidget);
+    expect(find.byKey(const ValueKey('audit-copy-summary')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('audit-technical-details')),
       findsOneWidget,
@@ -213,4 +214,88 @@ void main() {
     expect(find.text('Configuration audit log'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final width in [360.0, 768.0, 1280.0]) {
+    testWidgets(
+      'responsive layout and workflow modal fit cleanly at ${width.toInt()}px',
+      (tester) async {
+        rowsOverride = [
+          {
+            'id': 'wf-3',
+            'actor_id': 'admin-1',
+            'actor_name': 'Kristoffer Zapitan',
+            'event_type': 'workflow_published',
+            'entity_type': 'workflow_version',
+            'document_type': 'custody_acceptance',
+            'workflow_version': 3,
+            'after_state': {
+              'version': 3,
+              'review_deadline_hours': 24,
+              'steps': [
+                {
+                  'step_order': 1,
+                  'label': 'Accounting receipt',
+                  'user_ids': ['u-tope'],
+                  'requires_physical_receipt': true,
+                  'requires_signature': false,
+                  'allowed_actions': ['approve', 'return', 'reject'],
+                  'enabled': true,
+                },
+              ],
+            },
+            'resolved_names': {'u-tope': 'Tope Zapitan'},
+            'created_at': '2026-12-08T15:35:00.000Z',
+          },
+          {
+            'id': 'wf-2',
+            'actor_id': 'admin-1',
+            'actor_name': 'Kristoffer Zapitan',
+            'event_type': 'workflow_published',
+            'entity_type': 'workflow_version',
+            'document_type': 'custody_acceptance',
+            'workflow_version': 2,
+            'after_state': {
+              'version': 2,
+              'review_deadline_hours': 12,
+              'steps': [
+                {
+                  'step_order': 1,
+                  'label': 'Accounting receipt',
+                  'user_ids': ['u-john'],
+                  'requires_physical_receipt': true,
+                  'requires_signature': false,
+                  'allowed_actions': ['approve', 'return', 'reject'],
+                  'enabled': true,
+                },
+              ],
+            },
+            'resolved_names': {'u-john': 'John Cruz'},
+            'created_at': '2026-12-08T15:28:00.000Z',
+          },
+        ];
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 900);
+        addTearDown(() {
+          tester.view.resetDevicePixelRatio();
+          tester.view.resetPhysicalSize();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: width == 360 ? ThemeData.dark() : ThemeData.light(),
+            home: const DocuTrackerGovernanceAuditScreen(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('audit-entry-wf-3')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('What changed (v2 → v3)'), findsOneWidget);
+        expect(find.text('Workflow steps (1)'), findsOneWidget);
+        expect(find.text('Paper receipt required'), findsOneWidget);
+        expect(find.text('Tope Zapitan'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }
