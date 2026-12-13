@@ -118,3 +118,9 @@ backend/.signature-security-keys.json
 
 # Local Claude Code project skills (not shared via git)
 .claude/skills/
+
+# Promotional video project (local only, not pushed)
+promo-video/
+
+# Local demo-data scripts (not pushed)
+backend/scripts/demo/
