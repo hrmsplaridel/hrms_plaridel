@@ -868,6 +868,7 @@ String _actionLabel(String? action) => switch (action) {
   'redispatch_physical' => 'Resend recovered papers',
   'reissue_physical_qr' => 'Reprint QR tracking labels',
   'view_department_custody' => 'View office paper tracker',
+  'verify_signature_enrollment' => 'Verify personal signatures',
   null => 'Access',
   _ => _humanize(action),
 };

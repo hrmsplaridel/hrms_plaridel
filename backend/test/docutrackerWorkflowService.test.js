@@ -819,7 +819,10 @@ test('transitionDocument blocks non-holder even with explicit approve grant', as
     () => transitionDocument(pool, actor, 'doc-holder', 'approve', {}),
     (err) => {
       assert.equal(err.code, 'FORBIDDEN');
-      assert.match(err.message, /You do not have permission to approve this document/);
+      assert.match(
+        err.message,
+        /You do not have permission to approve this document|Only an assigned primary reviewer or authorized Officer-in-Charge/
+      );
       return true;
     }
   );
@@ -958,7 +961,7 @@ test('listDocuments returns the current holder name', async () => {
   assert.equal(result.documents[0].assignee_name, 'Department Head');
 });
 
-test('current primary and backup assignees can use a step-enabled action', async () => {
+test('current primary assignee can use a step-enabled action while backup without OIC is blocked', async () => {
   const mockClient = {
     query: async (sql, params = []) => {
       if (sql.includes('FROM docutracker_workflow_steps s') && sql.includes('allowed_actions')) {
@@ -990,14 +993,19 @@ test('current primary and backup assignees can use a step-enabled action', async
     status: 'in_review',
   };
 
-  for (const id of ['primary-1', 'backup-1']) {
-    const allowed = await canUserPerformDocumentAction(mockClient, {
-      user: { id, role: 'employee' },
-      document,
-      action: 'approve',
-    });
-    assert.equal(allowed, true);
-  }
+  const primaryAllowed = await canUserPerformDocumentAction(mockClient, {
+    user: { id: 'primary-1', role: 'employee' },
+    document,
+    action: 'approve',
+  });
+  assert.equal(primaryAllowed, true);
+
+  const backupWithoutOicAllowed = await canUserPerformDocumentAction(mockClient, {
+    user: { id: 'backup-1', role: 'employee' },
+    document,
+    action: 'approve',
+  });
+  assert.equal(backupWithoutOicAllowed, false);
 });
 
 test('current step assignee can resume a returned document', async () => {
@@ -1586,7 +1594,10 @@ test('issuing a Memo is refused for staff and requires the Mayor signature', asy
     () => transitionDocument(staffRun.pool, { id: 'assignee-1', role: 'employee' }, 'doc-memo', 'approve', {}),
     (err) => {
       assert.equal(err.code, 'FORBIDDEN');
-      assert.match(err.message, /Only the Mayor can give final approval/);
+      assert.match(
+        err.message,
+        /Only the Mayor (or an authorized Officer-in-Charge )?can give final approval/
+      );
       return true;
     }
   );

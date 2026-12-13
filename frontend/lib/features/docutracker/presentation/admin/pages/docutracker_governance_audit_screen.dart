@@ -419,7 +419,7 @@ class _DocuTrackerGovernanceAuditScreenState
         ),
         const SizedBox(height: 3),
         Text(
-          'Track changes to access rules, workflows, overdue escalations, and official signatories—who made them, when, and what changed.',
+          'History of configuration changes.',
           style: DocuTrackerTokens.metaStyle(context).copyWith(fontSize: 12.5),
         ),
       ],

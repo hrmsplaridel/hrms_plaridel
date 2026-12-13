@@ -20,51 +20,79 @@ import 'package:hrms_plaridel/features/docutracker/security/docutracker_system_a
 import 'package:hrms_plaridel/features/docutracker/services/employee_directory_lookup.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
-enum _AccessView { roleDefaults, employeeExceptions }
+enum _AccessView { roleDefaults, employeeExceptions, checkAccess }
+
+enum _PermissionCategory { all, documents, governance, paper }
 
 enum _EmployeeDecision { inherit, allow, block }
 
 class _AccessAction {
-  const _AccessAction(this.key, this.label, this.description, this.icon);
+  const _AccessAction(
+    this.key,
+    this.label,
+    this.description,
+    this.icon, {
+    this.governance = false,
+  });
 
   final String key;
   final String label;
   final String description;
   final IconData icon;
+  final bool governance;
 }
 
 const _accessActions = <_AccessAction>[
   _AccessAction(
     'view',
     'View documents',
-    'Open documents they created, are assigned to, or received in routing.',
+    'Open assigned or routed documents.',
     Icons.visibility_outlined,
   ),
   _AccessAction(
     'create_draft',
     'Create new documents',
-    'Start a new document of this type.',
+    'Start a new document draft.',
     Icons.note_add_outlined,
   ),
   _AccessAction(
     'submit',
     'Submit drafts',
-    'Send a finished draft for review and approval.',
+    'Send drafts into workflow review.',
     Icons.send_outlined,
   ),
   _AccessAction(
     'download',
     'Download files',
-    'Download attached files from submitted documents of this type. Files on '
-        'documents they can open stay downloadable.',
+    'Download attachments on submitted documents.',
     Icons.download_outlined,
   ),
   _AccessAction(
     'release',
     'Release approved documents',
-    'Send approved documents to the receiving office. Applies only to types '
-        'that require release; administrators need an individual rule.',
+    'Distribute approved documents to receiving offices.',
     Icons.outbox_outlined,
+  ),
+  _AccessAction(
+    'verify_signature_enrollment',
+    'Verify personal signatures',
+    'Independently approve or revoke employee signatures.',
+    Icons.verified_user_outlined,
+    governance: true,
+  ),
+  _AccessAction(
+    'manage_oic_designations',
+    'Manage OIC designations',
+    'Create and submit temporary OIC designations.',
+    Icons.assignment_ind_outlined,
+    governance: true,
+  ),
+  _AccessAction(
+    'verify_oic_designations',
+    'Verify OIC designations',
+    'Independently verify or revoke OIC designations.',
+    Icons.how_to_reg_outlined,
+    governance: true,
   ),
 ];
 
@@ -101,6 +129,7 @@ class _DocuTrackerPermissionEditorScreenState
   final _employeeSearchController = TextEditingController();
 
   _AccessView _view = _AccessView.roleDefaults;
+  _PermissionCategory _categoryFilter = _PermissionCategory.all;
   String _selectedRole = DocuTrackerRoles.hr;
   String _documentType = '*';
   String? _selectedUserId;
@@ -723,11 +752,29 @@ class _DocuTrackerPermissionEditorScreenState
       );
       if (discard != true || !mounted) return;
     }
+    final prevSelected = _selectedUserId;
     setState(() {
       _selectedUserId = null;
       _employeePickerExpanded = true;
       _overrideDraft = {};
       _overrideBaseline = {};
+      _physicalUserDraft = {};
+      _physicalUserBaseline = {};
+      if (_previewUserId == prevSelected) {
+        _previewUserId = null;
+        _preview = null;
+        _previewError = null;
+        _previewLoading = false;
+      }
+    });
+  }
+
+  void _clearPreviewEmployee() {
+    setState(() {
+      _previewUserId = null;
+      _preview = null;
+      _previewError = null;
+      _previewLoading = false;
     });
   }
 
@@ -980,107 +1027,56 @@ class _DocuTrackerPermissionEditorScreenState
             MediaQuery.sizeOf(context).width < 600 ? 12 : 28,
             0,
           ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final useTwoColumns = constraints.maxWidth >= 1040;
-              final previewWidth = constraints.maxWidth >= 1440
-                  ? 480.0
-                  : constraints.maxWidth >= 1220
-                  ? 430.0
-                  : 380.0;
-              final previewCard = DocuTrackerEffectiveAccessPreviewCard(
-                employees: _directory.entries,
-                selectedUserId: _previewUserId,
-                documentType: _documentType,
-                documentTypes: _documentTypes,
-                documentTypeLabel: _documentTypeLabel,
-                roleLabel: _roleLabel,
-                hasUnsavedChanges: _hasUnsavedChanges,
-                loading: _previewLoading,
-                preview: _preview,
-                error: _previewError,
-                onUserChanged: (userId) {
-                  setState(() => _previewUserId = userId);
-                  _loadPreview();
-                },
-                onDocumentTypeChanged: _saving
-                    ? null
-                    : (value) {
-                        _changeDocumentType(value);
-                      },
-              );
-              final mainEditor = _loading
-                  ? const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 64),
-                      child: Center(child: CircularProgressIndicator()),
-                    )
-                  : _view == _AccessView.roleDefaults
-                  ? _buildRoleDefaults()
-                  : _buildEmployeeExceptions();
-
-              if (useTwoColumns) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildHeader(),
-                    const SizedBox(height: 10),
-                    _buildTopControls(),
-                    if (_error != null) ...[
-                      const SizedBox(height: 10),
-                      DocuTrackerErrorBanner(
-                        message: _error!,
-                        onDismiss: () => setState(() => _error = null),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Expanded(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.only(bottom: 24),
-                              child: mainEditor,
-                            ),
-                          ),
-                          const SizedBox(width: 24),
-                          SizedBox(
-                            width: previewWidth,
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.only(bottom: 24),
-                              child: previewCard,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              }
-
-              return SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildHeader(),
-                    const SizedBox(height: 12),
-                    _buildTopControls(),
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      DocuTrackerErrorBanner(
-                        message: _error!,
-                        onDismiss: () => setState(() => _error = null),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    mainEditor,
-                    const SizedBox(height: 18),
-                    previewCard,
-                  ],
-                ),
-              );
-            },
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(),
+                const SizedBox(height: 10),
+                _buildTopControls(),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  DocuTrackerErrorBanner(
+                    message: _error!,
+                    onDismiss: () => setState(() => _error = null),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 64),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_view == _AccessView.roleDefaults)
+                  _buildRoleDefaults()
+                else if (_view == _AccessView.employeeExceptions)
+                  _buildEmployeeExceptions()
+                else
+                  DocuTrackerEffectiveAccessPreviewCard(
+                    employees: _directory.entries,
+                    selectedUserId: _previewUserId,
+                    documentType: _documentType,
+                    documentTypes: _documentTypes,
+                    documentTypeLabel: _documentTypeLabel,
+                    roleLabel: _roleLabel,
+                    hasUnsavedChanges: _hasUnsavedChanges,
+                    loading: _previewLoading,
+                    preview: _preview,
+                    error: _previewError,
+                    onUserChanged: (userId) {
+                      setState(() => _previewUserId = userId);
+                      _loadPreview();
+                    },
+                    onUserCleared: _clearPreviewEmployee,
+                    onDocumentTypeChanged: _saving
+                        ? null
+                        : (value) {
+                            _changeDocumentType(value);
+                          },
+                  ),
+              ],
+            ),
           ),
         ),
         bottomNavigationBar: _buildSaveBar(),
@@ -1089,49 +1085,33 @@ class _DocuTrackerPermissionEditorScreenState
   }
 
   Widget _buildHeader() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              'System Access & Permissions',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                color: DocuTrackerTokens.textPrimaryOf(context),
-                height: 1.2,
-              ),
-            ),
-            const _Pill(
-              icon: Icons.shield_outlined,
-              label: 'Staff Access',
-              tone: _Tone.brand,
-            ),
-            if (widget.embedded) ...[
-              TextButton.icon(
-                key: const ValueKey('permission-audit-log'),
-                onPressed: _saving ? null : _openAuditLog,
-                icon: const Icon(Icons.history_rounded, size: 17),
-                label: const Text('Change history'),
-                style: TextButton.styleFrom(
-                  foregroundColor: DocuTrackerTokens.brand,
-                  visualDensity: VisualDensity.compact,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'System Access & Permissions',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  color: DocuTrackerTokens.textPrimaryOf(context),
+                  height: 1.2,
                 ),
               ),
-              _buildHeaderMoreMenu(),
+              const SizedBox(height: 2),
+              Text(
+                'Manage role and individual document permissions.',
+                style: DocuTrackerTokens.metaStyle(
+                  context,
+                ).copyWith(fontSize: 12.5),
+              ),
             ],
-          ],
+          ),
         ),
-        const SizedBox(height: 4),
-        Text(
-          'Choose what each staff role or individual employee can do with documents and paper copies. '
-          'Approvals are still set on each workflow step; paper-handling access does not approve or sign documents.',
-          style: DocuTrackerTokens.metaStyle(context).copyWith(fontSize: 12.5),
-        ),
+        if (widget.embedded) _buildHeaderMoreMenu(),
       ],
     );
   }
@@ -1150,30 +1130,31 @@ class _DocuTrackerPermissionEditorScreenState
       },
       itemBuilder: (_) => [
         const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-        PopupMenuItem(
-          value: 'reset',
-          enabled:
-              !_loading &&
-              _policy != null &&
-              !_hasUnsavedChanges &&
-              (_view == _AccessView.roleDefaults || _selectedUserId != null),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _view == _AccessView.roleDefaults
-                    ? 'Remove custom role settings'
-                    : 'Remove employee exceptions',
-              ),
-              if (_hasUnsavedChanges)
-                const Text(
-                  'Save or undo pending changes first.',
-                  style: TextStyle(fontSize: 12),
+        if (_view != _AccessView.checkAccess)
+          PopupMenuItem(
+            value: 'reset',
+            enabled:
+                !_loading &&
+                _policy != null &&
+                !_hasUnsavedChanges &&
+                (_view == _AccessView.roleDefaults || _selectedUserId != null),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _view == _AccessView.roleDefaults
+                      ? 'Remove custom role settings'
+                      : 'Remove employee exceptions',
                 ),
-            ],
+                if (_hasUnsavedChanges)
+                  const Text(
+                    'Save or undo pending changes first.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1205,6 +1186,22 @@ class _DocuTrackerPermissionEditorScreenState
                   : () =>
                         setState(() => _view = _AccessView.employeeExceptions),
             ),
+            const SizedBox(width: 24),
+            _ViewTab(
+              key: const ValueKey('system-access-tab-check'),
+              icon: Icons.fact_check_outlined,
+              label: 'Check access',
+              count: null,
+              selected: _view == _AccessView.checkAccess,
+              onTap: _saving
+                  ? null
+                  : () {
+                      setState(() => _view = _AccessView.checkAccess);
+                      if (_previewUserId != null && _preview == null) {
+                        _loadPreview();
+                      }
+                    },
+            ),
           ],
         );
         return Container(
@@ -1229,45 +1226,163 @@ class _DocuTrackerPermissionEditorScreenState
       !_saving &&
       _policy != null &&
       !_hasUnsavedChanges &&
+      _view != _AccessView.checkAccess &&
       (_view == _AccessView.roleDefaults || _selectedUserId != null);
 
+  Widget _buildDocumentTypeSelect() {
+    return DocuTrackerSelectField<String>(
+      key: ValueKey('permission-document-type-$_documentType'),
+      label: 'Document type',
+      value: _documentTypes.contains(_documentType) ? _documentType : '*',
+      options: [
+        for (final value in _documentTypes)
+          DocuTrackerSelectOption(
+            value: value,
+            label: _documentTypeLabel(value),
+            subtitle: value == '*'
+                ? 'Used when a type has no setting of its own'
+                : 'Only this document type',
+          ),
+      ],
+      onChanged: _saving ? null : (value) => _changeDocumentType(value),
+    );
+  }
+
+  Widget _buildCategoryPills() {
+    final docCount = _accessActions.where((a) => !a.governance).length;
+    final govCount = _accessActions.where((a) => a.governance).length;
+    final paperCount = docuTrackerPhysicalAccessActions.length;
+    final total = _accessActions.length + paperCount;
+    Widget pill(_PermissionCategory category, String label) {
+      final selected = _categoryFilter == category;
+      return ChoiceChip(
+        key: ValueKey('permission-category-${category.name}'),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        showCheckmark: false,
+        label: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+          ),
+        ),
+        selected: selected,
+        selectedColor: DocuTrackerTokens.brandSoftOf(context),
+        onSelected: (_) => setState(() => _categoryFilter = category),
+      );
+    }
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        pill(_PermissionCategory.all, 'All ($total)'),
+        pill(_PermissionCategory.documents, 'Documents ($docCount)'),
+        pill(_PermissionCategory.governance, 'Signatures & OIC ($govCount)'),
+        pill(_PermissionCategory.paper, 'Paper handling ($paperCount)'),
+      ],
+    );
+  }
+
   Widget _buildRoleDefaults() {
+    final showDocs =
+        _categoryFilter == _PermissionCategory.all ||
+        _categoryFilter == _PermissionCategory.documents;
+    final showGov =
+        _categoryFilter == _PermissionCategory.all ||
+        _categoryFilter == _PermissionCategory.governance;
+    final showPaper =
+        _categoryFilter == _PermissionCategory.all ||
+        _categoryFilter == _PermissionCategory.paper;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildRoleSelection(),
-        const SizedBox(height: 12),
-        const _HierarchyNotice(
-          message:
-              'Individual staff rules override role rules, and specific document rules '
-              'override All document types. Admin status does not grant workflow approval.',
-        ),
-        const SizedBox(height: 16),
-        _SectionHeading(
-          title: 'Permissions for ${_roleLabel(_selectedRole)}',
-          subtitle:
-              'Applies to everyone with this role, unless they have an individual rule.',
-          action: _selectedRole == DocuTrackerRoles.admin
-              ? null
-              : Wrap(
-                  spacing: 4,
-                  children: [
-                    _historyButton(
-                      key: const ValueKey('permission-role-history'),
-                      targetRoleId: _selectedRole,
-                      targetLabel: '${_roleLabel(_selectedRole)} role',
-                    ),
-                    TextButton.icon(
-                      key: const ValueKey('permission-reset-view'),
-                      onPressed: _canReset ? _resetCurrentView : null,
-                      icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                      label: const Text('Reset to default'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: DocuTrackerTokens.brand,
-                      ),
-                    ),
-                  ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final stacked = constraints.maxWidth < 680;
+            final roleSelector = _buildRoleSelection();
+            final docTypeSelector = _buildDocumentTypeSelect();
+            if (stacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  roleSelector,
+                  const SizedBox(height: 10),
+                  docTypeSelector,
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 3, child: roleSelector),
+                const SizedBox(width: 14),
+                SizedBox(
+                  width: constraints.maxWidth >= 1120 ? 340 : 260,
+                  child: docTypeSelector,
                 ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final actions = _selectedRole == DocuTrackerRoles.admin
+                ? null
+                : Wrap(
+                    spacing: 4,
+                    children: [
+                      _historyButton(
+                        key: const ValueKey('permission-role-history'),
+                        targetRoleId: _selectedRole,
+                        targetLabel: '${_roleLabel(_selectedRole)} role',
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey('permission-reset-view'),
+                        onPressed: _canReset ? _resetCurrentView : null,
+                        icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                        label: const Text('Reset to default'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: DocuTrackerTokens.brand,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                    ],
+                  );
+            if (constraints.maxWidth >= 960) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    'Permissions for ${_roleLabel(_selectedRole)}',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: DocuTrackerTokens.textPrimaryOf(context),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(child: _buildCategoryPills()),
+                  if (actions != null) ...[const SizedBox(width: 12), actions],
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _SectionHeading(
+                  title: 'Permissions for ${_roleLabel(_selectedRole)}',
+                  subtitle: null,
+                  action: actions,
+                ),
+                const SizedBox(height: 8),
+                _buildCategoryPills(),
+              ],
+            );
+          },
         ),
         ..._buildWarnings(
           key: const ValueKey('permission-role-warnings'),
@@ -1282,19 +1397,52 @@ class _DocuTrackerPermissionEditorScreenState
                 ),
         ),
         const SizedBox(height: 12),
-        _buildRoleCard(_selectedRole),
-        const SizedBox(height: 16),
-        DocuTrackerPhysicalAccessSection(
-          values: _physicalRoleDraft[_selectedRole] ?? const {},
-          enabled: !_saving,
-          onChanged: (action, granted) {
-            setState(() {
-              final current = Map<String, bool?>.of(
-                _physicalRoleDraft[_selectedRole] ?? const {},
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final showMatrix = showDocs || showGov;
+            final matrixCard = showMatrix
+                ? _buildRoleCard(
+                    _selectedRole,
+                    includeDocuments: showDocs,
+                    includeGovernance: showGov,
+                  )
+                : null;
+            final paperCard = showPaper
+                ? DocuTrackerPhysicalAccessSection(
+                    values: _physicalRoleDraft[_selectedRole] ?? const {},
+                    enabled: !_saving,
+                    onChanged: (action, granted) {
+                      setState(() {
+                        final current = Map<String, bool?>.of(
+                          _physicalRoleDraft[_selectedRole] ?? const {},
+                        );
+                        current[action] = granted;
+                        _physicalRoleDraft[_selectedRole] = current;
+                      });
+                    },
+                  )
+                : null;
+            if (matrixCard != null &&
+                paperCard != null &&
+                constraints.maxWidth >= 1040) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: matrixCard),
+                  const SizedBox(width: 20),
+                  Expanded(child: paperCard),
+                ],
               );
-              current[action] = granted;
-              _physicalRoleDraft[_selectedRole] = current;
-            });
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (matrixCard != null) matrixCard,
+                if (matrixCard != null && paperCard != null)
+                  const SizedBox(height: 14),
+                if (paperCard != null) paperCard,
+              ],
+            );
           },
         ),
       ],
@@ -1377,7 +1525,7 @@ class _DocuTrackerPermissionEditorScreenState
         borderRadius: radius,
         onTap: _saving ? null : _toggleRolePicker,
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             borderRadius: radius,
             border: Border.all(
@@ -1390,7 +1538,7 @@ class _DocuTrackerPermissionEditorScreenState
           child: Row(
             children: [
               _IconTile(icon: _roleIcon(_selectedRole), active: true),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1404,7 +1552,7 @@ class _DocuTrackerPermissionEditorScreenState
                           _roleLabel(_selectedRole),
                           style: DocuTrackerTokens.titleStyle(
                             context,
-                          ).copyWith(fontSize: 16, fontWeight: FontWeight.w800),
+                          ).copyWith(fontSize: 15, fontWeight: FontWeight.w800),
                         ),
                         _Pill(
                           label: isAdmin ? 'Full access' : 'Staff role',
@@ -1412,11 +1560,13 @@ class _DocuTrackerPermissionEditorScreenState
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 2),
                     Text(
                       '${_personnelCount(_selectedRole)} active staff · '
                       '${_roleDescription(_selectedRole)}',
-                      style: DocuTrackerTokens.metaStyle(context),
+                      style: DocuTrackerTokens.metaStyle(
+                        context,
+                      ).copyWith(fontSize: 12),
                     ),
                   ],
                 ),
@@ -1435,8 +1585,6 @@ class _DocuTrackerPermissionEditorScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _Eyebrow('CHOOSE A STAFF ROLE'),
-        const SizedBox(height: 8),
         header,
         if (open) ...[const SizedBox(height: 6), _buildRoleMenu()],
       ],
@@ -1673,16 +1821,37 @@ class _DocuTrackerPermissionEditorScreenState
     );
   }
 
-  Widget _buildRoleCard(String roleId) {
+  Widget _buildGroupSubheader(String label) {
+    return Container(
+      color: DocuTrackerTokens.insetOf(context).withValues(alpha: 0.65),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: _Eyebrow(label),
+    );
+  }
+
+  Widget _buildRoleCard(
+    String roleId, {
+    bool includeDocuments = true,
+    bool includeGovernance = true,
+  }) {
     final isAdmin = roleId == DocuTrackerRoles.admin;
     final rolePolicy = _policy?.roleDefaults
         .where((role) => role.roleId == roleId)
         .firstOrNull;
+    final docActions = _accessActions
+        .where((a) => !a.governance)
+        .toList(growable: false);
+    final govActions = _accessActions
+        .where((a) => a.governance)
+        .toList(growable: false);
+    final count =
+        (includeDocuments ? docActions.length : 0) +
+        (includeGovernance ? govActions.length : 0);
     return _buildMatrixCard(
       key: ValueKey('permission-role-$roleId'),
       subtitle: isAdmin
           ? 'Full system access'
-          : '${_accessActions.length} permissions · ${_documentTypeLabel(_documentType)}',
+          : '$count permissions · ${_documentTypeLabel(_documentType)}',
       rows: [
         if (isAdmin)
           const _OperationRow(
@@ -1690,12 +1859,20 @@ class _DocuTrackerPermissionEditorScreenState
             title: 'Administrator access is always on.',
             badges: [_Pill(label: 'Allowed', tone: _Tone.success)],
             description:
-                'Workflow approvals still require being assigned to the current step. '
-                'Releasing approved documents requires an individual rule.',
+                'Approvals follow workflow steps; release needs an individual rule.',
           )
-        else
-          for (final action in _accessActions)
-            _buildRoleActionRow(roleId, action, rolePolicy),
+        else ...[
+          if (includeDocuments && includeGovernance)
+            _buildGroupSubheader('DOCUMENTS'),
+          if (includeDocuments)
+            for (final action in docActions)
+              _buildRoleActionRow(roleId, action, rolePolicy),
+          if (includeDocuments && includeGovernance)
+            _buildGroupSubheader('SIGNATURES & OIC'),
+          if (includeGovernance)
+            for (final action in govActions)
+              _buildRoleActionRow(roleId, action, rolePolicy),
+        ],
       ],
     );
   }
@@ -1714,53 +1891,28 @@ class _DocuTrackerPermissionEditorScreenState
       icon: action.icon,
       active: allowed,
       title: action.label,
-      badges: [
-        _Pill(
-          label: allowed ? 'Allowed' : 'Not allowed',
-          tone: allowed ? _Tone.success : _Tone.danger,
-        ),
-        if (changed) const _Pill(label: 'Unsaved', tone: _Tone.brand),
-      ],
+      badges: [if (changed) const _Pill(label: 'Unsaved', tone: _Tone.brand)],
       description: action.description,
       footnote: _roleSourceNote(
         rolePolicy?.permissions[action.key]?.source,
         changed,
       ),
       onTap: _saving ? null : () => toggle(!allowed),
-      trailing: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Text(
-            allowed ? 'On' : 'Off',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: allowed
-                  ? DocuTrackerTokens.brand
-                  : DocuTrackerTokens.textMutedOf(context),
-            ),
-          ),
-          Switch(
-            value: allowed,
-            activeTrackColor: DocuTrackerTokens.brand,
-            activeThumbColor: Colors.white,
-            onChanged: _saving ? null : toggle,
-          ),
-        ],
+      trailing: Switch(
+        value: allowed,
+        activeTrackColor: DocuTrackerTokens.brand,
+        activeThumbColor: Colors.white,
+        onChanged: _saving ? null : toggle,
       ),
     );
   }
 
-  String _roleSourceNote(String? source, bool changed) {
-    if (changed) return 'Changed here · not saved yet';
+  String? _roleSourceNote(String? source, bool changed) {
+    if (changed) return 'Unsaved change';
     return switch (source) {
-      'this_document_type' => 'Set for ${_documentTypeLabel(_documentType)}',
       'all_document_types' when _documentType != '*' =>
-        'Copied from All document types',
-      'all_document_types' => 'Set for all document types',
-      'not_configured' => 'Not set yet · not allowed by default',
-      _ => 'Role rule',
+        'Inherited from All document types',
+      _ => null,
     };
   }
 
@@ -1821,94 +1973,136 @@ class _DocuTrackerPermissionEditorScreenState
           const SizedBox(height: 12),
         ],
         if (showDirectory) ...[
-          _Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(child: _Eyebrow('PICK AN EMPLOYEE')),
-                    if (_selectedUserId != null)
-                      TextButton.icon(
-                        onPressed: () =>
-                            setState(() => _employeePickerExpanded = false),
-                        icon: const Icon(Icons.expand_less_rounded, size: 18),
-                        label: const Text('Hide list'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: DocuTrackerTokens.brand,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Click any employee to edit their individual permissions, or '
-                  'tick checkboxes to update multiple staff at once.',
-                  style: DocuTrackerTokens.metaStyle(
-                    context,
-                  ).copyWith(fontSize: 12.5),
-                ),
-                const SizedBox(height: 10),
-                ..._buildEmployeePicker(),
-              ],
-            ),
-          ),
+          _buildEmployeeDirectoryCard(),
           const SizedBox(height: 12),
         ],
-        const _HierarchyNotice(
-          message:
-              'An individual rule overrides that person\'s role rule. '
-              'Choose "Use role default" to follow the role setting again. '
-              'Workflow approvals are not set here.',
-        ),
         if (_selectedUserId != null) ...[
-          const SizedBox(height: 16),
-          _SectionHeading(
-            title: 'Custom access for $_selectedEmployeeName',
-            subtitle: _documentTypeLabel(_documentType),
-            action: Wrap(
-              spacing: 4,
-              children: [
-                _historyButton(
-                  key: const ValueKey('permission-user-history'),
-                  targetUserId: _selectedUserId,
-                  targetLabel: _selectedEmployeeName,
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final heading = _SectionHeading(
+                title: 'Custom access for $_selectedEmployeeName',
+                subtitle: null,
+                action: Wrap(
+                  spacing: 4,
+                  children: [
+                    _historyButton(
+                      key: const ValueKey('permission-user-history'),
+                      targetUserId: _selectedUserId,
+                      targetLabel: _selectedEmployeeName,
+                    ),
+                    TextButton.icon(
+                      key: const ValueKey('permission-reset-view'),
+                      onPressed: _canReset ? _resetCurrentView : null,
+                      icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                      label: const Text('Reset to role rules'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: DocuTrackerTokens.brand,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
                 ),
-                TextButton.icon(
-                  key: const ValueKey('permission-reset-view'),
-                  onPressed: _canReset ? _resetCurrentView : null,
-                  icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                  label: const Text('Reset to role rules'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: DocuTrackerTokens.brand,
-                  ),
-                ),
-              ],
-            ),
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  heading,
+                  const SizedBox(height: 10),
+                  if (constraints.maxWidth < 600) ...[
+                    _buildDocumentTypeSelect(),
+                    const SizedBox(height: 8),
+                    _buildCategoryPills(),
+                  ] else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(child: _buildCategoryPills()),
+                        const SizedBox(width: 12),
+                        SizedBox(width: 240, child: _buildDocumentTypeSelect()),
+                      ],
+                    ),
+                ],
+              );
+            },
           ),
           ..._buildWarnings(
             key: const ValueKey('permission-user-warnings'),
             warnings: _employeeWarnings(),
           ),
           const SizedBox(height: 12),
-          _buildMatrixCard(
-            key: const ValueKey('permission-user-matrix'),
-            subtitle:
-                '${_accessActions.length} permissions · ${_documentTypeLabel(_documentType)}',
-            rows: [
-              for (final action in _accessActions) _buildEmployeeAction(action),
-            ],
-          ),
-          const SizedBox(height: 16),
-          DocuTrackerPhysicalAccessSection(
-            values: _physicalUserDraft,
-            enabled: !_saving,
-            onChanged: (action, granted) {
-              setState(() => _physicalUserDraft[action] = granted);
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final showMatrix =
+                  _categoryFilter == _PermissionCategory.all ||
+                  _categoryFilter == _PermissionCategory.documents ||
+                  _categoryFilter == _PermissionCategory.governance;
+              final showPaper =
+                  _categoryFilter == _PermissionCategory.all ||
+                  _categoryFilter == _PermissionCategory.paper;
+              final matrixCard = showMatrix ? _buildEmployeeMatrixCard() : null;
+              final paperCard = showPaper
+                  ? DocuTrackerPhysicalAccessSection(
+                      values: _physicalUserDraft,
+                      enabled: !_saving,
+                      onChanged: (action, granted) {
+                        setState(() => _physicalUserDraft[action] = granted);
+                      },
+                    )
+                  : null;
+              if (matrixCard != null &&
+                  paperCard != null &&
+                  constraints.maxWidth >= 1040) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 11, child: matrixCard),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 9, child: paperCard),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (matrixCard != null) matrixCard,
+                  if (matrixCard != null && paperCard != null)
+                    const SizedBox(height: 14),
+                  if (paperCard != null) paperCard,
+                ],
+              );
             },
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildEmployeeMatrixCard() {
+    final showDocs =
+        _categoryFilter == _PermissionCategory.all ||
+        _categoryFilter == _PermissionCategory.documents;
+    final showGov =
+        _categoryFilter == _PermissionCategory.all ||
+        _categoryFilter == _PermissionCategory.governance;
+    final docActions = _accessActions
+        .where((a) => !a.governance)
+        .toList(growable: false);
+    final govActions = _accessActions
+        .where((a) => a.governance)
+        .toList(growable: false);
+    final count =
+        (showDocs ? docActions.length : 0) + (showGov ? govActions.length : 0);
+    return _buildMatrixCard(
+      key: const ValueKey('permission-user-matrix'),
+      subtitle: '$count permissions · ${_documentTypeLabel(_documentType)}',
+      rows: [
+        if (showDocs && showGov) _buildGroupSubheader('DOCUMENTS'),
+        if (showDocs)
+          for (final action in docActions) _buildEmployeeAction(action),
+        if (showDocs && showGov) _buildGroupSubheader('SIGNATURES & OIC'),
+        if (showGov)
+          for (final action in govActions) _buildEmployeeAction(action),
       ],
     );
   }
@@ -2019,112 +2213,7 @@ class _DocuTrackerPermissionEditorScreenState
     );
   }
 
-  List<Widget> _buildEmployeePicker() {
-    return [
-      TextField(
-        key: const ValueKey('permission-employee-search'),
-        controller: _employeeSearchController,
-        enabled: !_saving,
-        decoration: DocuTrackerTokens.warmSearchDecoration(
-          context,
-          'Search employee, department, position, or role',
-        ),
-        onChanged: (_) => _updateEmployeeFilters(() {}),
-      ),
-      const SizedBox(height: 10),
-      _buildEmployeeFilters(),
-      const SizedBox(height: 10),
-      _buildEmployeeList(),
-    ];
-  }
-
-  Widget _buildEmployeeFilters() {
-    final departments = _departmentOptions;
-    final department = DocuTrackerSelectField<String?>(
-      key: ValueKey('permission-filter-department-$_departmentFilter'),
-      label: 'Department',
-      value: departments.contains(_departmentFilter) ? _departmentFilter : null,
-      searchable: departments.length > 6,
-      searchHint: 'Search departments',
-      options: [
-        const DocuTrackerSelectOption(value: null, label: 'All departments'),
-        for (final name in departments)
-          DocuTrackerSelectOption(value: name, label: name),
-      ],
-      onChanged: _saving
-          ? null
-          : (value) => _updateEmployeeFilters(() => _departmentFilter = value),
-    );
-    final role = DocuTrackerSelectField<String?>(
-      key: ValueKey('permission-filter-role-$_roleFilter'),
-      label: 'Role',
-      value: _roleFilter,
-      options: [
-        const DocuTrackerSelectOption(value: null, label: 'All roles'),
-        for (final roleId in _roleOrder)
-          DocuTrackerSelectOption(value: roleId, label: _roleLabel(roleId)),
-      ],
-      onChanged: _saving
-          ? null
-          : (value) => _updateEmployeeFilters(() => _roleFilter = value),
-    );
-    final exceptionsOnly = FilterChip(
-      key: const ValueKey('permission-filter-exceptions'),
-      visualDensity: VisualDensity.compact,
-      label: Text(
-        'Has custom access'
-        '${_exceptionCount == null ? '' : ' ($_exceptionCount)'}',
-        style: const TextStyle(fontSize: 12),
-      ),
-      selected: _exceptionsOnly,
-      onSelected: _saving
-          ? null
-          : (value) => _updateEmployeeFilters(() => _exceptionsOnly = value),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 460) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              department,
-              const SizedBox(height: 8),
-              role,
-              const SizedBox(height: 6),
-              Align(alignment: Alignment.centerLeft, child: exceptionsOnly),
-            ],
-          );
-        }
-        if (constraints.maxWidth < 680) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(flex: 3, child: department),
-                  const SizedBox(width: 8),
-                  Expanded(flex: 2, child: role),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Align(alignment: Alignment.centerLeft, child: exceptionsOnly),
-            ],
-          );
-        }
-        return Row(
-          children: [
-            Expanded(flex: 3, child: department),
-            const SizedBox(width: 10),
-            Expanded(flex: 2, child: role),
-            const SizedBox(width: 10),
-            exceptionsOnly,
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildEmployeeList() {
+  Widget _buildEmployeeDirectoryCard() {
     final employees = _filteredEmployees();
     final pages = _pageCount(employees.length);
     final page = _employeePage.clamp(0, pages - 1);
@@ -2137,127 +2226,87 @@ class _DocuTrackerPermissionEditorScreenState
     final pageSelected =
         visibleIds.isNotEmpty && _bulkSelection.containsAll(visibleIds);
     final muted = DocuTrackerTokens.textMutedOf(context);
+    final border = DocuTrackerTokens.borderSubtleOf(context);
     final hasBulk = _bulkSelection.isNotEmpty;
 
     return Container(
       key: const ValueKey('permission-employee-list'),
-      decoration: BoxDecoration(
-        color: DocuTrackerTokens.surfaceOf(context),
-        borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
-        border: Border.all(color: DocuTrackerTokens.borderSubtleOf(context)),
-      ),
+      decoration: DocuTrackerTokens.cardDecoration(context: context),
       clipBehavior: Clip.antiAlias,
       child: Material(
         type: MaterialType.transparency,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              color: hasBulk
-                  ? _brandTint(context)
-                  : DocuTrackerTokens.insetOf(context),
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final showHint = !hasBulk && constraints.maxWidth >= 420;
-                  return Row(
-                    children: [
-                      Tooltip(
-                        message: 'Select all on this page for bulk update',
-                        child: Checkbox(
-                          key: const ValueKey('permission-select-page'),
-                          visualDensity: VisualDensity.compact,
-                          value: pageSelected,
-                          onChanged: _saving || visible.isEmpty
-                              ? null
-                              : (value) => setState(() {
-                                  if (value == true) {
-                                    _bulkSelection.addAll(visibleIds);
-                                  } else {
-                                    _bulkSelection.removeAll(visibleIds);
-                                  }
-                                }),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text(
-                          hasBulk
-                              ? '${_bulkSelection.length} selected'
-                              : '${employees.length} employee${employees.length == 1 ? '' : 's'}',
-                          key: const ValueKey('permission-bulk-count'),
-                          style: DocuTrackerTokens.titleStyle(
-                            context,
-                          ).copyWith(fontSize: 13),
-                        ),
-                      ),
-                      if (showHint)
-                        Text(
-                          'Click a person to edit',
-                          style: TextStyle(fontSize: 11.5, color: muted),
-                        ),
-                      if (hasBulk) ...[
-                        TextButton(
-                          key: const ValueKey('permission-bulk-clear'),
-                          onPressed: _saving
-                              ? null
-                              : () => setState(_bulkSelection.clear),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          child: const Text('Clear'),
-                        ),
-                        const SizedBox(width: 4),
-                        FilledButton.icon(
-                          key: const ValueKey('permission-bulk-assign'),
-                          onPressed: _saving ? null : _openBulkAssign,
-                          icon: const Icon(
-                            Icons.playlist_add_check_rounded,
-                            size: 17,
-                          ),
-                          label: const Text('Set access'),
-                          style: DocuTrackerTokens.brandFilledStyle().copyWith(
-                            visualDensity: VisualDensity.compact,
-                            padding: const WidgetStatePropertyAll(
-                              EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  );
-                },
-              ),
-            ),
-            Divider(
-              height: 1,
-              color: DocuTrackerTokens.borderSubtleOf(context),
-            ),
-            if (visible.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(
-                  'No active employees match these filters.',
-                  textAlign: TextAlign.center,
-                  style: DocuTrackerTokens.metaStyle(context),
-                ),
-              )
-            else
-              for (var i = 0; i < visible.length; i++) ...[
-                if (i > 0)
-                  Divider(
-                    height: 1,
-                    color: DocuTrackerTokens.borderSubtleOf(
-                      context,
-                    ).withValues(alpha: 0.6),
-                  ),
-                _buildEmployeeRow(visible[i]),
-              ],
-            Divider(
-              height: 1,
-              color: DocuTrackerTokens.borderSubtleOf(context),
-            ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: _buildEmployeeToolbar(),
+            ),
+            Divider(height: 1, color: border),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final isTable = constraints.maxWidth >= 740;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      color: hasBulk
+                          ? _brandTint(context)
+                          : DocuTrackerTokens.insetOf(context),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      child: hasBulk
+                          ? _buildBulkHeaderRow(
+                              pageSelected: pageSelected,
+                              visibleIds: visibleIds,
+                              hasVisible: visible.isNotEmpty,
+                            )
+                          : isTable
+                          ? _buildTableHeaderRow(
+                              pageSelected: pageSelected,
+                              visibleIds: visibleIds,
+                              hasVisible: visible.isNotEmpty,
+                              totalCount: employees.length,
+                            )
+                          : _buildCompactHeaderRow(
+                              pageSelected: pageSelected,
+                              visibleIds: visibleIds,
+                              hasVisible: visible.isNotEmpty,
+                              totalCount: employees.length,
+                              muted: muted,
+                            ),
+                    ),
+                    Divider(height: 1, color: border),
+                    if (visible.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 28,
+                        ),
+                        child: Text(
+                          'No active employees match these filters.',
+                          textAlign: TextAlign.center,
+                          style: DocuTrackerTokens.metaStyle(context),
+                        ),
+                      )
+                    else
+                      for (var i = 0; i < visible.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            color: border.withValues(alpha: 0.65),
+                          ),
+                        _buildEmployeeRow(visible[i], isTable: isTable),
+                      ],
+                  ],
+                );
+              },
+            ),
+            Divider(height: 1, color: border),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               child: Row(
                 children: [
                   Expanded(
@@ -2300,72 +2349,447 @@ class _DocuTrackerPermissionEditorScreenState
     );
   }
 
-  Widget _buildEmployeeRow(EmployeeDirectoryEntry employee) {
+  Widget _buildEmployeeToolbar() {
+    final departments = _departmentOptions;
+    final searchField = TextField(
+      key: const ValueKey('permission-employee-search'),
+      controller: _employeeSearchController,
+      enabled: !_saving,
+      decoration: DocuTrackerTokens.warmSearchDecoration(
+        context,
+        'Search name, department, or role',
+      ),
+      onChanged: (_) => _updateEmployeeFilters(() {}),
+    );
+    final department = DocuTrackerSelectField<String?>(
+      key: ValueKey('permission-filter-department-$_departmentFilter'),
+      label: 'Department',
+      value: departments.contains(_departmentFilter) ? _departmentFilter : null,
+      searchable: departments.length > 6,
+      searchHint: 'Search departments',
+      options: [
+        const DocuTrackerSelectOption(value: null, label: 'All departments'),
+        for (final name in departments)
+          DocuTrackerSelectOption(value: name, label: name),
+      ],
+      onChanged: _saving
+          ? null
+          : (value) => _updateEmployeeFilters(() => _departmentFilter = value),
+    );
+    final role = DocuTrackerSelectField<String?>(
+      key: ValueKey('permission-filter-role-$_roleFilter'),
+      label: 'Role',
+      value: _roleFilter,
+      options: [
+        const DocuTrackerSelectOption(value: null, label: 'All roles'),
+        for (final roleId in _roleOrder)
+          DocuTrackerSelectOption(value: roleId, label: _roleLabel(roleId)),
+      ],
+      onChanged: _saving
+          ? null
+          : (value) => _updateEmployeeFilters(() => _roleFilter = value),
+    );
+    final exceptionsOnly = FilterChip(
+      key: const ValueKey('permission-filter-exceptions'),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      label: Text(
+        'Has custom access'
+        '${_exceptionCount == null ? '' : ' ($_exceptionCount)'}',
+        style: const TextStyle(fontSize: 12),
+      ),
+      selected: _exceptionsOnly,
+      onSelected: _saving
+          ? null
+          : (value) => _updateEmployeeFilters(() => _exceptionsOnly = value),
+    );
+    final hideBtn = _selectedUserId == null
+        ? null
+        : TextButton.icon(
+            onPressed: () => setState(() => _employeePickerExpanded = false),
+            icon: const Icon(Icons.expand_less_rounded, size: 17),
+            label: const Text('Hide list'),
+            style: TextButton.styleFrom(
+              foregroundColor: DocuTrackerTokens.brand,
+              visualDensity: VisualDensity.compact,
+            ),
+          );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 880) {
+          return Row(
+            children: [
+              Expanded(child: searchField),
+              const SizedBox(width: 10),
+              SizedBox(width: 210, child: department),
+              const SizedBox(width: 10),
+              SizedBox(width: 165, child: role),
+              const SizedBox(width: 10),
+              exceptionsOnly,
+              if (hideBtn != null) ...[const SizedBox(width: 6), hideBtn],
+            ],
+          );
+        }
+        if (constraints.maxWidth >= 560) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: searchField),
+                  if (hideBtn != null) ...[const SizedBox(width: 8), hideBtn],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(flex: 3, child: department),
+                  const SizedBox(width: 8),
+                  Expanded(flex: 2, child: role),
+                  const SizedBox(width: 8),
+                  exceptionsOnly,
+                ],
+              ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            searchField,
+            const SizedBox(height: 8),
+            department,
+            const SizedBox(height: 8),
+            role,
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [exceptionsOnly, if (hideBtn != null) hideBtn],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSelectPageCheckbox({
+    required bool pageSelected,
+    required Set<String> visibleIds,
+    required bool hasVisible,
+  }) {
+    return Tooltip(
+      message: 'Select all on this page for bulk update',
+      child: Checkbox(
+        key: const ValueKey('permission-select-page'),
+        visualDensity: VisualDensity.compact,
+        value: pageSelected,
+        onChanged: _saving || !hasVisible
+            ? null
+            : (value) => setState(() {
+                if (value == true) {
+                  _bulkSelection.addAll(visibleIds);
+                } else {
+                  _bulkSelection.removeAll(visibleIds);
+                }
+              }),
+      ),
+    );
+  }
+
+  Widget _buildBulkHeaderRow({
+    required bool pageSelected,
+    required Set<String> visibleIds,
+    required bool hasVisible,
+  }) {
+    return Row(
+      children: [
+        _buildSelectPageCheckbox(
+          pageSelected: pageSelected,
+          visibleIds: visibleIds,
+          hasVisible: hasVisible,
+        ),
+        Expanded(
+          child: Text(
+            '${_bulkSelection.length} selected',
+            key: const ValueKey('permission-bulk-count'),
+            style: DocuTrackerTokens.titleStyle(
+              context,
+            ).copyWith(fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+        ),
+        TextButton(
+          key: const ValueKey('permission-bulk-clear'),
+          onPressed: _saving ? null : () => setState(_bulkSelection.clear),
+          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+          child: const Text('Clear'),
+        ),
+        const SizedBox(width: 4),
+        FilledButton.icon(
+          key: const ValueKey('permission-bulk-assign'),
+          onPressed: _saving ? null : _openBulkAssign,
+          icon: const Icon(Icons.playlist_add_check_rounded, size: 17),
+          label: const Text('Set access'),
+          style: DocuTrackerTokens.brandFilledStyle().copyWith(
+            visualDensity: VisualDensity.compact,
+            padding: const WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTableHeaderRow({
+    required bool pageSelected,
+    required Set<String> visibleIds,
+    required bool hasVisible,
+    required int totalCount,
+  }) {
+    return Row(
+      children: [
+        _buildSelectPageCheckbox(
+          pageSelected: pageSelected,
+          visibleIds: visibleIds,
+          hasVisible: hasVisible,
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          flex: 3,
+          child: _Eyebrow(
+            'EMPLOYEE ($totalCount)',
+            key: const ValueKey('permission-bulk-count'),
+          ),
+        ),
+        const SizedBox(width: 12),
+        const Expanded(flex: 3, child: _Eyebrow('DEPARTMENT & POSITION')),
+        const SizedBox(width: 12),
+        const Expanded(flex: 2, child: _Eyebrow('ROLE')),
+        const SizedBox(width: 12),
+        const SizedBox(
+          width: 96,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: _Eyebrow('ACCESS'),
+          ),
+        ),
+        const SizedBox(width: 28),
+      ],
+    );
+  }
+
+  Widget _buildCompactHeaderRow({
+    required bool pageSelected,
+    required Set<String> visibleIds,
+    required bool hasVisible,
+    required int totalCount,
+    required Color muted,
+  }) {
+    return Row(
+      children: [
+        _buildSelectPageCheckbox(
+          pageSelected: pageSelected,
+          visibleIds: visibleIds,
+          hasVisible: hasVisible,
+        ),
+        Expanded(
+          child: Text(
+            '$totalCount employee${totalCount == 1 ? '' : 's'}',
+            key: const ValueKey('permission-bulk-count'),
+            style: DocuTrackerTokens.titleStyle(context).copyWith(fontSize: 13),
+          ),
+        ),
+        Text(
+          'Tap to edit',
+          style: TextStyle(fontSize: 11.5, color: muted),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmployeeRow(
+    EmployeeDirectoryEntry employee, {
+    required bool isTable,
+  }) {
     final selected = employee.id == _selectedUserId;
     final checked = _bulkSelection.contains(employee.id);
+    final hasCustom = _exceptionUserIds.contains(employee.id);
     final muted = DocuTrackerTokens.textMutedOf(context);
+    final roleName = _roleLabel(DocuTrackerRoles.normalize(employee.roleId));
+    final dept = employee.departmentName?.trim() ?? '';
+    final pos = employee.positionName?.trim() ?? '';
+
+    final checkbox = Tooltip(
+      message: 'Select for bulk update',
+      child: Checkbox(
+        key: ValueKey('permission-employee-check-${employee.id}'),
+        visualDensity: VisualDensity.compact,
+        value: checked,
+        onChanged: _saving
+            ? null
+            : (value) => setState(() {
+                if (value == true) {
+                  _bulkSelection.add(employee.id);
+                } else {
+                  _bulkSelection.remove(employee.id);
+                }
+              }),
+      ),
+    );
+
     return InkWell(
       key: ValueKey('permission-employee-row-${employee.id}'),
       onTap: _saving ? null : () => _selectEmployee(employee.id),
       child: Container(
         color: selected ? _brandTint(context) : null,
-        padding: const EdgeInsets.fromLTRB(4, 7, 10, 7),
-        child: Row(
-          children: [
-            Tooltip(
-              message: 'Select for bulk update',
-              child: Checkbox(
-                key: ValueKey('permission-employee-check-${employee.id}'),
-                visualDensity: VisualDensity.compact,
-                value: checked,
-                onChanged: _saving
-                    ? null
-                    : (value) => setState(() {
-                        if (value == true) {
-                          _bulkSelection.add(employee.id);
-                        } else {
-                          _bulkSelection.remove(employee.id);
-                        }
-                      }),
-              ),
-            ),
-            _InitialsCircle(name: employee.fullName, size: 30),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: isTable
+            ? Row(
                 children: [
-                  Text(
-                    employee.fullName,
-                    style: DocuTrackerTokens.titleStyle(
-                      context,
-                    ).copyWith(fontSize: 13.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  checkbox,
+                  const SizedBox(width: 4),
+                  Expanded(
+                    flex: 3,
+                    child: Row(
+                      children: [
+                        _InitialsCircle(name: employee.fullName, size: 30),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            employee.fullName,
+                            style: DocuTrackerTokens.titleStyle(
+                              context,
+                            ).copyWith(fontSize: 13.5),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  Text(
-                    _employeeDetails(employee),
-                    style: DocuTrackerTokens.metaStyle(
-                      context,
-                    ).copyWith(fontSize: 11.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 3,
+                    child: dept.isEmpty && pos.isEmpty
+                        ? Text(
+                            '—',
+                            style: TextStyle(fontSize: 12.5, color: muted),
+                          )
+                        : Text.rich(
+                            TextSpan(
+                              children: [
+                                if (dept.isNotEmpty)
+                                  TextSpan(
+                                    text: dept,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: DocuTrackerTokens.textPrimaryOf(
+                                        context,
+                                      ),
+                                    ),
+                                  ),
+                                if (dept.isNotEmpty && pos.isNotEmpty)
+                                  TextSpan(
+                                    text: ' · ',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: muted,
+                                    ),
+                                  ),
+                                if (pos.isNotEmpty)
+                                  TextSpan(
+                                    text: pos,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: muted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      roleName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: DocuTrackerTokens.textSecondaryOf(context),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 96,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: hasCustom
+                          ? const _Pill(label: 'Custom', tone: _Tone.info)
+                          : Text(
+                              'Default',
+                              style: TextStyle(fontSize: 12, color: muted),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: selected ? DocuTrackerTokens.brand : muted,
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  checkbox,
+                  _InitialsCircle(name: employee.fullName, size: 30),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          employee.fullName,
+                          style: DocuTrackerTokens.titleStyle(
+                            context,
+                          ).copyWith(fontSize: 13.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          _employeeDetails(employee),
+                          style: DocuTrackerTokens.metaStyle(
+                            context,
+                          ).copyWith(fontSize: 11.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (hasCustom) ...[
+                    const SizedBox(width: 8),
+                    const _Pill(label: 'Custom', tone: _Tone.info),
+                  ],
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: selected ? DocuTrackerTokens.brand : muted,
                   ),
                 ],
               ),
-            ),
-            if (_exceptionUserIds.contains(employee.id)) ...[
-              const SizedBox(width: 8),
-              const _Pill(label: 'Custom', tone: _Tone.info),
-            ],
-            const SizedBox(width: 6),
-            Icon(
-              Icons.chevron_right_rounded,
-              size: 18,
-              color: selected ? DocuTrackerTokens.brand : muted,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -2615,10 +3039,6 @@ class _DocuTrackerPermissionEditorScreenState
       active: effective.$1,
       title: action.label,
       badges: [
-        _Pill(
-          label: effective.$1 ? 'Allowed' : 'Not allowed',
-          tone: effective.$1 ? _Tone.success : _Tone.danger,
-        ),
         if (decision != _EmployeeDecision.inherit)
           const _Pill(label: 'Custom', tone: _Tone.info),
         if (changed) const _Pill(label: 'Unsaved', tone: _Tone.brand),
@@ -2819,11 +3239,10 @@ Color _brandTint(BuildContext context) => DocuTrackerTokens.isDark(context)
 enum _Tone { brand, success, danger, info, neutral }
 
 class _Pill extends StatelessWidget {
-  const _Pill({required this.label, required this.tone, this.icon});
+  const _Pill({required this.label, required this.tone});
 
   final String label;
   final _Tone tone;
-  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -2845,34 +3264,23 @@ class _Pill extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: base.withValues(alpha: dark ? 0.40 : 0.28)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 13, color: foreground),
-            const SizedBox(width: 4),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.3,
-                color: foreground,
-              ),
-            ),
-          ),
-        ],
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.3,
+          color: foreground,
+        ),
       ),
     );
   }
 }
 
 class _Eyebrow extends StatelessWidget {
-  const _Eyebrow(this.text);
+  const _Eyebrow(this.text, {super.key});
 
   final String text;
 
@@ -2885,19 +3293,6 @@ class _Eyebrow extends StatelessWidget {
       letterSpacing: 1.1,
       color: DocuTrackerTokens.textMutedOf(context),
     ),
-  );
-}
-
-class _Panel extends StatelessWidget {
-  const _Panel({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14),
-    decoration: DocuTrackerTokens.cardDecoration(context: context),
-    child: child,
   );
 }
 
@@ -2952,8 +3347,8 @@ class _IconTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    width: 40,
-    height: 40,
+    width: 32,
+    height: 32,
     decoration: BoxDecoration(
       color: active ? _brandTint(context) : DocuTrackerTokens.canvasOf(context),
       borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
@@ -2965,7 +3360,7 @@ class _IconTile extends StatelessWidget {
     ),
     child: Icon(
       icon,
-      size: 20,
+      size: 17,
       color: active
           ? DocuTrackerTokens.brand
           : DocuTrackerTokens.textMutedOf(context),
@@ -2975,6 +3370,7 @@ class _IconTile extends StatelessWidget {
 
 class _ViewTab extends StatelessWidget {
   const _ViewTab({
+    super.key,
     required this.icon,
     required this.label,
     required this.count,
@@ -3041,63 +3437,6 @@ class _ViewTab extends StatelessWidget {
   }
 }
 
-class _HierarchyNotice extends StatelessWidget {
-  const _HierarchyNotice({required this.message});
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-    decoration: BoxDecoration(
-      color: DocuTrackerTokens.insetOf(context),
-      borderRadius: BorderRadius.circular(DocuTrackerTokens.radiusSm),
-      border: Border.all(
-        color: DocuTrackerTokens.brand.withValues(alpha: 0.25),
-      ),
-    ),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(top: 1),
-          child: Icon(
-            Icons.account_tree_outlined,
-            color: DocuTrackerTokens.brand,
-            size: 16,
-          ),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 2,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const Text(
-                'How rules work',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: DocuTrackerTokens.brand,
-                ),
-              ),
-              Text(
-                message,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.35,
-                  color: DocuTrackerTokens.textSecondaryOf(context),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 class _WarningNotice extends StatelessWidget {
   const _WarningNotice({required this.warning});
 
@@ -3148,12 +3487,12 @@ class _WarningNotice extends StatelessWidget {
 class _SectionHeading extends StatelessWidget {
   const _SectionHeading({
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     this.action,
   });
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final Widget? action;
 
   @override
@@ -3169,8 +3508,10 @@ class _SectionHeading extends StatelessWidget {
             color: DocuTrackerTokens.textPrimaryOf(context),
           ),
         ),
-        const SizedBox(height: 2),
-        Text(subtitle, style: DocuTrackerTokens.metaStyle(context)),
+        if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(subtitle!, style: DocuTrackerTokens.metaStyle(context)),
+        ],
       ],
     );
     if (action == null) return heading;
@@ -3275,7 +3616,7 @@ class _OperationRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final stack = trailingWidth != null && constraints.maxWidth < 540;
@@ -3283,7 +3624,7 @@ class _OperationRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 _IconTile(icon: icon, active: active),
-                const SizedBox(width: 12),
+                const SizedBox(width: 11),
                 Expanded(child: details),
                 if (trailing != null && !stack) ...[
                   const SizedBox(width: 12),

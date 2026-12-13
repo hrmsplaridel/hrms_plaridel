@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_oic_designation.dart';
 import 'package:hrms_plaridel/features/docutracker/models/workflow_step.dart';
 import 'package:hrms_plaridel/features/docutracker/services/employee_directory_lookup.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
@@ -21,11 +23,14 @@ class SimplifiedWorkflowStepEditor extends StatefulWidget {
     required this.title,
     required this.initial,
     this.approvalOnly = false,
+    this.loadStepOicStatus,
   });
 
   final String title;
   final WorkflowStep initial;
   final bool approvalOnly;
+  final Future<DocuTrackerWorkflowStepOicStatus?> Function(String stepId)?
+  loadStepOicStatus;
 
   @override
   State<SimplifiedWorkflowStepEditor> createState() =>
@@ -69,6 +74,7 @@ class _SimplifiedWorkflowStepEditorState
   bool _loadingPeople = true;
   bool _searchingPrimary = false;
   bool _searchingBackup = false;
+  DocuTrackerWorkflowStepOicStatus? _stepOicStatus;
   String? _error;
 
   @override
@@ -120,6 +126,22 @@ class _SimplifiedWorkflowStepEditorState
     _searchingPrimary = _primaryUserId == null;
     _searchingBackup = _backupUserId == null;
     _loadPeople(ids);
+    _loadStepOicStatus();
+  }
+
+  Future<void> _loadStepOicStatus() async {
+    final stepId = widget.initial.stepId?.trim() ?? '';
+    if (stepId.isEmpty || !_usesSpecificPeople) return;
+    try {
+      final loader =
+          widget.loadStepOicStatus ??
+          DocuTrackerRepository.instance.getWorkflowStepOicStatus;
+      final status = await loader(stepId);
+      if (!mounted) return;
+      setState(() => _stepOicStatus = status);
+    } catch (_) {
+      // Read-only indicator: never block step editing if unavailable.
+    }
   }
 
   Future<void> _loadPeople(List<String> currentIds) async {
@@ -590,9 +612,13 @@ class _SimplifiedWorkflowStepEditorState
                       const SizedBox(height: 8),
                       const _InfoBanner(
                         text:
-                            'The backup assignee can act on the document if '
-                            'the primary assignee is unavailable.',
+                            'Backup workflow actions require an approved and '
+                            'active OIC designation for this step.',
                       ),
+                      if (_backupUserId != null && _stepOicStatus != null) ...[
+                        const SizedBox(height: 8),
+                        _StepOicStatusChip(status: _stepOicStatus!),
+                      ],
                       if (_legacyAdditionalBackupIds.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Text(
@@ -631,8 +657,9 @@ class _SimplifiedWorkflowStepEditorState
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Choose the actions this step can perform. These apply '
-                      'equally to the primary and backup assignee.',
+                      'Choose the actions this step can perform. Backup '
+                      'assignees can use these only under an approved OIC '
+                      'designation for this step.',
                       style: TextStyle(
                         fontSize: 12.5,
                         height: 1.35,
@@ -1852,6 +1879,59 @@ class _StepRequirementsCard extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _StepOicStatusChip extends StatelessWidget {
+  const _StepOicStatusChip({required this.status});
+
+  final DocuTrackerWorkflowStepOicStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color color, IconData icon) = switch (status.oicStatus) {
+      'active' => (const Color(0xFF15803D), Icons.verified_user_outlined),
+      'pending_verification' => (const Color(0xFFB45309), Icons.hourglass_top_rounded),
+      'scheduled' => (const Color(0xFF1D4ED8), Icons.schedule_rounded),
+      'expired' || 'revoked' => (const Color(0xFFB91C1C), Icons.block_rounded),
+      _ => (DocuTrackerTokens.textSecondaryOf(context), Icons.info_outline_rounded),
+    };
+
+    final activeMemo = status.activeDesignations.isNotEmpty
+        ? (status.activeDesignations.first['memo_number']?.toString().trim() ?? '')
+        : '';
+
+    return Container(
+      key: const ValueKey('workflow-step-oic-status-chip'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 15, color: color),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              activeMemo.isNotEmpty
+                  ? 'OIC status: ${status.statusLabel} (Memo $activeMemo)'
+                  : 'OIC status: ${status.statusLabel}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

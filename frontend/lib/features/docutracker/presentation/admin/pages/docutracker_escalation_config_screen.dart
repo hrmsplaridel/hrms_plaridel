@@ -114,7 +114,7 @@ class _DocuTrackerEscalationConfigScreenState
             DocuTrackerModuleHeader(
               title: 'Escalation rules',
               subtitle:
-                  'Control automatic reassignment when deadlines are missed.',
+                  'Reassign overdue reviews automatically. Department rules override global rules.',
               trailing: Wrap(
                 spacing: 8,
                 children: [
@@ -129,17 +129,6 @@ class _DocuTrackerEscalationConfigScreenState
                     label: const Text('Add rule'),
                   ),
                 ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'When a review passes its deadline, the escalation worker reassigns the document '
-              'using these rules. Department-specific rows take priority over global (no department). '
-              'The target role must have an active user or the document will require admin intervention.',
-              style: TextStyle(
-                color: AppTheme.dashTextSecondaryOf(context),
-                fontSize: 13,
-                height: 1.35,
               ),
             ),
             const SizedBox(height: 16),

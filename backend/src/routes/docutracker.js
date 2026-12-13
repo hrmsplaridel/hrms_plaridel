@@ -20,6 +20,7 @@ const {
   listDocuments,
   listReviewedDepartments,
   canUserPerformDocumentAction,
+  authorizeStepWorkflowAction,
   isDraftOrWipDocument,
   nativeDocumentContentIsLocked,
   nativeDocumentContentLockMessage,
@@ -102,6 +103,9 @@ const {
   recordPhysicalSignature,
   getPhysicalSignatureEvidence,
 } = require('../services/docutrackerPhysicalSignatureService');
+const signatureEnrollment = require('../services/docutrackerSignatureEnrollmentService');
+const oicDesignations = require('../services/docutrackerOicDesignationService');
+const oicMemoOcr = require('../services/docutrackerOicMemoOcrService');
 
 const router = express.Router();
 const protect = [authMiddleware];
@@ -658,6 +662,13 @@ router.get('/signature-assets', protect, async (req, res) => {
 /** POST /api/docutracker/signature-assets - draw/upload a signature owned by current user. */
 router.post('/signature-assets', protect, async (req, res) => {
   try {
+    const settings = await signatureEnrollment.getEnrollmentSettings(pool);
+    if (settings.enforcement_mode === 'enforce') {
+      return res.status(403).json({
+        error:
+          'Creating legacy saved signatures is disabled while personal signature enrollment is enforced. Use My Signature instead.',
+      });
+    }
     const created = await createSignatureAsset(pool, req.user, req.body || {});
     res.status(201).json(created);
   } catch (err) {
@@ -670,6 +681,13 @@ router.post('/signature-assets', protect, async (req, res) => {
 /** Rename a saved signature owned by the current user. */
 router.patch('/signature-assets/:assetId', protect, async (req, res) => {
   try {
+    const settings = await signatureEnrollment.getEnrollmentSettings(pool);
+    if (settings.enforcement_mode === 'enforce') {
+      return res.status(403).json({
+        error:
+          'Managing legacy saved signatures is disabled while personal signature enrollment is enforced.',
+      });
+    }
     res.json(
       await renameSavedSignatureAsset(
         pool,
@@ -688,12 +706,356 @@ router.patch('/signature-assets/:assetId', protect, async (req, res) => {
 /** Remove a signature from the current user's library without altering signed documents. */
 router.delete('/signature-assets/:assetId', protect, async (req, res) => {
   try {
+    const settings = await signatureEnrollment.getEnrollmentSettings(pool);
+    if (settings.enforcement_mode === 'enforce') {
+      return res.status(403).json({
+        error:
+          'Managing legacy saved signatures is disabled while personal signature enrollment is enforced.',
+      });
+    }
     await removeSavedSignatureAsset(pool, req.user, req.params.assetId);
     res.status(204).send();
   } catch (err) {
     console.error('[docutracker DELETE /signature-assets/:assetId]', err);
     const mapped = mapWorkflowServiceError(err);
     res.status(mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/signature-enrollment/me - authenticated employee's personal signature status. */
+router.get('/signature-enrollment/me', protect, async (req, res) => {
+  try {
+    res.json(await signatureEnrollment.getMyEnrollmentState(pool, req.user));
+  } catch (err) {
+    console.error('[docutracker GET /signature-enrollment/me]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/signature-enrollment - enroll or request replacement of personal signature. */
+router.post('/signature-enrollment', protect, async (req, res) => {
+  try {
+    const created = await signatureEnrollment.submitEnrollment(pool, req.user, req.body || {});
+    res.status(201).json(created);
+  } catch (err) {
+    if (err?.statusCode !== 428) {
+      console.error('[docutracker POST /signature-enrollment]', err);
+    }
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/signature-enrollment/revoke - self-revoke own active/pending signature. */
+router.post('/signature-enrollment/revoke', protect, async (req, res) => {
+  try {
+    const revoked = await signatureEnrollment.revokeEnrollment(pool, req.user, null, req.body || {});
+    res.json(revoked);
+  } catch (err) {
+    if (err?.statusCode !== 428) {
+      console.error('[docutracker POST /signature-enrollment/revoke]', err);
+    }
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/signature-enrollment/queue - authorized verifier queue. */
+router.get('/signature-enrollment/queue', protect, async (req, res) => {
+  try {
+    const rows = await signatureEnrollment.listVerificationQueue(pool, req.user, {
+      status: req.query.status || 'pending_verification',
+      limit: req.query.limit,
+    });
+    res.json({ items: rows });
+  } catch (err) {
+    console.error('[docutracker GET /signature-enrollment/queue]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/signature-enrollment/:id/verify - independently verify & activate. */
+router.post('/signature-enrollment/:id/verify', protect, async (req, res) => {
+  try {
+    const verified = await signatureEnrollment.verifyEnrollment(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(verified);
+  } catch (err) {
+    console.error('[docutracker POST /signature-enrollment/:id/verify]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/signature-enrollment/:id/reject - reject pending enrollment. */
+router.post('/signature-enrollment/:id/reject', protect, async (req, res) => {
+  try {
+    const rejected = await signatureEnrollment.rejectEnrollment(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(rejected);
+  } catch (err) {
+    console.error('[docutracker POST /signature-enrollment/:id/reject]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/signature-enrollment/:id/revoke - verifier-initiated revocation. */
+router.post('/signature-enrollment/:id/revoke', protect, async (req, res) => {
+  try {
+    const revoked = await signatureEnrollment.revokeEnrollment(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(revoked);
+  } catch (err) {
+    if (err?.statusCode !== 428) {
+      console.error('[docutracker POST /signature-enrollment/:id/revoke]', err);
+    }
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations/me - current employee's OIC summary & capabilities. */
+router.get('/oic-designations/me', protect, async (req, res) => {
+  try {
+    const state = await oicDesignations.getMyOicState(pool, req.user);
+    res.json(state);
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations/me]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations/workflow-scopes - published workflow steps eligible for OIC scoping. */
+router.get('/oic-designations/workflow-scopes', protect, async (req, res) => {
+  try {
+    const data = await oicDesignations.listPublishedWorkflowScopesForOic(pool, req.user, {
+      includeAllVersions: String(req.query.include_all_versions || '').toLowerCase() === 'true',
+    });
+    res.json(data);
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations/workflow-scopes]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations/eligible-memoranda - approved memos visible to manager. */
+router.get('/oic-designations/eligible-memoranda', protect, async (req, res) => {
+  try {
+    const items = await oicDesignations.listEligibleMemoranda(pool, req.user, req.query.q || '');
+    res.json({ items });
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations/eligible-memoranda]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations/memorandum-extractions - upload/link memo and run local OCR/text extraction. */
+router.post('/oic-designations/memorandum-extractions', protect, (req, res, next) => {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (ct.includes('multipart/form-data')) {
+    return uploadDocutrackerAttachmentMw(req, res, next);
+  }
+  return next();
+}, async (req, res) => {
+  try {
+    const extraction = await oicMemoOcr.startMemorandumExtraction(
+      pool,
+      req.user,
+      req.body || {},
+      req.file || null
+    );
+    res.status(201).json(extraction);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations/memorandum-extractions]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations/memorandum-extractions/:extractionId - read-only extraction status & fields. */
+router.get('/oic-designations/memorandum-extractions/:extractionId', protect, async (req, res) => {
+  try {
+    const extraction = await oicMemoOcr.getMemorandumExtraction(
+      pool,
+      req.user,
+      req.params.extractionId
+    );
+    res.json(extraction);
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations/memorandum-extractions/:id]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations - list OIC designations (managers & verifiers). */
+router.get('/oic-designations', protect, async (req, res) => {
+  try {
+    const result = await oicDesignations.listOicDesignations(pool, req.user, {
+      status: req.query.status || 'all',
+      q: req.query.q || '',
+      limit: req.query.limit,
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations - create & optionally submit OIC designation (JSON or multipart). */
+router.post('/oic-designations', protect, (req, res, next) => {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (ct.includes('multipart/form-data')) {
+    return uploadDocutrackerAttachmentMw(req, res, next);
+  }
+  return next();
+}, async (req, res) => {
+  try {
+    const created = await oicDesignations.createOicDesignation(
+      pool,
+      req.user,
+      req.body || {},
+      req.file || null
+    );
+    res.status(201).json(created);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/oic-designations/:id/memorandum - download/inspect supporting OIC memo. */
+router.get('/oic-designations/:id/memorandum', protect, async (req, res) => {
+  try {
+    const info = await oicDesignations.getAuthorizedMemorandumDownload(
+      pool,
+      req.user,
+      req.params.id
+    );
+    if (info.memo_source === 'docutracker_document') {
+      return res.json(info);
+    }
+    res.setHeader('Content-Type', info.mime_type || 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${String(info.file_name || 'oic_memorandum.pdf').replace(/"/g, '')}"`
+    );
+    return res.sendFile(path.resolve(info.file_path));
+  } catch (err) {
+    console.error('[docutracker GET /oic-designations/:id/memorandum]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations/:id/verify - independently verify & activate. */
+router.post('/oic-designations/:id/verify', protect, async (req, res) => {
+  try {
+    const updated = await oicDesignations.verifyOicDesignation(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(updated);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations/:id/verify]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations/:id/reject - reject pending OIC designation. */
+router.post('/oic-designations/:id/reject', protect, async (req, res) => {
+  try {
+    const updated = await oicDesignations.rejectOicDesignation(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(updated);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations/:id/reject]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations/:id/revoke - revoke approved OIC designation. */
+router.post('/oic-designations/:id/revoke', protect, async (req, res) => {
+  try {
+    const updated = await oicDesignations.revokeOicDesignation(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(updated);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations/:id/revoke]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** POST /api/docutracker/oic-designations/:id/cancel - cancel unapproved OIC designation. */
+router.post('/oic-designations/:id/cancel', protect, async (req, res) => {
+  try {
+    const updated = await oicDesignations.cancelOicDesignation(
+      pool,
+      req.user,
+      req.params.id,
+      req.body || {}
+    );
+    res.json(updated);
+  } catch (err) {
+    console.error('[docutracker POST /oic-designations/:id/cancel]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** GET /api/docutracker/signature-enrollment/settings - admin rollout mode inspection. */
+router.get('/signature-enrollment/settings', protect, requireAdmin, async (req, res) => {
+  try {
+    res.json(await signatureEnrollment.getEnrollmentSettings(pool));
+  } catch (err) {
+    console.error('[docutracker GET /signature-enrollment/settings]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/** PUT /api/docutracker/signature-enrollment/settings - admin rollout mode update (off|warn|enforce). */
+router.put('/signature-enrollment/settings', protect, requireAdmin, async (req, res) => {
+  try {
+    res.json(await signatureEnrollment.updateEnrollmentSettings(pool, req.user, req.body || {}));
+  } catch (err) {
+    console.error('[docutracker PUT /signature-enrollment/settings]', err);
+    const mapped = mapWorkflowServiceError(err);
+    res.status(err.status || mapped.status).json({ error: mapped.error });
   }
 });
 
@@ -1927,9 +2289,11 @@ router.get('/documents/:id', protect, async (req, res) => {
       ),
       pool.query(
         `SELECT h.*,
-                COALESCE(NULLIF(h.actor_name, ''), u.full_name) AS actor_name
+                COALESCE(NULLIF(h.actor_name, ''), u.full_name) AS actor_name,
+                ob.full_name AS on_behalf_of_name
          FROM docutracker_document_history h
          LEFT JOIN users u ON u.id = h.actor_id
+         LEFT JOIN users ob ON ob.id = h.on_behalf_of_user_id
          WHERE document_id = $1
          ORDER BY h.created_at ASC`,
         [id]
@@ -1944,6 +2308,74 @@ router.get('/documents/:id', protect, async (req, res) => {
       ? false
       : await typeRequiresRelease(pool, docRow.document_type);
 
+    let viewerOicContext = null;
+    if (
+      !docRow.source_module &&
+      typeof isDraftOrWipDocument === 'function' &&
+      typeof authorizeStepWorkflowAction === 'function' &&
+      !isDraftOrWipDocument(docRow)
+    ) {
+      const normalizedSt = String(docRow.status || '').trim().toLowerCase();
+      if (['in_review', 'overdue', 'escalated', 'returned'].includes(normalizedSt)) {
+        try {
+          let stepAuth = await authorizeStepWorkflowAction(pool, {
+            user: req.user,
+            document: docRow,
+            action: 'approve',
+            ignorePhysicalReceiptGate: true,
+          });
+          if (
+            !stepAuth.allowed &&
+            (stepAuth.block_code === 'assigned_but_action_not_allowed' ||
+              stepAuth.block_code === 'oic_action_not_allowed')
+          ) {
+            const forwardAuth = await authorizeStepWorkflowAction(pool, {
+              user: req.user,
+              document: docRow,
+              action: 'forward',
+              ignorePhysicalReceiptGate: true,
+            });
+            if (forwardAuth.allowed) stepAuth = forwardAuth;
+          }
+          if (stepAuth.acting_as === 'oic' && stepAuth.oic_designation) {
+            const d = stepAuth.oic_designation;
+            viewerOicContext = {
+              acting_as: 'oic',
+              designation_id: d.id,
+              acting_title: d.acting_title,
+              memo_number: d.memo_number,
+              effective_from: d.effective_start_at || d.effective_from || null,
+              effective_to: d.effective_end_at || d.effective_to || null,
+              primary_user_id: d.primary_user_id,
+              primary_user_name: d.primary_user_name || null,
+              workflow_step_id: stepAuth.workflow_step_id,
+              workflow_version: stepAuth.workflow_version,
+              step_order: Number(docRow.current_step || 1),
+              step_label: stepAuth.step_label,
+              allowed_actions: Array.isArray(d.allowed_actions) ? d.allowed_actions : [],
+            };
+          } else if (
+            !stepAuth.allowed &&
+            (stepAuth.is_configured_backup ||
+              stepAuth.block_code === 'primary_suspended_by_oic')
+          ) {
+            viewerOicContext = {
+              acting_as: null,
+              is_configured_backup: stepAuth.is_configured_backup === true,
+              block_code: stepAuth.block_code,
+              block_message: stepAuth.block_message,
+              workflow_step_id: stepAuth.workflow_step_id,
+              workflow_version: stepAuth.workflow_version,
+              step_order: Number(docRow.current_step || 1),
+              step_label: stepAuth.step_label,
+            };
+          }
+        } catch (_) {
+          viewerOicContext = null;
+        }
+      }
+    }
+
     res.json({
       document: mapDocumentRow({
         ...docRow,
@@ -1952,6 +2384,7 @@ router.get('/documents/:id', protect, async (req, res) => {
       }),
       routing: routingResult.rows,
       history: historyResult.rows,
+      viewer_oic_context: viewerOicContext,
     });
   } catch (err) {
     console.error('[docutracker GET /documents/:id]', err);
@@ -2042,6 +2475,37 @@ router.patch('/documents/:id', protect, requireAdmin, async (req, res) => {
   }
 });
 
+async function attachStepIdsToRoutingConfigs(rows) {
+  if (!Array.isArray(rows) || !rows.length) return rows || [];
+  try {
+    const docTypes = Array.from(new Set(rows.map((r) => r.document_type).filter(Boolean)));
+    if (!docTypes.length) return rows;
+    const stepRes = await pool.query(
+      `SELECT id::text AS step_id, document_type, workflow_version, step_order
+       FROM docutracker_workflow_steps
+       WHERE document_type = ANY($1::text[])`,
+      [docTypes]
+    );
+    const idMap = new Map();
+    for (const s of stepRes.rows || []) {
+      idMap.set(`${s.document_type}:${Number(s.workflow_version)}:${Number(s.step_order)}`, s.step_id);
+    }
+    return rows.map((row) => {
+      if (!Array.isArray(row.steps)) return row;
+      const ver = Number(row.version || 0);
+      const enrichedSteps = row.steps.map((step) => {
+        if (!step || typeof step !== 'object') return step;
+        const order = Number(step.step_order ?? step.stepOrder ?? 0);
+        const stepId = idMap.get(`${row.document_type}:${ver}:${order}`) || step.step_id || null;
+        return stepId ? { ...step, step_id: stepId } : step;
+      });
+      return { ...row, steps: enrichedSteps };
+    });
+  } catch (_) {
+    return rows;
+  }
+}
+
 /**
  * GET /api/docutracker/routing-configs
  * Optional query: document_type
@@ -2066,7 +2530,7 @@ router.get('/routing-configs', protect, async (req, res) => {
            AND v.version = $2`,
         [document_type, version]
       );
-      return res.json(pinned.rows);
+      return res.json(await attachStepIdsToRoutingConfigs(pinned.rows));
     }
     const params = [];
     let where = '';
@@ -2094,7 +2558,7 @@ router.get('/routing-configs', protect, async (req, res) => {
        ORDER BY v.document_type`,
       params
     );
-    res.json(result.rows);
+    res.json(await attachStepIdsToRoutingConfigs(result.rows));
   } catch (err) {
     console.error('[docutracker GET /routing-configs]', err);
     res.status(500).json({ error: 'Failed to fetch routing configs' });
@@ -2591,6 +3055,25 @@ router.get('/workflow-steps', protect, requireAdmin, async (req, res) => {
 });
 
 /**
+ * GET /api/docutracker/workflow-steps/:stepId/oic-status
+ * Read-only summary of step-scoped OIC designation status for the Workflow Editor.
+ */
+router.get('/workflow-steps/:stepId/oic-status', protect, async (req, res) => {
+  try {
+    const status = await oicDesignations.getWorkflowStepOicStatusSummary(
+      pool,
+      req.user,
+      req.params.stepId
+    );
+    return res.json(status);
+  } catch (err) {
+    console.error('[docutracker GET /workflow-steps/:stepId/oic-status]', err);
+    const mapped = mapWorkflowServiceError(err);
+    return res.status(err.status || mapped.status).json({ error: mapped.error });
+  }
+});
+
+/**
  * PUT /api/docutracker/workflow-steps/:stepId/assignees
  * Admin-only.
  *
@@ -2779,6 +3262,23 @@ router.put('/workflow-steps/:stepId/assignees', protect, requireAdmin, async (re
       }
 
       const stepMeta = stepExists.rows[0] || {};
+      let impactedOicIds = [];
+      try {
+        if (await oicDesignations.hasOicStepScopeSchema(client)) {
+          const impRes = await client.query(
+            `SELECT DISTINCT d.id::text AS id
+             FROM docutracker_oic_designations d
+             JOIN docutracker_oic_designation_scopes s ON s.designation_id = d.id
+             WHERE s.workflow_step_id = $1::uuid
+               AND d.status IN ('approved', 'pending_verification')
+               AND d.revoked_at IS NULL`,
+            [stepId]
+          );
+          impactedOicIds = (impRes.rows || []).map((r) => r.id).filter(Boolean);
+        }
+      } catch (_) {
+        impactedOicIds = [];
+      }
       await writeGovernanceAudit(client, {
         actorId: req.user.id,
         eventType: 'step_assignees_updated',
@@ -2795,6 +3295,14 @@ router.put('/workflow-steps/:stepId/assignees', protect, requireAdmin, async (re
           step_order: stepMeta.step_order ?? null,
           step_label: stepMeta.step_label || null,
           assignees: normalized,
+          ...(impactedOicIds.length
+            ? {
+                oic_impact: {
+                  referenced_designation_ids: impactedOicIds,
+                  note: 'Active or pending step-scoped OIC designations reference this step; authorization checks require exact primary and backup assignee matching.',
+                },
+              }
+            : {}),
         },
       });
       await client.query('COMMIT');

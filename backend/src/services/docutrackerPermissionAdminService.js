@@ -1,9 +1,14 @@
 const { writeGovernanceAudit } = require('./docutrackerGovernanceAudit');
 const { defaultRolePermissions } = require('./docutrackerPermissionDefaults');
 const {
+  MANAGE_OIC_DESIGNATIONS_ACTION,
+  OIC_DESIGNATION_ACTIONS,
   PHYSICAL_CUSTODY_ACTIONS,
   RELEASE_ACTION,
+  SIGNATURE_ENROLLMENT_ACTIONS,
   SYSTEM_ACCESS_ACTIONS,
+  VERIFY_OIC_DESIGNATIONS_ACTION,
+  VERIFY_SIGNATURE_ENROLLMENT_ACTION,
 } = require('./docutrackerSystemAccessActions');
 const {
   getEffectivePermissionExplanation,
@@ -19,6 +24,8 @@ const CANONICAL_ROLES = new Set(['admin', 'hr', 'supervisor', 'employee']);
 const SYSTEM_PERMISSION_ACTIONS = Object.freeze([
   ...SYSTEM_ACCESS_ACTIONS,
   ...PHYSICAL_CUSTODY_ACTIONS,
+  ...SIGNATURE_ENROLLMENT_ACTIONS,
+  ...OIC_DESIGNATION_ACTIONS,
 ]);
 
 class PermissionAdminError extends Error {
@@ -516,6 +523,7 @@ async function getPermissionPolicy(pool, { documentType, userId = null }) {
         if (
           roleId === 'admin' &&
           action !== RELEASE_ACTION &&
+          action !== VERIFY_SIGNATURE_ENROLLMENT_ACTION &&
           !PHYSICAL_CUSTODY_ACTIONS.includes(action)
         ) {
           return [action, { granted: true, source: 'administrator' }];
@@ -866,6 +874,62 @@ function previewOneAction({ action, user, documentType, rows }) {
       summary:
         'View is not a decision for every document. A grant does not open documents this person is not connected to. A role-level denial does not remove a relationship that already allows opening.',
       conditions: VIEW_RELATIONSHIPS,
+    });
+  }
+
+  if (action === VERIFY_SIGNATURE_ENROLLMENT_ACTION) {
+    if (!granted) {
+      return actionPreview(action, {
+        ...winner,
+        outcome: 'blocked',
+        summary: isAdmin
+          ? 'Signature enrollment verification is not granted. Administrator status does not add it.'
+          : 'Signature enrollment verification is not granted.',
+        conditions: [],
+      });
+    }
+    return actionPreview(action, {
+      ...winner,
+      outcome: 'conditional',
+      summary:
+        'May verify, reject, or revoke other employees\' personal signature enrollments. Cannot verify own signature and cannot draw or apply signatures on behalf of another employee.',
+      conditions: [
+        'The account is active.',
+        'Independent verification only (cannot verify or reject own enrollment).',
+        'Does not grant permission to sign documents on behalf of another employee.',
+      ],
+    });
+  }
+
+  if (
+    action === MANAGE_OIC_DESIGNATIONS_ACTION ||
+    action === VERIFY_OIC_DESIGNATIONS_ACTION
+  ) {
+    const isVerify = action === VERIFY_OIC_DESIGNATIONS_ACTION;
+    const label = isVerify
+      ? 'OIC designation verification and revocation'
+      : 'OIC designation management';
+    if (!granted) {
+      return actionPreview(action, {
+        ...winner,
+        outcome: 'blocked',
+        summary: isAdmin
+          ? `${label} is not granted. Administrator status does not include it automatically.`
+          : `${label} is not granted.`,
+        conditions: [],
+      });
+    }
+    return actionPreview(action, {
+      ...winner,
+      outcome: 'conditional',
+      summary: isVerify
+        ? 'May independently verify, reject, or revoke temporary OIC designations after reviewing the mandatory OIC memorandum.'
+        : 'May create and submit temporary OIC designations with a mandatory OIC memorandum. Cannot self-verify designations.',
+      conditions: [
+        'The account must remain active.',
+        'Independent separation-of-duties checks block self-approval.',
+        'Does not directly authorize signing documents as an alternate signatory.',
+      ],
     });
   }
 

@@ -444,19 +444,21 @@ class _SignatoryBlock extends StatelessWidget {
                     border: Border.all(color: const Color(0xFFF59E0B)),
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
+                        const Icon(
                           Icons.edit_rounded,
                           size: 16,
                           color: Color(0xFFB45309),
                         ),
-                        SizedBox(width: 6),
+                        const SizedBox(width: 6),
                         Text(
-                          'Click to sign',
-                          style: TextStyle(
+                          field.canSignAsOic
+                              ? 'Click to sign (OIC)'
+                              : 'Click to sign',
+                          style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                             color: Color(0xFFB45309),
@@ -560,7 +562,10 @@ class _SignatoryBlock extends StatelessWidget {
                 ),
         ),
         Text(
-          position ?? '',
+          (signatory.isSigned &&
+                  (field?.actingCapacityLabel?.trim().isNotEmpty ?? false))
+              ? field!.actingCapacityLabel!.trim()
+              : (position ?? ''),
           key: ValueKey('memo-signatory-position-$slot'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,

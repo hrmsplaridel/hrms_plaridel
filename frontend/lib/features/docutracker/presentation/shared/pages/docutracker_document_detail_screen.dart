@@ -13,6 +13,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/doc
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_custody_card.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_verification_summary.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_oic_designation.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
@@ -55,6 +56,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_workflow_progress.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_responsive_body.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_status_badge.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_viewer_oic_banner.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_source_signature_card.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_delete_draft_button.dart';
 import 'package:hrms_plaridel/core/utils/responsive_right_side_panel.dart';
@@ -98,6 +100,7 @@ class _DocuTrackerDocumentDetailScreenState
   List<DocumentRoutingRecord> _routingRecords = const [];
   bool _routingLoading = true;
   bool? _typeRequiresRelease;
+  DocuTrackerViewerOicContext? _viewerOicContext;
   DocumentRoutingConfig? _documentWorkflow;
   DocuTrackerDocumentSignatureStatus? _signatureStatus;
   int _custodyRefreshSeed = 0;
@@ -179,6 +182,7 @@ class _DocuTrackerDocumentDetailScreenState
       final routingView = await repo.getDocumentRoutingView(docId);
       _routingRecords = routingView.routing;
       _typeRequiresRelease = routingView.typeRequiresRelease;
+      _viewerOicContext = routingView.viewerOicContext;
     } catch (_) {}
     if (!mounted) return;
     final refreshed = _resolveDocForView(provider);
@@ -704,9 +708,11 @@ class _DocuTrackerDocumentDetailScreenState
       final routingView = await repo.getDocumentRoutingView(docId);
       _routingRecords = routingView.routing;
       _typeRequiresRelease = routingView.typeRequiresRelease;
+      _viewerOicContext = routingView.viewerOicContext;
       if (mounted) setState(() => _routingLoading = false);
 
       if (!widget.isAdmin &&
+          !(_viewerOicContext?.isActingAsOic ?? false) &&
           !DocuTrackerDocumentVisibility.isVisible(
             doc: widget.document,
             userId: userId,
@@ -759,6 +765,7 @@ class _DocuTrackerDocumentDetailScreenState
         final routingView = await repo.getDocumentRoutingView(docId);
         _routingRecords = routingView.routing;
         _typeRequiresRelease = routingView.typeRequiresRelease;
+        _viewerOicContext = routingView.viewerOicContext;
         if (!mounted) return;
         DocuTrackerDocument? updatedDoc;
         for (final d in provider.documents) {
@@ -974,6 +981,7 @@ class _DocuTrackerDocumentDetailScreenState
       if (!mounted) return;
       _routingRecords = routingView.routing;
       _typeRequiresRelease = routingView.typeRequiresRelease;
+      _viewerOicContext = routingView.viewerOicContext;
       await _refreshEffectivePermissions(
         doc: _resolveDocForView(provider),
         auth: auth,
@@ -1285,6 +1293,12 @@ class _DocuTrackerDocumentDetailScreenState
                   singleReviewerStep: singleReviewerStep,
                 ),
               ),
+              if (_viewerOicContext != null &&
+                  (_viewerOicContext!.isActingAsOic ||
+                      _viewerOicContext!.isBlocked)) ...[
+                const SizedBox(height: 16),
+                DocuTrackerViewerOicBanner(contextData: _viewerOicContext!),
+              ],
               if (_workflowConfigIssue != null) ...[
                 const SizedBox(height: 16),
                 _buildWorkflowConfigBanner(_workflowConfigIssue!),

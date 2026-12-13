@@ -8,6 +8,9 @@
  * they need an explicit grant like everyone else.
  */
 const RELEASE_ACTION = 'release';
+const VERIFY_SIGNATURE_ENROLLMENT_ACTION = 'verify_signature_enrollment';
+const MANAGE_OIC_DESIGNATIONS_ACTION = 'manage_oic_designations';
+const VERIFY_OIC_DESIGNATIONS_ACTION = 'verify_oic_designations';
 
 const SYSTEM_ACCESS_ACTIONS = Object.freeze([
   'view',
@@ -15,6 +18,23 @@ const SYSTEM_ACCESS_ACTIONS = Object.freeze([
   'download',
   'submit',
   RELEASE_ACTION,
+]);
+
+/**
+ * Signature enrollment governance capabilities stored in docutracker_permissions.
+ * Administrators do not receive these automatically; an explicit grant is required.
+ */
+const SIGNATURE_ENROLLMENT_ACTIONS = Object.freeze([
+  VERIFY_SIGNATURE_ENROLLMENT_ACTION,
+]);
+
+/**
+ * OIC alternate signatory governance capabilities stored in docutracker_permissions.
+ * Administrators do not receive these automatically; an explicit grant is required.
+ */
+const OIC_DESIGNATION_ACTIONS = Object.freeze([
+  MANAGE_OIC_DESIGNATIONS_ACTION,
+  VERIFY_OIC_DESIGNATIONS_ACTION,
 ]);
 
 /**
@@ -36,7 +56,12 @@ const GENERAL_PERMISSION_ACTIONS = new Set([...SYSTEM_ACCESS_ACTIONS, 'create'])
 
 module.exports = {
   GENERAL_PERMISSION_ACTIONS,
+  MANAGE_OIC_DESIGNATIONS_ACTION,
+  OIC_DESIGNATION_ACTIONS,
   PHYSICAL_CUSTODY_ACTIONS,
   RELEASE_ACTION,
+  SIGNATURE_ENROLLMENT_ACTIONS,
   SYSTEM_ACCESS_ACTIONS,
+  VERIFY_OIC_DESIGNATIONS_ACTION,
+  VERIFY_SIGNATURE_ENROLLMENT_ACTION,
 };

@@ -378,9 +378,10 @@ void main() {
     expect(find.descendant(of: tabs, matching: find.text('4')), findsOneWidget);
     // Two user rows for the same employee count as one exception.
     expect(find.descendant(of: tabs, matching: find.text('1')), findsOneWidget);
-    expect(find.text('How rules work'), findsOneWidget);
-    // Includes Release, which administrators do not inherit.
-    expect(find.text('Not allowed'), findsNWidgets(5));
+    expect(find.text('Check access'), findsOneWidget);
+    // Includes Release and governance actions defaulted to off.
+    expect(roleSwitchValue(tester, 'hr', 'release'), isFalse);
+    expect(roleSwitchValue(tester, 'hr', 'verify_signature_enrollment'), isFalse);
   });
 
   testWidgets('renders in dark mode without layout errors', (tester) async {
@@ -824,7 +825,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(savedPayload?['document_type'], 'memo');
     final changes = (savedPayload!['changes'] as List).cast<Map>();
-    expect(changes, hasLength(39));
+    // 3 non-admin roles x 8 document/governance actions + 4 roles x 6 physical actions = 48.
+    expect(changes, hasLength(48));
     expect(
       changes
           .where((change) => change['action'] == 'view')
@@ -892,6 +894,9 @@ void main() {
     (tester) async {
       await pumpEditor(tester, userId: 'u-hr', height: 2400);
 
+      await tester.tap(find.byKey(const ValueKey('system-access-tab-check')));
+      await tester.pumpAndSettle();
+
       expect(find.text('Check employee access'), findsOneWidget);
       expect(find.text('Effective Preview'), findsNothing);
       expect(
@@ -911,12 +916,18 @@ void main() {
       expect(find.text('Shows the last saved settings.'), findsOneWidget);
       expect(find.text('View only'), findsOneWidget);
 
+      await tester.tap(find.text('Role access'));
+      await tester.pumpAndSettle();
+
       final tile = find.byKey(const ValueKey('permission-role-hr-view'));
       await tester.ensureVisible(tile);
       await tester.tap(
         find.descendant(of: tile, matching: find.byType(Switch)),
       );
       await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('system-access-tab-check')));
+      await tester.pumpAndSettle();
 
       expect(
         find.textContaining('Unsaved changes on this page are not included'),
@@ -928,6 +939,17 @@ void main() {
             .data,
         contains('Depends on document'),
       );
+
+      await tester.tap(
+        find.byKey(const ValueKey('effective-access-employee-clear')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('effective-access-view')), findsNothing);
+      expect(
+        find.text('Choose an employee above to see what they can do.'),
+        findsOneWidget,
+      );
+
       expect(savedPayload, isNull);
       expect(tester.takeException(), isNull);
     },

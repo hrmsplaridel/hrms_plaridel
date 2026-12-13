@@ -14,6 +14,8 @@ String docuTrackerPermissionReasonLabel(
       'admin_override' => 'Allowed (administrator).',
       'current_holder' => 'You are the current reviewer for this document.',
       'step_assignee' => 'You are assigned to the current workflow step.',
+      'active_oic_designation' =>
+        'Allowed under your verified active OIC designation for this step.',
       'creator' => 'You created this document.',
       'explicit_permission' => 'Allowed by your assigned permissions.',
       'past_participant' => 'You participated earlier in this routing.',
@@ -29,6 +31,22 @@ String docuTrackerPermissionReasonLabel(
   return switch (code) {
     'not_assigned_to_step' =>
       'You are not the current reviewer or step assignee, so you cannot $actionName.',
+    'backup_requires_oic' =>
+      'You are assigned as a Backup Assignee for this step, but an approved and active OIC designation with a verified OIC memorandum is required before you can perform this workflow action.',
+    'oic_pending_verification' =>
+      'Your OIC designation for this step is still awaiting independent verification before it can be used.',
+    'oic_scheduled' =>
+      'Your OIC designation for this step is scheduled for a future date and is not active yet.',
+    'oic_expired' =>
+      'Your OIC designation for this workflow step has expired.',
+    'oic_revoked' =>
+      'Your OIC designation for this workflow step has been revoked.',
+    'oic_scope_mismatch' =>
+      'Your OIC designation does not authorize workflow actions for this specific step.',
+    'oic_action_not_allowed' =>
+      'Your OIC designation does not permit $actionName for this workflow step.',
+    'primary_suspended_by_oic' =>
+      'Your authority for this step is temporarily delegated to your active Officer-in-Charge.',
     'assigned_but_action_not_allowed' =>
       'You are on this step, but your role is not allowed to $actionName.',
     'blocked_by_workflow_rule' =>

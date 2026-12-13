@@ -3309,6 +3309,606 @@ VALUES
   ('purchaseRequest', 'Purchase Request', 'Purchase request document', 'PR', false)
 ON CONFLICT (document_type) DO NOTHING;
 
+-- =============================================================================
+-- DocuTracker Migration 42: Dynamic Digital, Physical, and Hybrid Signatures
+-- =============================================================================
+ALTER TABLE docutracker_workflow_steps
+  ADD COLUMN IF NOT EXISTS signature_policy TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE docutracker_workflow_steps
+  ADD COLUMN IF NOT EXISTS signature_evidence_policy TEXT NOT NULL DEFAULT 'not_required';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_workflow_steps_signature_policy_check_v1') THEN
+    ALTER TABLE docutracker_workflow_steps
+      ADD CONSTRAINT docutracker_workflow_steps_signature_policy_check_v1
+      CHECK (signature_policy IN ('none', 'in_app', 'physical', 'either', 'both'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_workflow_steps_signature_evidence_check_v1') THEN
+    ALTER TABLE docutracker_workflow_steps
+      ADD CONSTRAINT docutracker_workflow_steps_signature_evidence_check_v1
+      CHECK (signature_evidence_policy IN ('not_required', 'optional', 'required'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_workflow_steps_evidence_policy_compat_v1') THEN
+    ALTER TABLE docutracker_workflow_steps
+      ADD CONSTRAINT docutracker_workflow_steps_evidence_policy_compat_v1
+      CHECK (signature_policy IN ('physical', 'either', 'both') OR signature_evidence_policy = 'not_required');
+  END IF;
+END $$;
+
+ALTER TABLE docutracker_documents
+  ADD COLUMN IF NOT EXISTS current_step_occurrence_id UUID;
+ALTER TABLE docutracker_routing_records
+  ADD COLUMN IF NOT EXISTS occurrence_id UUID;
+ALTER TABLE docutracker_document_files
+  ADD COLUMN IF NOT EXISTS file_kind TEXT NOT NULL DEFAULT 'attachment';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_document_files_kind_check_v1') THEN
+    ALTER TABLE docutracker_document_files
+      ADD CONSTRAINT docutracker_document_files_kind_check_v1
+      CHECK (file_kind IN ('attachment', 'registration_reference', 'physical_signature_evidence'));
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS docutracker_physical_signatures (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  document_id UUID NOT NULL REFERENCES docutracker_documents(id) ON DELETE CASCADE,
+  workflow_version INT NOT NULL CHECK (workflow_version > 0),
+  step_order INT NOT NULL CHECK (step_order > 0),
+  workflow_step_id UUID REFERENCES docutracker_workflow_steps(id) ON DELETE SET NULL,
+  step_occurrence_id UUID NOT NULL,
+  signatory_role TEXT,
+  signed_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  signer_name_snapshot TEXT NOT NULL CHECK (length(btrim(signer_name_snapshot)) > 0),
+  signer_position_snapshot TEXT,
+  signer_role_snapshot TEXT,
+  signing_method TEXT NOT NULL DEFAULT 'physical_attestation',
+  confirmed_custody_handoff_id UUID REFERENCES docutracker_physical_handoffs(id) ON DELETE SET NULL,
+  confirmed_custodian_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  acknowledged_personal_signature BOOLEAN NOT NULL,
+  signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  remarks TEXT,
+  evidence_file_id UUID REFERENCES docutracker_document_files(id) ON DELETE RESTRICT,
+  evidence_checksum TEXT,
+  workflow_action TEXT,
+  idempotency_key TEXT,
+  request_fingerprint TEXT,
+  response_payload JSONB,
+  invalidated_at TIMESTAMPTZ,
+  invalidated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  invalidation_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT docutracker_physical_signatures_method_check_v1 CHECK (signing_method IN ('physical_attestation')),
+  CONSTRAINT docutracker_physical_signatures_ack_check_v1 CHECK (acknowledged_personal_signature = true),
+  CONSTRAINT docutracker_physical_signatures_custodian_check_v1 CHECK (confirmed_custodian_id = signed_by),
+  CONSTRAINT docutracker_physical_signatures_remarks_check_v1 CHECK (remarks IS NULL OR length(btrim(remarks)) <= 1000),
+  CONSTRAINT docutracker_physical_signatures_evidence_pair_check_v1 CHECK (
+    (evidence_file_id IS NULL AND evidence_checksum IS NULL)
+    OR (evidence_file_id IS NOT NULL AND evidence_checksum IS NOT NULL AND length(btrim(evidence_checksum)) > 0)
+  ),
+  CONSTRAINT docutracker_physical_signatures_action_check_v1 CHECK (workflow_action IS NULL OR workflow_action IN ('standalone', 'approve', 'forward')),
+  CONSTRAINT docutracker_physical_signatures_invalidation_check_v1 CHECK (
+    (invalidated_at IS NULL AND invalidated_by IS NULL AND invalidation_reason IS NULL)
+    OR (invalidated_at IS NOT NULL AND invalidated_by IS NOT NULL AND length(btrim(COALESCE(invalidation_reason, ''))) BETWEEN 5 AND 500)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_physical_signatures_active_obligation
+  ON docutracker_physical_signatures (document_id, step_occurrence_id, signed_by)
+  WHERE invalidated_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_physical_signatures_idem
+  ON docutracker_physical_signatures (document_id, signed_by, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_docutracker_physical_signatures_document
+  ON docutracker_physical_signatures (document_id, signed_at DESC);
+
+CREATE OR REPLACE FUNCTION docutracker_physical_signatures_guard_update()
+RETURNS trigger AS $$
+BEGIN
+  IF OLD.document_id IS DISTINCT FROM NEW.document_id
+     OR OLD.workflow_version IS DISTINCT FROM NEW.workflow_version
+     OR OLD.step_order IS DISTINCT FROM NEW.step_order
+     OR OLD.workflow_step_id IS DISTINCT FROM NEW.workflow_step_id
+     OR OLD.step_occurrence_id IS DISTINCT FROM NEW.step_occurrence_id
+     OR OLD.signatory_role IS DISTINCT FROM NEW.signatory_role
+     OR OLD.signed_by IS DISTINCT FROM NEW.signed_by
+     OR OLD.signer_name_snapshot IS DISTINCT FROM NEW.signer_name_snapshot
+     OR OLD.signer_position_snapshot IS DISTINCT FROM NEW.signer_position_snapshot
+     OR OLD.signer_role_snapshot IS DISTINCT FROM NEW.signer_role_snapshot
+     OR OLD.signing_method IS DISTINCT FROM NEW.signing_method
+     OR OLD.confirmed_custody_handoff_id IS DISTINCT FROM NEW.confirmed_custody_handoff_id
+     OR OLD.confirmed_custodian_id IS DISTINCT FROM NEW.confirmed_custodian_id
+     OR OLD.acknowledged_personal_signature IS DISTINCT FROM NEW.acknowledged_personal_signature
+     OR OLD.signed_at IS DISTINCT FROM NEW.signed_at
+     OR OLD.remarks IS DISTINCT FROM NEW.remarks
+     OR OLD.evidence_file_id IS DISTINCT FROM NEW.evidence_file_id
+     OR OLD.evidence_checksum IS DISTINCT FROM NEW.evidence_checksum
+     OR OLD.workflow_action IS DISTINCT FROM NEW.workflow_action
+     OR OLD.idempotency_key IS DISTINCT FROM NEW.idempotency_key
+     OR OLD.request_fingerprint IS DISTINCT FROM NEW.request_fingerprint
+     OR OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'Completed physical signature records cannot be modified.';
+  END IF;
+  IF OLD.response_payload IS NOT NULL AND OLD.response_payload IS DISTINCT FROM NEW.response_payload THEN
+    RAISE EXCEPTION 'Physical signature idempotency payload cannot be overwritten.';
+  END IF;
+  IF OLD.invalidated_at IS NOT NULL AND (
+       OLD.invalidated_at IS DISTINCT FROM NEW.invalidated_at
+       OR OLD.invalidated_by IS DISTINCT FROM NEW.invalidated_by
+       OR OLD.invalidation_reason IS DISTINCT FROM NEW.invalidation_reason
+     ) THEN
+    RAISE EXCEPTION 'Invalidated physical signature records cannot be altered.';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_docutracker_physical_signatures_guard_update
+  ON docutracker_physical_signatures;
+CREATE TRIGGER trg_docutracker_physical_signatures_guard_update
+  BEFORE UPDATE ON docutracker_physical_signatures
+  FOR EACH ROW EXECUTE FUNCTION docutracker_physical_signatures_guard_update();
+
+ALTER TABLE docutracker_custody_events
+  DROP CONSTRAINT IF EXISTS docutracker_custody_events_type_check_v1;
+ALTER TABLE docutracker_custody_events
+  ADD CONSTRAINT docutracker_custody_events_type_check_v1
+  CHECK (event_type IN (
+    'dispatched', 'receipt_confirmed', 'qr_reissued', 'exception_reported',
+    'exception_decided', 'sender_confirmed', 'disputed', 'missing', 'returned',
+    'found', 'handoff_cancelled', 'recovery_decided',
+    'custody_registered', 'custody_retained'
+  ));
+
+ALTER TABLE docutracker_document_history
+  DROP CONSTRAINT IF EXISTS chk_docutracker_history_action;
+ALTER TABLE docutracker_document_history
+  ADD CONSTRAINT chk_docutracker_history_action
+  CHECK (action IS NULL OR action IN (
+    'created', 'submitted', 'forwarded', 'approved', 'rejected', 'returned',
+    'metadata_updated', 'remark', 'escalated', 'overdue', 'assigned', 'signed',
+    'released', 'physical_signed', 'physical_signature_invalidated'
+  ));
+
+-- =============================================================================
+-- DocuTracker Migration 43: Verified Personal Signature Enrollment
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS docutracker_signature_enrollment_settings (
+  id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id = true),
+  enforcement_mode TEXT NOT NULL DEFAULT 'warn'
+    CHECK (enforcement_mode IN ('off', 'warn', 'enforce')),
+  allow_uploaded_enrollment BOOLEAN NOT NULL DEFAULT false,
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO docutracker_signature_enrollment_settings (id, enforcement_mode, allow_uploaded_enrollment)
+VALUES (true, 'warn', false)
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS docutracker_signature_enrollments (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  version_no INT NOT NULL CHECK (version_no > 0),
+  asset_id UUID NOT NULL REFERENCES docutracker_signature_assets(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'pending_verification',
+  is_replacement BOOLEAN NOT NULL DEFAULT false,
+  replaces_enrollment_id UUID REFERENCES docutracker_signature_enrollments(id) ON DELETE RESTRICT,
+  request_reason TEXT,
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  verified_by UUID REFERENCES users(id) ON DELETE RESTRICT,
+  verified_at TIMESTAMPTZ,
+  verification_method TEXT,
+  verification_remarks TEXT,
+  rejected_by UUID REFERENCES users(id) ON DELETE RESTRICT,
+  rejected_at TIMESTAMPTZ,
+  rejection_reason TEXT,
+  activated_at TIMESTAMPTZ,
+  superseded_at TIMESTAMPTZ,
+  superseded_by_enrollment_id UUID REFERENCES docutracker_signature_enrollments(id) ON DELETE RESTRICT,
+  revoked_at TIMESTAMPTZ,
+  revoked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
+  revocation_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, version_no),
+  UNIQUE (asset_id),
+  CONSTRAINT docutracker_sig_enroll_status_check_v1 CHECK (status IN ('pending_verification', 'active', 'superseded', 'rejected', 'revoked')),
+  CONSTRAINT docutracker_sig_enroll_no_self_verify_v1 CHECK (verified_by IS NULL OR verified_by <> user_id),
+  CONSTRAINT docutracker_sig_enroll_no_self_reject_v1 CHECK (rejected_by IS NULL OR rejected_by <> user_id),
+  CONSTRAINT docutracker_sig_enroll_method_check_v1 CHECK (
+    verification_method IS NULL OR verification_method IN ('in_person_id', 'hr_signature_card', 'official_id_record', 'department_head_attestation')
+  ),
+  CONSTRAINT docutracker_sig_enroll_reason_len_v1 CHECK (request_reason IS NULL OR length(btrim(request_reason)) BETWEEN 3 AND 500),
+  CONSTRAINT docutracker_sig_enroll_replacement_reason_v1 CHECK (NOT is_replacement OR (request_reason IS NOT NULL AND length(btrim(request_reason)) >= 3)),
+  CONSTRAINT docutracker_sig_enroll_verify_remarks_len_v1 CHECK (verification_remarks IS NULL OR length(btrim(verification_remarks)) <= 500),
+  CONSTRAINT docutracker_sig_enroll_reject_reason_len_v1 CHECK (rejection_reason IS NULL OR length(btrim(rejection_reason)) BETWEEN 3 AND 500),
+  CONSTRAINT docutracker_sig_enroll_revoke_reason_len_v1 CHECK (revocation_reason IS NULL OR length(btrim(revocation_reason)) BETWEEN 3 AND 500),
+  CONSTRAINT docutracker_sig_enroll_state_invariants_v1 CHECK (
+    (status = 'pending_verification' AND verified_at IS NULL AND rejected_at IS NULL AND activated_at IS NULL AND superseded_at IS NULL AND revoked_at IS NULL)
+    OR (status = 'active' AND verified_by IS NOT NULL AND verified_at IS NOT NULL AND verification_method IS NOT NULL AND activated_at IS NOT NULL AND rejected_at IS NULL AND superseded_at IS NULL AND revoked_at IS NULL)
+    OR (status = 'superseded' AND verified_by IS NOT NULL AND verified_at IS NOT NULL AND activated_at IS NOT NULL AND superseded_at IS NOT NULL AND superseded_by_enrollment_id IS NOT NULL AND revoked_at IS NULL)
+    OR (status = 'rejected' AND rejected_by IS NOT NULL AND rejected_at IS NOT NULL AND rejection_reason IS NOT NULL AND activated_at IS NULL)
+    OR (status = 'revoked' AND revoked_by IS NOT NULL AND revoked_at IS NOT NULL AND revocation_reason IS NOT NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dt_sig_enrollments_one_active
+  ON docutracker_signature_enrollments (user_id) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dt_sig_enrollments_one_pending
+  ON docutracker_signature_enrollments (user_id) WHERE status = 'pending_verification';
+CREATE INDEX IF NOT EXISTS idx_dt_sig_enrollments_user_version
+  ON docutracker_signature_enrollments (user_id, version_no DESC);
+CREATE INDEX IF NOT EXISTS idx_dt_sig_enrollments_pending_queue
+  ON docutracker_signature_enrollments (requested_at ASC) WHERE status = 'pending_verification';
+
+CREATE OR REPLACE FUNCTION docutracker_signature_enrollments_guard()
+RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Signature enrollment records cannot be deleted.';
+  END IF;
+  IF OLD.user_id IS DISTINCT FROM NEW.user_id
+     OR OLD.version_no IS DISTINCT FROM NEW.version_no
+     OR OLD.asset_id IS DISTINCT FROM NEW.asset_id
+     OR OLD.is_replacement IS DISTINCT FROM NEW.is_replacement
+     OR OLD.replaces_enrollment_id IS DISTINCT FROM NEW.replaces_enrollment_id
+     OR OLD.request_reason IS DISTINCT FROM NEW.request_reason
+     OR OLD.requested_at IS DISTINCT FROM NEW.requested_at
+     OR OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'Immutable signature enrollment fields cannot be modified.';
+  END IF;
+  IF OLD.status IN ('superseded', 'rejected', 'revoked') THEN
+    RAISE EXCEPTION 'Terminal signature enrollment records cannot be modified.';
+  END IF;
+  IF OLD.status = 'pending_verification' AND NEW.status NOT IN ('active', 'rejected', 'revoked') THEN
+    RAISE EXCEPTION 'Illegal signature enrollment status transition from pending_verification to %.', NEW.status;
+  END IF;
+  IF OLD.status = 'active' AND NEW.status NOT IN ('superseded', 'revoked') THEN
+    RAISE EXCEPTION 'Illegal signature enrollment status transition from active to %.', NEW.status;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_docutracker_signature_enrollments_guard ON docutracker_signature_enrollments;
+CREATE TRIGGER trg_docutracker_signature_enrollments_guard
+  BEFORE UPDATE OR DELETE ON docutracker_signature_enrollments
+  FOR EACH ROW EXECUTE FUNCTION docutracker_signature_enrollments_guard();
+
+CREATE TABLE IF NOT EXISTS docutracker_signature_enrollment_events (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  enrollment_id UUID REFERENCES docutracker_signature_enrollments(id) ON DELETE RESTRICT,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  event_type TEXT NOT NULL,
+  actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  document_id UUID REFERENCES docutracker_documents(id) ON DELETE SET NULL,
+  remarks TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT docutracker_sig_enroll_events_type_check_v1 CHECK (event_type IN (
+    'enrolled', 'replacement_requested', 'verified_activated', 'rejected',
+    'superseded', 'revoked', 'signing_applied', 'signing_warn_legacy',
+    'signing_blocked_unenrolled', 'unauthorized_attempt', 'settings_updated'
+  )),
+  CONSTRAINT docutracker_sig_enroll_events_meta_object_v1 CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS idx_dt_sig_enroll_events_user
+  ON docutracker_signature_enrollment_events (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dt_sig_enroll_events_enrollment
+  ON docutracker_signature_enrollment_events (enrollment_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION docutracker_signature_enrollment_events_append_only()
+RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Signature enrollment audit events are append-only.';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_docutracker_signature_enrollment_events_append_only ON docutracker_signature_enrollment_events;
+CREATE TRIGGER trg_docutracker_signature_enrollment_events_append_only
+  BEFORE UPDATE OR DELETE ON docutracker_signature_enrollment_events
+  FOR EACH ROW EXECUTE FUNCTION docutracker_signature_enrollment_events_append_only();
+
+ALTER TABLE docutracker_signature_fields
+  ADD COLUMN IF NOT EXISTS signature_enrollment_id UUID REFERENCES docutracker_signature_enrollments(id) ON DELETE RESTRICT;
+CREATE INDEX IF NOT EXISTS idx_dt_sig_fields_enrollment
+  ON docutracker_signature_fields (signature_enrollment_id) WHERE signature_enrollment_id IS NOT NULL;
+
+ALTER TABLE docutracker_permissions
+  DROP CONSTRAINT IF EXISTS docutracker_permissions_action_check_prod_v1;
+ALTER TABLE docutracker_permissions
+  ADD CONSTRAINT docutracker_permissions_action_check_prod_v1
+  CHECK (action IN (
+    'view', 'create', 'create_draft', 'submit', 'download', 'edit', 'delete',
+    'forward', 'approve', 'reject', 'return', 'release',
+    'receive_physical', 'report_physical_incident', 'resolve_physical_incident',
+    'redispatch_physical', 'reissue_physical_qr', 'view_department_custody',
+    'verify_signature_enrollment',
+    'manage_oic_designations', 'verify_oic_designations'
+  )) NOT VALID;
+ALTER TABLE docutracker_permissions
+  VALIDATE CONSTRAINT docutracker_permissions_action_check_prod_v1;
+
+ALTER TABLE docutracker_notifications
+  ALTER COLUMN document_id DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_notifications_global_event_key_unique
+  ON docutracker_notifications (user_id, type, event_key)
+  WHERE document_id IS NULL AND event_key IS NOT NULL;
+ALTER TABLE docutracker_notifications
+  DROP CONSTRAINT IF EXISTS docutracker_notifications_type_check;
+ALTER TABLE docutracker_notifications
+  ADD CONSTRAINT docutracker_notifications_type_check
+  CHECK (type IN (
+    'assigned', 'deadline_near', 'overdue', 'escalated', 'returned', 'rejected',
+    'released',
+    'physical_dispatched', 'physical_receipt_pending', 'physical_receipt_confirmed',
+    'physical_receipt_overdue', 'physical_exception_reported', 'physical_exception_decided',
+    'physical_disputed', 'physical_missing',
+    'physical_signature_recorded',
+    'signature_enrollment_pending', 'signature_enrollment_verified',
+    'signature_enrollment_rejected', 'signature_enrollment_revoked',
+    'oic_designation'
+  ));
+
+-- DocuTracker Migration 44: Alternate Signatory with Mandatory OIC Memorandum & OCR Validation
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE TABLE IF NOT EXISTS docutracker_oic_designations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  designation_group_id UUID NOT NULL DEFAULT gen_random_uuid(),
+  version_no INT NOT NULL DEFAULT 1 CHECK (version_no >= 1),
+  supersedes_designation_id UUID NULL REFERENCES docutracker_oic_designations(id) ON DELETE SET NULL,
+  primary_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  alternate_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  department_id UUID NULL REFERENCES departments(id) ON DELETE SET NULL,
+  acting_title TEXT NOT NULL CHECK (char_length(trim(acting_title)) >= 3),
+  reason TEXT NOT NULL CHECK (char_length(trim(reason)) >= 3),
+  effective_start_at TIMESTAMPTZ NOT NULL,
+  effective_end_at TIMESTAMPTZ NOT NULL,
+  effective_timezone TEXT NOT NULL DEFAULT 'Asia/Manila',
+  primary_authority_mode TEXT NOT NULL DEFAULT 'co_sign_allowed'
+    CHECK (primary_authority_mode IN ('co_sign_allowed', 'suspend_primary')),
+  allowed_actions TEXT[] NOT NULL
+    CHECK (
+      cardinality(allowed_actions) >= 1
+      AND allowed_actions <@ ARRAY['sign_in_app', 'sign_physical', 'approve', 'forward', 'return', 'reject']::text[]
+    ),
+  memo_source TEXT NOT NULL CHECK (memo_source IN ('uploaded_file', 'docutracker_document')),
+  memo_number TEXT NOT NULL CHECK (char_length(trim(memo_number)) >= 2),
+  memo_date DATE NOT NULL,
+  memo_document_id UUID NULL REFERENCES docutracker_documents(id) ON DELETE RESTRICT,
+  memo_title_snapshot TEXT NULL,
+  memo_file_path TEXT NULL,
+  memo_file_name TEXT NULL,
+  memo_file_mime_type TEXT NULL,
+  memo_file_size_bytes BIGINT NULL CHECK (memo_file_size_bytes IS NULL OR memo_file_size_bytes > 0),
+  memo_file_sha256 TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'draft'
+    CHECK (status IN ('draft', 'pending_verification', 'approved', 'rejected', 'revoked', 'cancelled', 'superseded')),
+  submitted_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  submitted_at TIMESTAMPTZ NULL,
+  verified_by UUID NULL REFERENCES users(id) ON DELETE RESTRICT,
+  verified_at TIMESTAMPTZ NULL,
+  verification_remarks TEXT NULL,
+  authenticity_verification_source TEXT NULL CHECK (
+    authenticity_verification_source IS NULL
+    OR authenticity_verification_source IN (
+      'approved_docutracker_record',
+      'physical_original_inspected',
+      'issuing_office_confirmed',
+      'official_logbook_registry'
+    )
+  ),
+  rejected_by UUID NULL REFERENCES users(id) ON DELETE RESTRICT,
+  rejected_at TIMESTAMPTZ NULL,
+  rejection_reason TEXT NULL,
+  revoked_by UUID NULL REFERENCES users(id) ON DELETE RESTRICT,
+  revoked_at TIMESTAMPTZ NULL,
+  revocation_reason TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT docutracker_oic_distinct_users CHECK (primary_user_id <> alternate_user_id),
+  CONSTRAINT docutracker_oic_valid_window CHECK (effective_end_at > effective_start_at),
+  CONSTRAINT docutracker_oic_memo_complete CHECK (
+    (memo_source = 'docutracker_document' AND memo_document_id IS NOT NULL)
+    OR (
+      memo_source = 'uploaded_file'
+      AND memo_file_path IS NOT NULL
+      AND char_length(trim(memo_file_path)) > 0
+      AND memo_file_sha256 IS NOT NULL
+      AND char_length(trim(memo_file_sha256)) = 64
+    )
+  ),
+  CONSTRAINT docutracker_oic_independent_verifier CHECK (
+    verified_by IS NULL
+    OR (
+      verified_by <> submitted_by
+      AND verified_by <> primary_user_id
+      AND verified_by <> alternate_user_id
+    )
+  ),
+  CONSTRAINT docutracker_oic_group_version_uniq UNIQUE (designation_group_id, version_no)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dt_oic_primary_status
+  ON docutracker_oic_designations (primary_user_id, status, effective_start_at, effective_end_at);
+CREATE INDEX IF NOT EXISTS idx_dt_oic_alternate_status
+  ON docutracker_oic_designations (alternate_user_id, status, effective_start_at, effective_end_at);
+CREATE INDEX IF NOT EXISTS idx_dt_oic_status_created
+  ON docutracker_oic_designations (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS docutracker_oic_designation_scopes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  designation_id UUID NOT NULL REFERENCES docutracker_oic_designations(id) ON DELETE CASCADE,
+  primary_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  document_type TEXT NOT NULL CHECK (char_length(trim(document_type)) >= 1 AND document_type <> '*'),
+  signatory_role TEXT NOT NULL DEFAULT '*' CHECK (char_length(trim(signatory_role)) >= 1),
+  effective_range TSTZRANGE NOT NULL CHECK (NOT isempty(effective_range)),
+  is_approved_active BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT docutracker_oic_scope_uniq UNIQUE (designation_id, document_type, signatory_role)
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_oic_scopes_no_overlap'
+  ) THEN
+    ALTER TABLE docutracker_oic_designation_scopes
+      ADD CONSTRAINT docutracker_oic_scopes_no_overlap
+      EXCLUDE USING gist (
+        primary_user_id WITH =,
+        document_type WITH =,
+        signatory_role WITH =,
+        effective_range WITH &&
+      )
+      WHERE (is_approved_active = true);
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_dt_oic_scopes_lookup
+  ON docutracker_oic_designation_scopes (primary_user_id, document_type, signatory_role)
+  WHERE is_approved_active = true;
+CREATE INDEX IF NOT EXISTS idx_dt_oic_scopes_designation
+  ON docutracker_oic_designation_scopes (designation_id);
+
+CREATE TABLE IF NOT EXISTS docutracker_oic_designation_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  designation_id UUID NOT NULL REFERENCES docutracker_oic_designations(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL CHECK (
+    event_type IN (
+      'created', 'submitted', 'verified', 'rejected', 'revoked',
+      'cancelled', 'superseded', 'amended', 'memo_viewed', 'delegated_action_used'
+    )
+  ),
+  actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  remarks TEXT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_dt_oic_events_designation
+  ON docutracker_oic_designation_events (designation_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS docutracker_oic_memo_extractions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  designation_id UUID NULL REFERENCES docutracker_oic_designations(id) ON DELETE CASCADE,
+  uploaded_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  memo_source TEXT NOT NULL CHECK (memo_source IN ('uploaded_file', 'docutracker_document')),
+  memo_document_id UUID NULL REFERENCES docutracker_documents(id) ON DELETE SET NULL,
+  file_path TEXT NULL,
+  file_name TEXT NULL,
+  file_mime_type TEXT NULL,
+  file_size_bytes BIGINT NULL CHECK (file_size_bytes IS NULL OR file_size_bytes > 0),
+  file_sha256 TEXT NULL,
+  page_count INT NULL CHECK (page_count IS NULL OR page_count >= 0),
+  blank_page_count INT NOT NULL DEFAULT 0 CHECK (blank_page_count >= 0),
+  hidden_text_detected BOOLEAN NOT NULL DEFAULT false,
+  extraction_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+    extraction_status IN (
+      'pending', 'processing', 'content_detected', 'review_required',
+      'mismatch_detected', 'unreadable', 'invalid_blank', 'invalid_unrelated',
+      'ocr_unavailable', 'failed'
+    )
+  ),
+  extraction_method TEXT NULL CHECK (
+    extraction_method IS NULL
+    OR extraction_method IN ('native_docutracker', 'pdftotext', 'tesseract_ocr', 'hybrid_pdf_ocr')
+  ),
+  engine_version TEXT NULL,
+  languages_used TEXT NULL,
+  mean_confidence NUMERIC(5,2) NULL,
+  extracted_text TEXT NULL,
+  extracted_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+  validation_findings JSONB NOT NULL DEFAULT '[]'::jsonb,
+  manual_corrections JSONB NOT NULL DEFAULT '{}'::jsonb,
+  started_at TIMESTAMPTZ NULL,
+  completed_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_dt_oic_extractions_designation
+  ON docutracker_oic_memo_extractions (designation_id) WHERE designation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_dt_oic_extractions_uploader
+  ON docutracker_oic_memo_extractions (uploaded_by, created_at DESC);
+
+ALTER TABLE docutracker_oic_designations
+  ADD COLUMN IF NOT EXISTS memo_extraction_id UUID NULL
+    REFERENCES docutracker_oic_memo_extractions(id) ON DELETE SET NULL;
+
+ALTER TABLE docutracker_signature_fields
+  ADD COLUMN IF NOT EXISTS oic_designation_id UUID NULL REFERENCES docutracker_oic_designations(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS oic_designation_version INT NULL,
+  ADD COLUMN IF NOT EXISTS on_behalf_of_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS acting_capacity_label TEXT NULL,
+  ADD COLUMN IF NOT EXISTS oic_memo_number_snapshot TEXT NULL;
+CREATE INDEX IF NOT EXISTS idx_dt_sig_fields_oic
+  ON docutracker_signature_fields (oic_designation_id) WHERE oic_designation_id IS NOT NULL;
+
+ALTER TABLE docutracker_physical_signatures
+  ADD COLUMN IF NOT EXISTS oic_designation_id UUID NULL REFERENCES docutracker_oic_designations(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS oic_designation_version INT NULL,
+  ADD COLUMN IF NOT EXISTS on_behalf_of_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS acting_capacity_label TEXT NULL,
+  ADD COLUMN IF NOT EXISTS oic_memo_number_snapshot TEXT NULL;
+CREATE INDEX IF NOT EXISTS idx_dt_phys_sig_oic
+  ON docutracker_physical_signatures (oic_designation_id) WHERE oic_designation_id IS NOT NULL;
+
+ALTER TABLE docutracker_document_history
+  ADD COLUMN IF NOT EXISTS oic_designation_id UUID NULL REFERENCES docutracker_oic_designations(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS on_behalf_of_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS acting_capacity_label TEXT NULL;
+
+-- DocuTracker Migration 45: Step-Specific OIC Scope Integration
+ALTER TABLE docutracker_oic_designation_scopes
+  ADD COLUMN IF NOT EXISTS scope_type TEXT NOT NULL DEFAULT 'signatory_role',
+  ADD COLUMN IF NOT EXISTS workflow_version INT NULL,
+  ADD COLUMN IF NOT EXISTS workflow_step_id UUID NULL
+    REFERENCES docutracker_workflow_steps(id) ON DELETE RESTRICT,
+  ADD COLUMN IF NOT EXISTS step_order_snapshot INT NULL,
+  ADD COLUMN IF NOT EXISTS step_label_snapshot TEXT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_oic_scopes_type_check'
+  ) THEN
+    ALTER TABLE docutracker_oic_designation_scopes
+      ADD CONSTRAINT docutracker_oic_scopes_type_check
+      CHECK (scope_type IN ('workflow_step', 'signatory_role'));
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_oic_scopes_step_integrity'
+  ) THEN
+    ALTER TABLE docutracker_oic_designation_scopes
+      ADD CONSTRAINT docutracker_oic_scopes_step_integrity
+      CHECK (
+        (
+          scope_type = 'workflow_step'
+          AND workflow_step_id IS NOT NULL
+          AND workflow_version IS NOT NULL
+          AND workflow_version >= 1
+          AND (step_order_snapshot IS NULL OR step_order_snapshot >= 1)
+          AND signatory_role = ('workflow_step:' || workflow_step_id::text)
+        )
+        OR (
+          scope_type = 'signatory_role'
+          AND workflow_step_id IS NULL
+          AND (workflow_version IS NULL OR workflow_version >= 1)
+        )
+      );
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_dt_oic_scopes_step_lookup
+  ON docutracker_oic_designation_scopes (workflow_step_id, primary_user_id)
+  WHERE is_approved_active = true AND workflow_step_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS docutracker_print_template_versions (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   document_type TEXT NOT NULL

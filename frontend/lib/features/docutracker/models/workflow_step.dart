@@ -101,6 +101,7 @@ enum DocuTrackerSignatureEvidencePolicy {
 /// Example: Memo → HR Staff → Department Head → Selected Employees
 class WorkflowStep {
   const WorkflowStep({
+    this.stepId,
     required this.stepOrder,
     required this.assigneeType,
     this.assigneeSource = 'specific_users',
@@ -145,6 +146,9 @@ class WorkflowStep {
            ? (signatureEvidencePolicy ??
                  DocuTrackerSignatureEvidencePolicy.optional)
            : DocuTrackerSignatureEvidencePolicy.notRequired;
+
+  /// Optional persisted `docutracker_workflow_steps.id` UUID for published steps.
+  final String? stepId;
 
   /// 1-based step order in the workflow.
   final int stepOrder;
@@ -210,6 +214,7 @@ class WorkflowStep {
       signaturePolicy: policy,
     );
     return WorkflowStep(
+      stepId: (json['step_id'] ?? json['workflow_step_id'])?.toString(),
       stepOrder: (json['step_order'] as num?)?.toInt() ?? 1,
       assigneeType: json['assignee_type'] as String? ?? 'user',
       assigneeSource: json['assignee_source'] as String? ?? 'specific_users',

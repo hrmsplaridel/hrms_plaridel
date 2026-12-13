@@ -358,6 +358,7 @@ class DocuTrackerSignatureField {
     required this.assignedSignerId,
     required this.label,
     this.canSign = false,
+    this.canSignAsOic = false,
     this.assignedSignerName,
     this.assignedSignerPosition,
     this.assignedSignerRole,
@@ -370,6 +371,10 @@ class DocuTrackerSignatureField {
     this.signedAt,
     this.lockedAt,
     this.integrityStatus,
+    this.oicDesignationId,
+    this.onBehalfOfUserId,
+    this.actingCapacityLabel,
+    this.oicMemoNumberSnapshot,
   });
 
   final String id;
@@ -381,6 +386,7 @@ class DocuTrackerSignatureField {
   final String assignedSignerId;
   final String label;
   final bool canSign;
+  final bool canSignAsOic;
   final String? assignedSignerName;
 
   /// Server-resolved from the signer's current assignment; read-only.
@@ -398,6 +404,10 @@ class DocuTrackerSignatureField {
   final DateTime? signedAt;
   final DateTime? lockedAt;
   final String? integrityStatus;
+  final String? oicDesignationId;
+  final String? onBehalfOfUserId;
+  final String? actingCapacityLabel;
+  final String? oicMemoNumberSnapshot;
 
   bool get isSigned => signedAt != null && lockedAt != null;
 
@@ -416,6 +426,7 @@ class DocuTrackerSignatureField {
       assignedSignerRole: json['assigned_signer_role']?.toString(),
       label: json['label']?.toString() ?? 'Sign Here',
       canSign: json['can_sign'] == true,
+      canSignAsOic: json['can_sign_as_oic'] == true,
       signatureAssetId: json['signature_asset_id']?.toString(),
       signatureImageBytes: encoded == null || encoded.isEmpty
           ? null
@@ -427,6 +438,10 @@ class DocuTrackerSignatureField {
       signedAt: DateTime.tryParse(json['signed_at']?.toString() ?? ''),
       lockedAt: DateTime.tryParse(json['locked_at']?.toString() ?? ''),
       integrityStatus: json['integrity_status']?.toString(),
+      oicDesignationId: json['oic_designation_id']?.toString(),
+      onBehalfOfUserId: json['on_behalf_of_user_id']?.toString(),
+      actingCapacityLabel: json['acting_capacity_label']?.toString(),
+      oicMemoNumberSnapshot: json['oic_memo_number_snapshot']?.toString(),
     );
   }
 
@@ -465,6 +480,7 @@ class DocuTrackerSignatureField {
     assignedSignerRole: assignedSignerId == null ? assignedSignerRole : null,
     label: label ?? this.label,
     canSign: canSign,
+    canSignAsOic: canSignAsOic,
     signatureAssetId: signatureAssetId,
     signatureImageBytes: signatureImageBytes,
     signedBy: signedBy,
@@ -474,6 +490,10 @@ class DocuTrackerSignatureField {
     signedAt: signedAt,
     lockedAt: lockedAt,
     integrityStatus: integrityStatus,
+    oicDesignationId: oicDesignationId,
+    onBehalfOfUserId: onBehalfOfUserId,
+    actingCapacityLabel: actingCapacityLabel,
+    oicMemoNumberSnapshot: oicMemoNumberSnapshot,
   );
 }
 

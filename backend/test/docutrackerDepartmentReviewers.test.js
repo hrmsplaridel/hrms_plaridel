@@ -622,7 +622,7 @@ test('an unrelated user or another department\'s backup cannot act on a departme
   assert.equal(await canApprove(document, 'random-user'), false);
 });
 
-test('specific-person steps still let every configured assignee act, not only the holder', async () => {
+test('specific-person steps require primary assignee or active step-scoped OIC (backup without OIC is blocked)', async () => {
   const routing = {
     ...MEMO_ROUTING,
     steps: [{
@@ -634,7 +634,8 @@ test('specific-person steps still let every configured assignee act, not only th
     }, MEMO_ROUTING.steps[1]],
   };
   const document = inReviewMemo({ createdBy: 'staff-1', holder: 'hr-1' });
-  assert.equal(await canApprove(document, 'hr-2', { routing, storedAssigneeFor: 'hr-2' }), true);
+  assert.equal(await canApprove(document, 'hr-1', { routing, storedAssigneeFor: 'hr-1' }), true);
+  assert.equal(await canApprove(document, 'hr-2', { routing, storedAssigneeFor: 'hr-2' }), false);
   assert.equal(await canApprove(document, 'hr-3', { routing }), false);
 });
 

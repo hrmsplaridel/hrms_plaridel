@@ -175,7 +175,14 @@ test('GET /governance-audit preserves entries for deleted actors', async () => {
   await handler(req, res);
 
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.payload, [auditRow]);
+  assert.deepEqual(res.payload, [
+    {
+      ...auditRow,
+      before_state: undefined,
+      resolved_names: {},
+      resolved_departments: {},
+    },
+  ]);
   assert.equal(queries.length, 1);
   assert.match(queries[0].sql, /LEFT JOIN users u ON u\.id = a\.actor_id/);
   assert.match(queries[0].sql, /LEFT JOIN users t ON t\.id = a\.target_user_id/);
@@ -577,7 +584,11 @@ test('PUT /workflow-steps/:stepId/assignees accepts an empty replacement set', a
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload?.updated, 0);
-  assert.deepEqual(auditedAfterState, { assignees: [] });
+  assert.deepEqual(auditedAfterState, {
+    step_order: null,
+    step_label: null,
+    assignees: [],
+  });
   assert.ok(
     queries.some((q) => q.sql.includes('DELETE FROM docutracker_workflow_step_assignees'))
   );

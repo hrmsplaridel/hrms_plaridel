@@ -257,13 +257,27 @@ Future<Uint8List> buildDocuTrackerMemoPdf({
           ),
         ),
         pw.Text(
-          signatory.position ?? '',
+          (signatory.isSigned &&
+                  (field?.actingCapacityLabel?.trim().isNotEmpty ?? false))
+              ? field!.actingCapacityLabel!.trim()
+              : (signatory.position ?? ''),
           maxLines: 1,
           textAlign: pw.TextAlign.center,
           style: pw.TextStyle(
             fontSize: _points(DocuTrackerMemoLayout.signatoryPositionFontSize),
           ),
         ),
+        if (signatory.isSigned &&
+            (field?.oicMemoNumberSnapshot?.trim().isNotEmpty ?? false))
+          pw.Text(
+            'Per OIC Memo ${field!.oicMemoNumberSnapshot!.trim()}',
+            maxLines: 1,
+            textAlign: pw.TextAlign.center,
+            style: pw.TextStyle(
+              fontSize: _points(DocuTrackerMemoLayout.signatoryPositionFontSize - 1.5),
+              fontStyle: pw.FontStyle.italic,
+            ),
+          ),
       ],
     );
   }

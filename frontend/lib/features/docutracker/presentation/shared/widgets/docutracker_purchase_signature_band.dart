@@ -176,12 +176,28 @@ class _PurchaseSignatureBox extends StatelessWidget {
           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
         ),
         Text(
-          position?.trim() ?? '',
+          (source?.isSigned == true &&
+                  (source?.actingCapacityLabel?.trim().isNotEmpty ?? false))
+              ? source!.actingCapacityLabel!.trim()
+              : (position?.trim() ?? ''),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 11),
         ),
+        if (source?.isSigned == true &&
+            (source?.oicMemoNumberSnapshot?.trim().isNotEmpty ?? false))
+          Text(
+            'Per OIC Memo ${source!.oicMemoNumberSnapshot!.trim()}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 9.5,
+              fontStyle: FontStyle.italic,
+              color: Color(0xFF475569),
+            ),
+          ),
       ],
     );
   }

@@ -276,6 +276,12 @@ function mapPhysicalSignatureRow(row) {
     invalidated_at: row.invalidated_at || null,
     invalidated_by: row.invalidated_by || null,
     invalidation_reason: row.invalidation_reason || null,
+    oic_designation_id: row.oic_designation_id || null,
+    oic_designation_version:
+      row.oic_designation_version != null ? Number(row.oic_designation_version) : null,
+    on_behalf_of_user_id: row.on_behalf_of_user_id || null,
+    acting_capacity_label: row.acting_capacity_label || null,
+    oic_memo_number_snapshot: row.oic_memo_number_snapshot || null,
   };
 }
 
@@ -585,12 +591,58 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
   });
 
   const custody = await inspectConfirmedPhysicalCustody(pool, doc, user.id);
-  const assignee = isActionableStatus
-    ? await workflow.getWorkflowStepAssigneeRecord(pool, { document: doc, userId: user.id })
-    : null;
-  const allowApprove = workflow.assigneeAllowsAction(assignee, 'approve');
-  const allowForward = workflow.assigneeAllowsAction(assignee, 'forward') && Boolean(nextStep);
-  const mayorOk = !isMayorFinal || (await workflow.isActiveMayor(pool, user.id));
+  const approveAuth = isActionableStatus
+    ? await workflow.authorizeStepWorkflowAction(pool, {
+        user,
+        document: doc,
+        action: 'approve',
+        ignorePhysicalReceiptGate: true,
+        oicActionOverride: 'sign_physical',
+        config,
+      })
+    : {
+        allowed: false,
+        acting_as: null,
+        oic_designation: null,
+        block_code: null,
+        block_message: null,
+      };
+  const forwardAuth =
+    isActionableStatus && Boolean(nextStep)
+      ? await workflow.authorizeStepWorkflowAction(pool, {
+          user,
+          document: doc,
+          action: 'forward',
+          ignorePhysicalReceiptGate: true,
+          oicActionOverride: 'sign_physical',
+          config,
+        })
+      : {
+          allowed: false,
+          acting_as: null,
+          oic_designation: null,
+          block_code: null,
+          block_message: null,
+        };
+
+  const activeOic = approveAuth.oic_designation || forwardAuth.oic_designation || null;
+  const activeOicActions = Array.isArray(activeOic?.allowed_actions)
+    ? activeOic.allowed_actions
+    : [];
+  const canSignPhysicallyOnStep = approveAuth.allowed || forwardAuth.allowed;
+  const allowApprove =
+    approveAuth.allowed && (!activeOic || activeOicActions.includes('approve'));
+  const allowForward =
+    forwardAuth.allowed &&
+    Boolean(nextStep) &&
+    (!activeOic || activeOicActions.includes('forward'));
+  const mayorOk =
+    !isMayorFinal ||
+    (await workflow.isAuthorizedMayorOrOic(pool, {
+      document: doc,
+      userId: user.id,
+      action: 'sign_physical',
+    }));
 
   const physicalAllowedByPolicy =
     fulfillment.available_methods.includes('physical') &&
@@ -599,7 +651,7 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
     isActionableStatus &&
     physicalAllowedByPolicy &&
     custody.has_confirmed_custody &&
-    (allowApprove || allowForward) &&
+    canSignPhysicallyOnStep &&
     (!isMayorFinal || mayorOk);
 
   const canCompleteTransitionAfterPhysical =
@@ -619,6 +671,19 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
     has_confirmed_custody: custody.has_confirmed_custody,
     custody_block_reason: custody.block_reason,
     custody_block_message: custody.block_message,
+    acting_as: approveAuth.acting_as || forwardAuth.acting_as || null,
+    oic_block_code: canSignPhysicallyOnStep ? null : (approveAuth.block_code || forwardAuth.block_code || null),
+    oic_block_message: canSignPhysicallyOnStep ? null : (approveAuth.block_message || forwardAuth.block_message || null),
+    active_oic_designation: activeOic
+      ? {
+          id: activeOic.id,
+          acting_title: activeOic.acting_title,
+          memo_number: activeOic.memo_number,
+          effective_to: activeOic.effective_end_at || activeOic.effective_to || null,
+          primary_user_id: activeOic.primary_user_id,
+          primary_user_name: activeOic.primary_user_name || null,
+        }
+      : null,
     can_record_physical: canRecordPhysical,
     can_record_standalone: canRecordPhysical,
     can_sign_and_approve:
@@ -833,33 +898,72 @@ async function recordPhysicalSignature(
       throw serviceError('VALIDATION', 'Current workflow step configuration was not found.', 400);
     }
 
-    // Current-step assignee authorization (never bypassed by admin role).
-    const assignee = await workflow.getWorkflowStepAssigneeRecord(client, {
-      document: doc,
-      userId: user.id,
-    });
-    const canApproveStep = workflow.assigneeAllowsAction(assignee, 'approve');
-    const canForwardStep = workflow.assigneeAllowsAction(assignee, 'forward');
-    if (!canApproveStep && !canForwardStep) {
-      throw serviceError(
-        'FORBIDDEN',
-        'Only an assigned reviewer for the current workflow step can record a physical signature.',
-        403
-      );
-    }
-    if (workflowAction === 'approve' && !canApproveStep) {
-      throw serviceError(
-        'FORBIDDEN',
-        'You are not authorized to approve this workflow step.',
-        403
-      );
-    }
-    if (workflowAction === 'forward' && !canForwardStep) {
-      throw serviceError(
-        'FORBIDDEN',
-        'You are not authorized to forward this workflow step.',
-        403
-      );
+    // Current-step assignee & step-scoped OIC authorization (never bypassed by admin role).
+    const oic = require('./docutrackerOicDesignationService');
+    let oicDesignation = null;
+    let canApproveStep = false;
+    let canForwardStep = false;
+    let blockMessage =
+      'Only an assigned reviewer or authorized Officer-in-Charge for the current workflow step can record a physical signature.';
+
+    if (workflowAction === 'approve' || workflowAction === 'forward') {
+      const signAuth = await workflow.authorizeStepWorkflowAction(client, {
+        user,
+        document: doc,
+        action: workflowAction,
+        lockForShare: true,
+        oicActionOverride: 'sign_physical',
+        config,
+      });
+      if (!signAuth.allowed) {
+        if (signAuth.block_code === 'physical_receipt_required') {
+          throw serviceError('VALIDATION', signAuth.block_message, 400);
+        }
+        throw serviceError('FORBIDDEN', signAuth.block_message || blockMessage, 403);
+      }
+      oicDesignation = signAuth.oic_designation || null;
+      if (oicDesignation) {
+        const oicActions = Array.isArray(oicDesignation.allowed_actions)
+          ? oicDesignation.allowed_actions
+          : [];
+        if (!oicActions.includes(workflowAction)) {
+          throw serviceError(
+            'FORBIDDEN',
+            `Your OIC designation does not permit '${workflowAction}' on this workflow step.`,
+            403
+          );
+        }
+      }
+      canApproveStep = workflowAction === 'approve';
+      canForwardStep = workflowAction === 'forward';
+    } else {
+      const approveAuth = await workflow.authorizeStepWorkflowAction(client, {
+        user,
+        document: doc,
+        action: 'approve',
+        lockForShare: true,
+        ignorePhysicalReceiptGate: true,
+        oicActionOverride: 'sign_physical',
+        config,
+      });
+      const forwardAuth = approveAuth.allowed
+        ? { allowed: false, oic_designation: null, block_message: null }
+        : await workflow.authorizeStepWorkflowAction(client, {
+            user,
+            document: doc,
+            action: 'forward',
+            lockForShare: true,
+            ignorePhysicalReceiptGate: true,
+            oicActionOverride: 'sign_physical',
+            config,
+          });
+      canApproveStep = approveAuth.allowed === true;
+      canForwardStep = forwardAuth.allowed === true;
+      oicDesignation = approveAuth.oic_designation || forwardAuth.oic_designation || null;
+      if (!canApproveStep && !canForwardStep) {
+        blockMessage = approveAuth.block_message || forwardAuth.block_message || blockMessage;
+        throw serviceError('FORBIDDEN', blockMessage, 403);
+      }
     }
 
     const isMayorFinal = await workflow.isMayorFinalApproval(client, {
@@ -867,11 +971,34 @@ async function recordPhysicalSignature(
       config,
     });
     if (isMayorFinal && !(await workflow.isActiveMayor(client, user.id))) {
-      throw serviceError(
-        'FORBIDDEN',
-        'Only the active Mayor can sign and issue this Memorandum at final approval.',
-        403
-      );
+      const mayorAllowed = await workflow.isAuthorizedMayorOrOic(client, {
+        document: doc,
+        userId: user.id,
+        action: workflowAction === 'approve' ? 'approve' : 'sign_physical',
+        lockForShare: true,
+      });
+      if (!mayorAllowed) {
+        throw serviceError(
+          'FORBIDDEN',
+          'Only the active Mayor or an authorized Officer-in-Charge can sign and issue this Memorandum at final approval.',
+          403
+        );
+      }
+      if (!oicDesignation) {
+        const mayor = await require('./officialSignatoryService')
+          .resolveActiveMayor(client, require('../utils/dateRangeParser').todayInHrmsTimezone())
+          .catch(() => null);
+        if (mayor?.employee_id) {
+          oicDesignation = await oic.findActiveOicDesignationForAction(client, {
+            alternateUserId: user.id,
+            primaryUserIds: [mayor.employee_id],
+            documentType: doc.document_type,
+            signatoryRole: 'memo_approved_by',
+            action: 'sign_physical',
+            lockForShare: true,
+          });
+        }
+      }
     }
 
     const fulfillment = await evaluateStepSignatureFulfillment(client, {
@@ -1006,6 +1133,43 @@ async function recordPhysicalSignature(
     createdSig.evidence_mime_type = uploadedFile?.mimeType || null;
     createdSig.evidence_file_size = uploadedFile?.fileSize ?? null;
 
+    if (oicDesignation && (await oic.hasOicDesignationSchema(client))) {
+      await client.query(
+        `UPDATE docutracker_physical_signatures
+         SET oic_designation_id = $2::uuid,
+             oic_designation_version = $3,
+             on_behalf_of_user_id = $4::uuid,
+             acting_capacity_label = $5,
+             oic_memo_number_snapshot = $6
+         WHERE id = $1::uuid`,
+        [
+          createdSig.id,
+          oicDesignation.id,
+          Number(oicDesignation.version_no || 1),
+          oicDesignation.primary_user_id,
+          oicDesignation.acting_title,
+          oicDesignation.memo_number,
+        ]
+      );
+      createdSig.oic_designation_id = oicDesignation.id;
+      createdSig.oic_designation_version = Number(oicDesignation.version_no || 1);
+      createdSig.on_behalf_of_user_id = oicDesignation.primary_user_id;
+      createdSig.acting_capacity_label = oicDesignation.acting_title;
+      createdSig.oic_memo_number_snapshot = oicDesignation.memo_number;
+      await oic.appendOicEvent(client, {
+        designationId: oicDesignation.id,
+        eventType: 'delegated_action_used',
+        actorId: user.id,
+        remarks: `Recorded physical signature as ${oicDesignation.acting_title} (Memo ${oicDesignation.memo_number})`,
+        metadata: {
+          document_id: documentId,
+          physical_signature_id: createdSig.id,
+          signing_method: 'physical_attestation',
+          workflow_action: workflowAction,
+        },
+      });
+    }
+
     await client.query(
       `INSERT INTO docutracker_document_history
          (document_id, action, actor_id, actor_name, from_step, to_step,
@@ -1027,6 +1191,15 @@ async function recordPhysicalSignature(
           has_evidence: Boolean(evidenceFileId),
           evidence_file_id: evidenceFileId,
           workflow_action: workflowAction,
+          ...(oicDesignation
+            ? {
+                oic_designation_id: oicDesignation.id,
+                oic_designation_version: Number(oicDesignation.version_no || 1),
+                on_behalf_of_user_id: oicDesignation.primary_user_id,
+                acting_capacity_label: oicDesignation.acting_title,
+                oic_memo_number: oicDesignation.memo_number,
+              }
+            : {}),
         }),
       ]
     );

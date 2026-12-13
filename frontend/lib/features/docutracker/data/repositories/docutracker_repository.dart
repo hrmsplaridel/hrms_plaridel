@@ -14,6 +14,8 @@ import 'package:hrms_plaridel/features/docutracker/models/document_notification.
 import 'package:hrms_plaridel/features/docutracker/models/document_release.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_action.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_governance_audit_entry.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_oic_designation.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_enrollment.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_permission.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_effective_access_preview.dart';
@@ -69,17 +71,39 @@ List<DocumentType> docuTrackerManuallyCreatableTypes(
   return types;
 }
 
-class _DocuTrackerRequestException implements Exception {
-  const _DocuTrackerRequestException(this.message);
+class DocuTrackerRequestException implements Exception {
+  const DocuTrackerRequestException(
+    this.message, {
+    this.statusCode,
+    this.code,
+  });
 
   final String message;
+  final int? statusCode;
+  final String? code;
+
+  bool get isForbidden =>
+      statusCode == 403 || (code?.toUpperCase() == 'FORBIDDEN');
 
   @override
   String toString() => message;
 }
 
 Never _throwRequestError(Object error) {
-  throw _DocuTrackerRequestException(_apiErrorMessage(error));
+  int? statusCode;
+  String? code;
+  if (error is DioException) {
+    statusCode = error.response?.statusCode;
+    final data = error.response?.data;
+    if (data is Map && data['code'] is String) {
+      code = data['code'] as String;
+    }
+  }
+  throw DocuTrackerRequestException(
+    _apiErrorMessage(error),
+    statusCode: statusCode,
+    code: code,
+  );
 }
 
 String _isoDate(DateTime value) =>
@@ -698,7 +722,13 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
-  Future<({List<DocumentRoutingRecord> routing, bool? typeRequiresRelease})>
+  Future<
+    ({
+      List<DocumentRoutingRecord> routing,
+      bool? typeRequiresRelease,
+      DocuTrackerViewerOicContext? viewerOicContext,
+    })
+  >
   getDocumentRoutingView(String id) async {
     try {
       final res = await ApiClient.instance.get<Map<String, dynamic>>(
@@ -706,6 +736,12 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
       );
       final routing = res.data?['routing'];
       final document = res.data?['document'];
+      final rawViewerOic = res.data?['viewer_oic_context'];
+      final viewerOicContext = rawViewerOic is Map
+          ? DocuTrackerViewerOicContext.fromJson(
+              Map<String, dynamic>.from(rawViewerOic),
+            )
+          : null;
       bool? typeRequiresRelease;
       if (document is Map && document.containsKey('type_requires_release')) {
         typeRequiresRelease = document['type_requires_release'] == true;
@@ -714,6 +750,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         return (
           routing: const <DocumentRoutingRecord>[],
           typeRequiresRelease: typeRequiresRelease,
+          viewerOicContext: viewerOicContext,
         );
       }
       return (
@@ -725,11 +762,13 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
             )
             .toList(),
         typeRequiresRelease: typeRequiresRelease,
+        viewerOicContext: viewerOicContext,
       );
     } catch (_) {
       return (
         routing: const <DocumentRoutingRecord>[],
         typeRequiresRelease: null,
+        viewerOicContext: null,
       );
     }
   }
@@ -1346,7 +1385,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     } catch (error) {
       debugPrint('DocuTracker activity history failed to load: $error');
       if (error is FormatException) {
-        throw _DocuTrackerRequestException(
+        throw DocuTrackerRequestException(
           error.message.trim().isEmpty
               ? 'Activity history could not be loaded.'
               : error.message.trim(),
@@ -1357,14 +1396,15 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         if (data is Map) {
           final serverError = data['error'];
           if (serverError is String && serverError.trim().isNotEmpty) {
-            throw _DocuTrackerRequestException(serverError.trim());
+            throw DocuTrackerRequestException(serverError.trim());
           }
         }
         final code = error.response?.statusCode;
-        throw _DocuTrackerRequestException(
+        throw DocuTrackerRequestException(
           code == null
               ? 'Activity history could not be loaded.'
               : 'Activity history could not be loaded (HTTP $code).',
+          statusCode: code,
         );
       }
       _throwRequestError(error);
@@ -2099,6 +2139,364 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         .whereType<Map>()
         .map((row) => Map<String, dynamic>.from(row))
         .toList();
+  }
+
+  Future<DocuTrackerSignatureEnrollmentState> getMySignatureEnrollment() async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/signature-enrollment/me',
+      );
+      return DocuTrackerSignatureEnrollmentState.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerSignatureEnrollmentRecord> submitSignatureEnrollment({
+    required Uint8List imageBytes,
+    String mimeType = 'image/png',
+    String sourceType = 'drawn',
+    String? requestReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/signature-enrollment',
+        data: <String, dynamic>{
+          'image_base64': base64Encode(imageBytes),
+          'mime_type': mimeType,
+          'source_type': sourceType,
+          if (requestReason != null && requestReason.trim().isNotEmpty)
+            'request_reason': requestReason.trim(),
+        },
+      );
+      return DocuTrackerSignatureEnrollmentRecord.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerSignatureEnrollmentRecord> revokeMySignatureEnrollment({
+    required String revocationReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/signature-enrollment/revoke',
+        data: <String, dynamic>{'revocation_reason': revocationReason.trim()},
+      );
+      return DocuTrackerSignatureEnrollmentRecord.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<List<DocuTrackerSignatureEnrollmentRecord>>
+  listSignatureVerificationQueue({
+    String status = 'pending_verification',
+  }) async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/signature-enrollment/queue',
+        queryParameters: <String, dynamic>{'status': status},
+      );
+      final items = res.data?['items'];
+      if (items is! List) return const [];
+      return items
+          .whereType<Map>()
+          .map(
+            (m) => DocuTrackerSignatureEnrollmentRecord.fromJson(
+              Map<String, dynamic>.from(m),
+            ),
+          )
+          .toList(growable: false);
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerSignatureEnrollmentRecord> verifySignatureEnrollment({
+    required String enrollmentId,
+    required String verificationMethod,
+    String? verificationRemarks,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/signature-enrollment/${Uri.encodeComponent(enrollmentId)}/verify',
+        data: <String, dynamic>{
+          'verification_method': verificationMethod,
+          if (verificationRemarks != null &&
+              verificationRemarks.trim().isNotEmpty)
+            'verification_remarks': verificationRemarks.trim(),
+        },
+      );
+      return DocuTrackerSignatureEnrollmentRecord.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerSignatureEnrollmentRecord> rejectSignatureEnrollment({
+    required String enrollmentId,
+    required String rejectionReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/signature-enrollment/${Uri.encodeComponent(enrollmentId)}/reject',
+        data: <String, dynamic>{'rejection_reason': rejectionReason.trim()},
+      );
+      return DocuTrackerSignatureEnrollmentRecord.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerSignatureEnrollmentRecord>
+  revokeEmployeeSignatureEnrollment({
+    required String enrollmentId,
+    required String revocationReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/signature-enrollment/${Uri.encodeComponent(enrollmentId)}/revoke',
+        data: <String, dynamic>{'revocation_reason': revocationReason.trim()},
+      );
+      return DocuTrackerSignatureEnrollmentRecord.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<List<DocuTrackerOicWorkflowScope>> listOicWorkflowScopes({
+    bool includeAllVersions = false,
+  }) async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/oic-designations/workflow-scopes',
+        queryParameters: <String, dynamic>{
+          if (includeAllVersions) 'include_all_versions': 'true',
+        },
+      );
+      final raw = res.data?['workflows'];
+      if (raw is! List) return const <DocuTrackerOicWorkflowScope>[];
+      return raw
+          .whereType<Map>()
+          .map(
+            (m) => DocuTrackerOicWorkflowScope.fromJson(
+              Map<String, dynamic>.from(m),
+            ),
+          )
+          .toList(growable: false);
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerWorkflowStepOicStatus> getWorkflowStepOicStatus(
+    String stepId,
+  ) async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/workflow-steps/${Uri.encodeComponent(stepId)}/oic-status',
+      );
+      return DocuTrackerWorkflowStepOicStatus.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerMyOicState> getMyOicState() async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/oic-designations/me',
+      );
+      return DocuTrackerMyOicState.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicListResult> listOicDesignations({
+    String status = 'all',
+    String q = '',
+  }) async {
+    try {
+      final res = await ApiClient.instance.get<Map<String, dynamic>>(
+        '$_base/oic-designations',
+        queryParameters: <String, dynamic>{
+          'status': status,
+          if (q.trim().isNotEmpty) 'q': q.trim(),
+        },
+      );
+      final data = res.data ?? const <String, dynamic>{};
+      final raw = data['items'];
+      final items = raw is List
+          ? raw
+                .whereType<Map>()
+                .map(
+                  (m) => DocuTrackerOicDesignation.fromJson(
+                    Map<String, dynamic>.from(m),
+                  ),
+                )
+                .toList(growable: false)
+          : const <DocuTrackerOicDesignation>[];
+      return DocuTrackerOicListResult(
+        items: items,
+        canManage: data['can_manage'] == true,
+        canVerify: data['can_verify'] == true,
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicDesignation> createOicDesignation({
+    required Map<String, dynamic> payload,
+    List<int>? memoFileBytes,
+    String? memoFileName,
+  }) async {
+    try {
+      Response<Map<String, dynamic>> res;
+      if (memoFileBytes != null && memoFileBytes.isNotEmpty) {
+        final formMap = <String, dynamic>{};
+        for (final entry in payload.entries) {
+          formMap[entry.key] = entry.value is List
+              ? jsonEncode(entry.value)
+              : entry.value;
+        }
+        formMap['file'] = MultipartFile.fromBytes(
+          memoFileBytes,
+          filename: memoFileName ?? 'oic_memorandum.pdf',
+        );
+        res = await ApiClient.instance.dio.post<Map<String, dynamic>>(
+          '$_base/oic-designations',
+          data: FormData.fromMap(formMap),
+        );
+      } else {
+        res = await ApiClient.instance.post<Map<String, dynamic>>(
+          '$_base/oic-designations',
+          data: payload,
+        );
+      }
+      return DocuTrackerOicDesignation.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicMemoExtraction> startOicMemoExtraction({
+    required String memoSource,
+    String? memoDocumentId,
+    List<int>? fileBytes,
+    String? fileName,
+  }) async {
+    try {
+      Response<Map<String, dynamic>> res;
+      if (memoSource == 'uploaded_file' &&
+          fileBytes != null &&
+          fileBytes.isNotEmpty) {
+        res = await ApiClient.instance.dio.post<Map<String, dynamic>>(
+          '$_base/oic-designations/memorandum-extractions',
+          data: FormData.fromMap(<String, dynamic>{
+            'memo_source': 'uploaded_file',
+            'file': MultipartFile.fromBytes(
+              fileBytes,
+              filename: fileName ?? 'oic_memorandum.pdf',
+            ),
+          }),
+        );
+      } else {
+        res = await ApiClient.instance.post<Map<String, dynamic>>(
+          '$_base/oic-designations/memorandum-extractions',
+          data: <String, dynamic>{
+            'memo_source': memoSource,
+            if (memoDocumentId != null && memoDocumentId.trim().isNotEmpty)
+              'memo_document_id': memoDocumentId.trim(),
+          },
+        );
+      }
+      return DocuTrackerOicMemoExtraction.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicDesignation> verifyOicDesignation({
+    required String designationId,
+    String? verificationRemarks,
+    String? authenticityVerificationSource,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/oic-designations/${Uri.encodeComponent(designationId)}/verify',
+        data: <String, dynamic>{
+          if (verificationRemarks != null &&
+              verificationRemarks.trim().isNotEmpty)
+            'verification_remarks': verificationRemarks.trim(),
+          if (authenticityVerificationSource != null &&
+              authenticityVerificationSource.trim().isNotEmpty)
+            'authenticity_verification_source':
+                authenticityVerificationSource.trim(),
+        },
+      );
+      return DocuTrackerOicDesignation.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicDesignation> rejectOicDesignation({
+    required String designationId,
+    required String rejectionReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/oic-designations/${Uri.encodeComponent(designationId)}/reject',
+        data: <String, dynamic>{'rejection_reason': rejectionReason.trim()},
+      );
+      return DocuTrackerOicDesignation.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
+  }
+
+  Future<DocuTrackerOicDesignation> revokeOicDesignation({
+    required String designationId,
+    required String revocationReason,
+  }) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/oic-designations/${Uri.encodeComponent(designationId)}/revoke',
+        data: <String, dynamic>{'revocation_reason': revocationReason.trim()},
+      );
+      return DocuTrackerOicDesignation.fromJson(
+        Map<String, dynamic>.from(res.data ?? const {}),
+      );
+    } catch (e) {
+      _throwRequestError(e);
+    }
   }
 
   Future<List<int>?> getAttachmentBytes(String documentId) async {

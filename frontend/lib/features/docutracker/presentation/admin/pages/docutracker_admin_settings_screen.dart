@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_escalation_config_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_governance_audit_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_official_signatories_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_oic_designations_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_permission_editor_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_signature_verification_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
 /// Sections accessible from the DocuTracker Admin "More" menu.
@@ -26,6 +28,16 @@ enum DocuTrackerAdminSettingsTab {
     label: 'Official signatories',
     icon: Icons.draw_outlined,
     accent: Color(0xFF0F766E),
+  ),
+  signatureVerification(
+    label: 'Signature verification',
+    icon: Icons.verified_user_outlined,
+    accent: Color(0xFF15803D),
+  ),
+  oicDesignations(
+    label: 'OIC designations',
+    icon: Icons.assignment_ind_outlined,
+    accent: Color(0xFF7C3AED),
   );
 
   const DocuTrackerAdminSettingsTab({
@@ -95,6 +107,10 @@ class _DocuTrackerAdminSettingsScreenState
         const DocuTrackerEscalationConfigScreen(embedded: true),
       DocuTrackerAdminSettingsTab.officialSignatories =>
         const DocuTrackerOfficialSignatoriesScreen(embedded: true),
+      DocuTrackerAdminSettingsTab.signatureVerification =>
+        const DocuTrackerSignatureVerificationScreen(embedded: true),
+      DocuTrackerAdminSettingsTab.oicDesignations =>
+        const DocuTrackerOicDesignationsScreen(embedded: true),
     };
   }
 

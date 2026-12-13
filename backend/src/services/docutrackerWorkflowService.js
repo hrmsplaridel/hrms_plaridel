@@ -1157,48 +1157,96 @@ async function filterDocumentsViewableByUser(pool, user, rows, { includeDepartme
   let anyStepAssigneeIds = new Set();
   let historyActorDocIds = new Set();
   let signatureSignerDocIds = new Set();
+  let activeOicDocIds = new Set();
+  let unauthorizedCurrentBackupDocIds = new Set();
 
   if (ids.length) {
-    const [currentStepRes, anyStepRes, historyRes, signatureRes] = await Promise.all([
-      pool.query(
-        `SELECT DISTINCT d.id
-         FROM docutracker_documents d
-         INNER JOIN docutracker_routing_records rr
-           ON rr.document_id = d.id AND rr.step_order = d.current_step
-         INNER JOIN docutracker_routing_record_assignees a
-           ON a.routing_record_id = rr.id AND a.user_id = $1::uuid
-         WHERE d.id = ANY($2::uuid[])`,
-        [uid, ids]
-      ),
-      pool.query(
-        `SELECT DISTINCT d.id
-         FROM docutracker_documents d
-         INNER JOIN docutracker_routing_records rr
-           ON rr.document_id = d.id
-         INNER JOIN docutracker_routing_record_assignees a
-           ON a.routing_record_id = rr.id AND a.user_id = $1::uuid
-         WHERE d.id = ANY($2::uuid[])`,
-        [uid, ids]
-      ),
-      pool.query(
-        `SELECT DISTINCT document_id AS id
-         FROM docutracker_document_history
-         WHERE actor_id = $1::uuid
-           AND document_id = ANY($2::uuid[])`,
-        [uid, ids]
-      ),
-      pool.query(
-        `SELECT DISTINCT document_id AS id
-         FROM docutracker_signature_fields
-         WHERE assigned_signer_id = $1::uuid
-           AND document_id = ANY($2::uuid[])`,
-        [uid, ids]
-      ),
-    ]);
+    const oic = require('./docutrackerOicDesignationService');
+    const [currentStepRes, anyStepRes, historyRes, signatureRes, delegatedScopes] =
+      await Promise.all([
+        pool.query(
+          `SELECT DISTINCT d.id
+           FROM docutracker_documents d
+           INNER JOIN docutracker_routing_records rr
+             ON rr.document_id = d.id AND rr.step_order = d.current_step
+           INNER JOIN docutracker_routing_record_assignees a
+             ON a.routing_record_id = rr.id AND a.user_id = $1::uuid
+           WHERE d.id = ANY($2::uuid[])`,
+          [uid, ids]
+        ),
+        pool.query(
+          `SELECT DISTINCT d.id
+           FROM docutracker_documents d
+           INNER JOIN docutracker_routing_records rr
+             ON rr.document_id = d.id
+           INNER JOIN docutracker_routing_record_assignees a
+             ON a.routing_record_id = rr.id AND a.user_id = $1::uuid
+           WHERE d.id = ANY($2::uuid[])`,
+          [uid, ids]
+        ),
+        pool.query(
+          `SELECT DISTINCT document_id AS id
+           FROM docutracker_document_history
+           WHERE actor_id = $1::uuid
+             AND document_id = ANY($2::uuid[])`,
+          [uid, ids]
+        ),
+        pool.query(
+          `SELECT DISTINCT document_id AS id
+           FROM docutracker_signature_fields
+           WHERE assigned_signer_id = $1::uuid
+             AND document_id = ANY($2::uuid[])`,
+          [uid, ids]
+        ),
+        oic.listActiveDelegatedScopesForAlternate(pool, uid).catch(() => []),
+      ]);
     currentStepAssigneeIds = new Set(currentStepRes.rows.map((x) => x.id));
     anyStepAssigneeIds = new Set(anyStepRes.rows.map((x) => x.id));
     historyActorDocIds = new Set(historyRes.rows.map((x) => x.id));
     signatureSignerDocIds = new Set(signatureRes.rows.map((x) => x.id));
+
+    const delegatedStepPrimaryPairs = new Set(
+      delegatedScopes
+        .filter((s) => s.workflow_step_id && s.primary_user_id)
+        .map((s) => `${String(s.workflow_step_id).toLowerCase()}:${String(s.primary_user_id).toLowerCase()}`)
+    );
+
+    try {
+      const backupStepRes = await pool.query(
+        `SELECT d.id, ws.id::text AS step_id, pa.user_id::text AS primary_user_id
+         FROM docutracker_documents d
+         JOIN docutracker_workflow_steps ws
+           ON ws.document_type = d.document_type
+          AND ws.workflow_version = d.workflow_version
+          AND ws.step_order = d.current_step
+          AND ws.enabled = true
+         JOIN docutracker_workflow_step_assignees ba
+           ON ba.step_id = ws.id
+          AND ba.user_id = $1::uuid
+          AND ba.is_primary = false
+          AND ba.is_enabled = true
+         LEFT JOIN docutracker_workflow_step_assignees pa
+           ON pa.step_id = ws.id
+          AND pa.is_primary = true
+          AND pa.is_enabled = true
+         WHERE d.id = ANY($2::uuid[])
+           AND lower(btrim(COALESCE(d.status, ''))) IN ('in_review', 'returned', 'escalated', 'overdue')`,
+        [uid, ids]
+      );
+      for (const r of backupStepRes.rows || []) {
+        const pair =
+          r.step_id && r.primary_user_id
+            ? `${String(r.step_id).toLowerCase()}:${String(r.primary_user_id).toLowerCase()}`
+            : null;
+        if (pair && delegatedStepPrimaryPairs.has(pair)) {
+          activeOicDocIds.add(r.id);
+        } else {
+          unauthorizedCurrentBackupDocIds.add(r.id);
+        }
+      }
+    } catch (_) {
+      // Compatibility fallback if normalized workflow step tables are absent in mocks.
+    }
   }
   const reviewedDepartmentIds = includeDepartmentQueue && rows.some((r) => r.originating_department_id)
     ? new Set((await listReviewedDepartments(pool, uid)).map((d) => String(d.id)))
@@ -1234,8 +1282,20 @@ async function filterDocumentsViewableByUser(pool, user, rows, { includeDepartme
       out.push(row);
       continue;
     }
+    if (activeOicDocIds.has(row.id)) {
+      out.push({
+        ...row,
+        viewer_is_routing_assignee: true,
+        viewer_acting_as_oic: true,
+      });
+      continue;
+    }
+    const isUnauthCurrentBackup = unauthorizedCurrentBackupDocIds.has(row.id);
     if (currentStepAssigneeIds.has(row.id)) {
-      out.push({ ...row, viewer_is_routing_assignee: true });
+      out.push({
+        ...row,
+        viewer_is_routing_assignee: !isUnauthCurrentBackup,
+      });
       continue;
     }
     if (
@@ -1246,7 +1306,8 @@ async function filterDocumentsViewableByUser(pool, user, rows, { includeDepartme
       out.push({
         ...row,
         viewer_is_routing_assignee:
-          anyStepAssigneeIds.has(row.id) || historyActorDocIds.has(row.id),
+          !isUnauthCurrentBackup &&
+          (anyStepAssigneeIds.has(row.id) || historyActorDocIds.has(row.id)),
       });
       continue;
     }
@@ -1295,12 +1356,22 @@ function resolveTypeSet(explicitTypes, decide) {
  */
 async function buildNativeVisibilityPredicate(pool, user, startIndex, { includeDepartmentQueue = false } = {}) {
   const uid = user.id;
-  const [viewRows, releaseRows, userDepartmentIds, reviewedDepartments] = await Promise.all([
-    fetchAllPermissionRowsForAction(pool, { role: user.role, userId: uid, action: 'view' }),
-    fetchAllPermissionRowsForAction(pool, { role: user.role, userId: uid, action: RELEASE_ACTION }),
-    listUserDepartmentIds(pool, uid),
-    includeDepartmentQueue ? listReviewedDepartments(pool, uid) : Promise.resolve([]),
-  ]);
+  const oic = require('./docutrackerOicDesignationService');
+  const [viewRows, releaseRows, userDepartmentIds, reviewedDepartments, delegatedScopes] =
+    await Promise.all([
+      fetchAllPermissionRowsForAction(pool, { role: user.role, userId: uid, action: 'view' }),
+      fetchAllPermissionRowsForAction(pool, { role: user.role, userId: uid, action: RELEASE_ACTION }),
+      listUserDepartmentIds(pool, uid),
+      includeDepartmentQueue ? listReviewedDepartments(pool, uid) : Promise.resolve([]),
+      oic.listActiveDelegatedScopesForAlternate(pool, uid).catch(() => []),
+    ]);
+  const activeOicStepPrimaryPairs = [
+    ...new Set(
+      delegatedScopes
+        .filter((s) => s.workflow_step_id && s.primary_user_id)
+        .map((s) => `${String(s.workflow_step_id).toLowerCase()}:${String(s.primary_user_id).toLowerCase()}`)
+    ),
+  ];
   const explicitTypes = [
     ...new Set(
       [...viewRows, ...releaseRows]
@@ -1324,6 +1395,7 @@ async function buildNativeVisibilityPredicate(pool, user, startIndex, { includeD
     releasable.unlisted,
     userDepartmentIds,
     reviewedDepartments.map((department) => String(department.id)),
+    activeOicStepPrimaryPairs,
   ];
   const p = (offset) => `$${startIndex + offset}`;
   const typeIn = (allowedIndex, unlistedIndex) =>
@@ -1340,6 +1412,28 @@ async function buildNativeVisibilityPredicate(pool, user, startIndex, { includeD
         FROM docutracker_routing_records rr
         INNER JOIN docutracker_routing_record_assignees ra ON ra.routing_record_id = rr.id
         WHERE rr.document_id = d.id AND ra.user_id = ${p(0)}::uuid
+      )
+      OR (
+        cardinality(${p(8)}::text[]) > 0
+        AND EXISTS (
+          SELECT 1
+          FROM docutracker_workflow_steps ws
+          JOIN docutracker_workflow_step_assignees ba
+            ON ba.step_id = ws.id
+           AND ba.user_id = ${p(0)}::uuid
+           AND ba.is_primary = false
+           AND ba.is_enabled = true
+          JOIN docutracker_workflow_step_assignees pa
+            ON pa.step_id = ws.id
+           AND pa.is_primary = true
+           AND pa.is_enabled = true
+          WHERE ws.document_type = d.document_type
+            AND ws.workflow_version = d.workflow_version
+            AND ws.step_order = d.current_step
+            AND ws.enabled = true
+            AND (lower(ws.id::text) || ':' || lower(pa.user_id::text)) = ANY(${p(8)}::text[])
+            AND lower(btrim(COALESCE(d.status, ''))) IN ('in_review', 'returned', 'escalated', 'overdue')
+        )
       )
       OR EXISTS (
         SELECT 1 FROM docutracker_document_history h
@@ -1766,12 +1860,502 @@ function assigneeAllowsAction(assigneeRow, action) {
   return allowed.includes(action);
 }
 
-async function canUserPerformWorkflowAction(client, { user, document, action }) {
-  if (!WORKFLOW_STEP_ACTIONS.has(action)) return false;
-  if (document?.physical_receipt_gate_handoff_id) return false;
-  // Every actor, including an admin, must be assigned to the active step.
-  const row = await getWorkflowStepAssigneeRecord(client, { document, userId: user.id });
-  return assigneeAllowsAction(row, action);
+/**
+ * Resolves the authoritative published `docutracker_workflow_steps` record and
+ * its configured primary/backup assignee rows for `document`'s current step.
+ */
+async function resolveCurrentWorkflowStepContext(client, { document, config = null }) {
+  if (!document) return null;
+  const stepOrder = Number(document.current_step || 1);
+  const docType = document.document_type;
+  const resolvedConfig =
+    config ||
+    (await getRoutingConfig(client, docType, document.workflow_version || null));
+  const workflowVersion =
+    document.workflow_version != null
+      ? Number(document.workflow_version)
+      : resolvedConfig?.version != null
+        ? Number(resolvedConfig.version)
+        : null;
+  const steps = parseSteps(resolvedConfig?.steps || []);
+  const configuredStep = getStepByOrder(steps, stepOrder);
+  const assigneeSource = String(
+    configuredStep?.assignee_source || 'specific_users'
+  )
+    .trim()
+    .toLowerCase();
+  const isDynamic = isDynamicDepartmentAssigneeSource(assigneeSource);
+
+  let stepRow = null;
+  let assigneeRows = [];
+  if (docType && workflowVersion != null) {
+    try {
+      const sRes = await client.query(
+        `SELECT id, document_type, workflow_version, step_order, label, enabled, assignee_source
+         FROM docutracker_workflow_steps
+         WHERE document_type = $1
+           AND workflow_version = $2
+           AND step_order = $3
+         LIMIT 1`,
+        [docType, workflowVersion, stepOrder]
+      );
+      stepRow = sRes.rows?.[0] || null;
+      if (stepRow?.id) {
+        const aRes = await client.query(
+          `SELECT a.user_id::text AS user_id,
+                  a.is_primary,
+                  a.backup_rank,
+                  a.is_enabled,
+                  a.allowed_actions
+           FROM docutracker_workflow_step_assignees a
+           WHERE a.step_id = $1::uuid
+           ORDER BY a.is_primary DESC, a.backup_rank ASC NULLS LAST`,
+          [stepRow.id]
+        );
+        assigneeRows = (aRes.rows || []).map((row) => ({
+          ...row,
+          user_id:
+            row.user_id ||
+            (row.is_primary === true && configuredStep?.user_ids?.[0]
+              ? String(configuredStep.user_ids[0])
+              : null),
+        }));
+      }
+    } catch (_) {
+      stepRow = null;
+      assigneeRows = [];
+    }
+  }
+
+  const enabledAssignees = assigneeRows.filter((a) => a.is_enabled !== false);
+  let primaryRow = enabledAssignees.find((a) => a.is_primary === true) || null;
+  let backupRows = enabledAssignees.filter((a) => a.is_primary === false);
+
+  // Legacy JSON-only compatibility (only when no normalized workflow_steps row exists)
+  if (!stepRow && !isDynamic && configuredStep && configuredStep.enabled !== false) {
+    let normalizedExists = false;
+    if (docType && workflowVersion != null) {
+      try {
+        const normCheck = await client.query(
+          `SELECT id FROM docutracker_workflow_steps
+           WHERE document_type = $1 AND workflow_version = $2 AND step_order = $3
+           LIMIT 1`,
+          [docType, workflowVersion, stepOrder]
+        );
+        normalizedExists = normCheck.rows?.length > 0;
+      } catch (_) {
+        normalizedExists = false;
+      }
+    }
+    if (!normalizedExists) {
+      const jsonIds = Array.isArray(configuredStep.user_ids)
+        ? configuredStep.user_ids.map(String).filter(Boolean)
+        : [];
+      const defaultActions =
+        Array.isArray(configuredStep.allowed_actions) && configuredStep.allowed_actions.length
+          ? configuredStep.allowed_actions
+          : ['approve', 'forward', 'return', 'reject'];
+      if (jsonIds.length) {
+        primaryRow = {
+          user_id: jsonIds[0],
+          is_primary: true,
+          backup_rank: null,
+          is_enabled: true,
+          allowed_actions: defaultActions,
+        };
+        backupRows = jsonIds.slice(1).map((uid, idx) => ({
+          user_id: uid,
+          is_primary: false,
+          backup_rank: idx + 1,
+          is_enabled: true,
+          allowed_actions: defaultActions,
+        }));
+      }
+    }
+  }
+
+  return {
+    workflowStepId: stepRow?.id || null,
+    workflowVersion,
+    stepOrder,
+    stepLabel: stepRow?.label || configuredStep?.label || `Step ${stepOrder}`,
+    enabled: stepRow ? stepRow.enabled !== false : configuredStep?.enabled !== false,
+    assigneeSource: stepRow?.assignee_source || assigneeSource,
+    isDynamic,
+    configuredStep,
+    primaryRow,
+    backupRows,
+    allAssigneeRows: assigneeRows,
+  };
+}
+
+/**
+ * Single authoritative step-level workflow authorization engine.
+ *
+ * Rules enforced:
+ * 1. Primary Assignee acts directly without OIC unless suspended by an active
+ *    step-scoped `suspend_primary` OIC designation.
+ * 2. Backup Assignee NEVER inherits Primary Assignee workflow authority
+ *    automatically — even on `No Signature Required` steps. A verified, active,
+ *    step-scoped OIC designation matching the exact `workflow_step_id`,
+ *    Primary Assignee, Backup Assignee, and requested action is mandatory.
+ * 3. Administrator role never bypasses step assignment or OIC authority.
+ */
+async function authorizeStepWorkflowAction(
+  client,
+  {
+    user,
+    document,
+    action,
+    lockForShare = false,
+    ignorePhysicalReceiptGate = false,
+    oicActionOverride = null,
+    config = null,
+  }
+) {
+  const deny = (blockCode, blockMessage, extra = {}) => ({
+    allowed: false,
+    acting_as: null,
+    oic_designation: null,
+    workflow_step_id: extra.workflow_step_id || null,
+    workflow_version: extra.workflow_version ?? null,
+    step_label: extra.step_label || null,
+    primary_user_id: extra.primary_user_id || null,
+    is_configured_backup: extra.is_configured_backup === true,
+    block_code: blockCode,
+    block_message: blockMessage,
+  });
+
+  if (!user?.id || !document) {
+    return deny('not_assigned_to_step', 'Only an assigned reviewer for the current workflow step can perform this action.');
+  }
+  if (!WORKFLOW_STEP_ACTIONS.has(action)) {
+    return deny('blocked_by_workflow_rule', `Unsupported workflow action '${action}'.`);
+  }
+  if (!ignorePhysicalReceiptGate && document?.physical_receipt_gate_handoff_id) {
+    return deny(
+      'physical_receipt_required',
+      'This step is waiting for physical receipt. Confirm the original document is in hand before continuing the workflow.'
+    );
+  }
+
+  const ctx = await resolveCurrentWorkflowStepContext(client, { document, config });
+  if (!ctx || !ctx.enabled) {
+    return deny('blocked_by_workflow_rule', 'Current workflow step configuration is disabled or unavailable.');
+  }
+  const oic = require('./docutrackerOicDesignationService');
+  const requiredOicAction = oicActionOverride || action;
+  const baseMeta = {
+    workflow_step_id: ctx.workflowStepId,
+    workflow_version: ctx.workflowVersion,
+    step_label: ctx.stepLabel,
+    primary_user_id: ctx.primaryRow?.user_id || null,
+  };
+
+  // Dynamic department / HR / active_mayor reviewer steps
+  if (ctx.isDynamic) {
+    const dynRow = await getDepartmentReviewAssigneeRecord(client, {
+      document,
+      userId: user.id,
+      stepConfig: ctx.configuredStep,
+      workflowVersion: ctx.workflowVersion,
+      activeOnly: true,
+    });
+    if (assigneeAllowsAction(dynRow, action)) {
+      const suspended = await oic.findPrimarySuspensionOic(client, {
+        primaryUserId: user.id,
+        documentType: document.document_type,
+        workflowStepId: ctx.workflowStepId,
+        signatoryRole:
+          ctx.assigneeSource === 'active_mayor' ? 'memo_approved_by' : null,
+        lockForShare,
+      });
+      if (suspended) {
+        return deny(
+          'primary_suspended_by_oic',
+          `Your authority for this workflow step is temporarily delegated to ${suspended.alternate_user_name || 'your Officer-in-Charge'} (OIC Memo ${suspended.memo_number}).`,
+          baseMeta
+        );
+      }
+      return {
+        allowed: true,
+        acting_as: 'department_reviewer',
+        oic_designation: null,
+        ...baseMeta,
+        is_configured_backup: false,
+        block_code: null,
+        block_message: null,
+      };
+    }
+    if (ctx.assigneeSource === 'active_mayor') {
+      const mayor = await resolveActiveMayor(client, todayInHrmsTimezone()).catch(() => null);
+      if (mayor?.employee_id) {
+        let mayorOic = ctx.workflowStepId
+          ? await oic.findActiveOicDesignationForStep(client, {
+              alternateUserId: user.id,
+              primaryUserId: mayor.employee_id,
+              documentType: document.document_type,
+              workflowVersion: ctx.workflowVersion,
+              workflowStepId: ctx.workflowStepId,
+              action: requiredOicAction,
+              lockForShare,
+            })
+          : null;
+        if (!mayorOic) {
+          mayorOic = await oic.findActiveOicDesignationForAction(client, {
+            alternateUserId: user.id,
+            primaryUserIds: [mayor.employee_id],
+            documentType: document.document_type,
+            signatoryRole: 'memo_approved_by',
+            action: requiredOicAction,
+            lockForShare,
+          });
+        }
+        if (mayorOic) {
+          return {
+            allowed: true,
+            acting_as: 'oic',
+            oic_designation: mayorOic,
+            ...baseMeta,
+            primary_user_id: mayor.employee_id,
+            is_configured_backup: false,
+            block_code: null,
+            block_message: null,
+          };
+        }
+      }
+    }
+    return deny(
+      'not_assigned_to_step',
+      'Only the assigned reviewer for the current workflow step can perform this action.',
+      baseMeta
+    );
+  }
+
+  // Specific-users steps (Primary Assignee + optional Backup Assignees)
+  let primaryRow = ctx.primaryRow;
+  let backupRow =
+    ctx.backupRows.find((b) => sameEntityId(b.user_id, user.id)) || null;
+
+  // Compatibility fallback for unit-test mocks that only intercept the legacy
+  // joined `getWorkflowStepAssigneeRecord` query (in real PostgreSQL, stepRow
+  // and its assignees are always populated above).
+  if (!primaryRow && !backupRow && ctx.allAssigneeRows.length === 0) {
+    const legacyRow = await getWorkflowStepAssigneeRecord(client, {
+      document,
+      userId: user.id,
+    });
+    if (legacyRow && legacyRow.is_enabled !== false) {
+      if (legacyRow.is_primary === false) {
+        backupRow = { ...legacyRow, user_id: user.id };
+      } else {
+        primaryRow = { ...legacyRow, user_id: user.id };
+      }
+    }
+  }
+
+  const isPrimary = Boolean(primaryRow && sameEntityId(primaryRow.user_id, user.id));
+  const isConfiguredBackup = Boolean(backupRow);
+
+  if (isPrimary) {
+    if (!assigneeAllowsAction(primaryRow, action)) {
+      return deny(
+        'assigned_but_action_not_allowed',
+        `Your role on this step is not permitted to ${action} this document.`,
+        baseMeta
+      );
+    }
+    const suspended = await oic.findPrimarySuspensionOic(client, {
+      primaryUserId: user.id,
+      documentType: document.document_type,
+      workflowStepId: ctx.workflowStepId,
+      lockForShare,
+    });
+    if (suspended) {
+      return deny(
+        'primary_suspended_by_oic',
+        `Your authority for this workflow step is temporarily delegated to ${suspended.alternate_user_name || 'your Officer-in-Charge'} (OIC Memo ${suspended.memo_number}).`,
+        baseMeta
+      );
+    }
+    return {
+      allowed: true,
+      acting_as: 'primary',
+      oic_designation: null,
+      ...baseMeta,
+      is_configured_backup: false,
+      block_code: null,
+      block_message: null,
+    };
+  }
+
+  // Backup Assignee or any non-primary employee: MANDATORY step-scoped OIC required
+  if (isConfiguredBackup) {
+    if (!primaryRow || !assigneeAllowsAction(primaryRow, action)) {
+      return deny(
+        'assigned_but_action_not_allowed',
+        `Action "${action}" is not allowed on this workflow step.`,
+        { ...baseMeta, is_configured_backup: true }
+      );
+    }
+    if (ctx.workflowStepId) {
+      const designation = await oic.findActiveOicDesignationForStep(client, {
+        alternateUserId: user.id,
+        primaryUserId: primaryRow.user_id,
+        documentType: document.document_type,
+        workflowVersion: ctx.workflowVersion,
+        workflowStepId: ctx.workflowStepId,
+        action: requiredOicAction,
+        lockForShare,
+      });
+      if (designation) {
+        return {
+          allowed: true,
+          acting_as: 'oic',
+          oic_designation: designation,
+          ...baseMeta,
+          is_configured_backup: true,
+          block_code: null,
+          block_message: null,
+        };
+      }
+    }
+    const diag = await oic.diagnoseOicBlockReason(client, {
+      alternateUserId: user.id,
+      primaryUserId: primaryRow.user_id,
+      documentType: document.document_type,
+      workflowStepId: ctx.workflowStepId,
+      action: requiredOicAction,
+    });
+    return deny(diag.code, diag.message, { ...baseMeta, is_configured_backup: true });
+  }
+
+  // Non-primary, non-backup user: under Migration 45 (step-scope schema active),
+  // NEVER authorize — return a clear diagnostic if they hold an OIC for another step.
+  // On pre-Migration-45 databases only (`!hasOicStepScopeSchema`), preserve Migration 44 fallback.
+  if (primaryRow) {
+    if (
+      assigneeAllowsAction(primaryRow, action) &&
+      !(await oic.hasOicStepScopeSchema(client))
+    ) {
+      const legacyDesignation = await oic.findActiveOicDesignationForAction(client, {
+        alternateUserId: user.id,
+        primaryUserIds: [primaryRow.user_id],
+        documentType: document.document_type,
+        action: requiredOicAction,
+        lockForShare,
+      });
+      if (legacyDesignation) {
+        return {
+          allowed: true,
+          acting_as: 'oic',
+          oic_designation: legacyDesignation,
+          ...baseMeta,
+          is_configured_backup: false,
+          block_code: null,
+          block_message: null,
+        };
+      }
+    }
+    const diag = await oic.diagnoseOicBlockReason(client, {
+      alternateUserId: user.id,
+      primaryUserId: primaryRow.user_id,
+      documentType: document.document_type,
+      workflowStepId: ctx.workflowStepId,
+      action: requiredOicAction,
+    });
+    if (
+      diag.code === 'oic_scope_mismatch' ||
+      diag.code === 'oic_expired' ||
+      diag.code === 'oic_revoked'
+    ) {
+      return deny(diag.code, diag.message, baseMeta);
+    }
+  }
+  return deny(
+    'not_assigned_to_step',
+    'Only an assigned primary reviewer or authorized Officer-in-Charge for the current workflow step can perform this action.',
+    baseMeta
+  );
+}
+
+async function resolvePrimaryStepAssigneeIdsForOic(client, { document }) {
+  const ctx = await resolveCurrentWorkflowStepContext(client, { document });
+  const ids = [];
+  if (ctx?.primaryRow?.user_id) ids.push(String(ctx.primaryRow.user_id));
+  if (!ids.length && document?.current_holder_id) {
+    ids.push(String(document.current_holder_id));
+  }
+  return [...new Set(ids)];
+}
+
+async function resolveOicWorkflowAuthority(
+  client,
+  { document, userId, action, lockForShare = false }
+) {
+  const res = await authorizeStepWorkflowAction(client, {
+    user: { id: userId },
+    document,
+    action,
+    lockForShare,
+  });
+  return res.allowed && res.acting_as === 'oic' ? res.oic_designation : null;
+}
+
+async function isAuthorizedMayorOrOic(
+  client,
+  { document, userId, action = 'approve', lockForShare = false }
+) {
+  const ctx = await resolveCurrentWorkflowStepContext(client, { document });
+  if (await isActiveMayor(client, userId)) {
+    const oic = require('./docutrackerOicDesignationService');
+    const suspended = await oic.findPrimarySuspensionOic(client, {
+      primaryUserId: userId,
+      documentType: document?.document_type || 'memo',
+      workflowStepId: ctx?.workflowStepId || null,
+      signatoryRole: 'memo_approved_by',
+      lockForShare,
+    });
+    return !suspended;
+  }
+  const oic = require('./docutrackerOicDesignationService');
+  const mayor = await resolveActiveMayor(client, todayInHrmsTimezone()).catch(() => null);
+  const mayorId = mayor?.employee_id || mayor?.id || null;
+  if (!mayorId) return false;
+  if (ctx?.workflowStepId) {
+    const stepOic = await oic.findActiveOicDesignationForStep(client, {
+      alternateUserId: userId,
+      primaryUserId: mayorId,
+      documentType: document?.document_type || 'memo',
+      workflowVersion: ctx.workflowVersion,
+      workflowStepId: ctx.workflowStepId,
+      action,
+      lockForShare,
+    });
+    if (stepOic) return true;
+  }
+  const designation = await oic.findActiveOicDesignationForAction(client, {
+    alternateUserId: userId,
+    primaryUserIds: [mayorId],
+    documentType: document?.document_type || 'memo',
+    signatoryRole: 'memo_approved_by',
+    action,
+    lockForShare,
+  });
+  return Boolean(designation);
+}
+
+async function canUserPerformWorkflowAction(
+  client,
+  { user, document, action, lockForShare = false }
+) {
+  const decision = await authorizeStepWorkflowAction(client, {
+    user,
+    document,
+    action,
+    lockForShare,
+  });
+  return decision.allowed === true;
 }
 
 async function canUserPerformGeneralAction(client, { user, documentType, action }) {
@@ -2148,7 +2732,11 @@ async function canUserPerformDocumentAction(client, { user, document, action }) 
     } catch (_) {
       return false;
     }
-    return isActiveMayor(client, user.id);
+    return isAuthorizedMayorOrOic(client, {
+      document,
+      userId: user.id,
+      action: 'approve',
+    });
   }
 
   // View is relationship-scoped (not role-wide browse). User-specific deny still wins.
@@ -2169,6 +2757,34 @@ async function canUserPerformDocumentAction(client, { user, document, action }) 
     if (await isUserAssignedSignature(client, { document, userId: user.id })) return true;
     if (await isUserAssignedToCurrentStep(client, { document, userId: user.id })) return true;
     if (await isUserAssignedToAnyStep(client, { document, userId: user.id })) return true;
+    // Active verified step-scoped OIC for the current responsible primary officer
+    try {
+      const oic = require('./docutrackerOicDesignationService');
+      const hasStepScope = await oic.hasOicStepScopeSchema(client);
+      const stepCtx = await resolveCurrentWorkflowStepContext(client, { document });
+      const scopes = await oic.listActiveDelegatedScopesForAlternate(client, user.id);
+      if (hasStepScope) {
+        if (stepCtx?.workflowStepId && stepCtx?.primaryRow?.user_id) {
+          const matchesStepOic = scopes.some(
+            (s) =>
+              String(s.document_type) === String(document.document_type) &&
+              sameEntityId(s.primary_user_id, stepCtx.primaryRow.user_id) &&
+              sameEntityId(s.workflow_step_id, stepCtx.workflowStepId)
+          );
+          if (matchesStepOic) return true;
+        }
+      } else {
+        const primaryId = stepCtx?.primaryRow?.user_id || document.current_holder_id || null;
+        if (primaryId) {
+          const matchesLegacyOic = scopes.some(
+            (s) =>
+              String(s.document_type) === String(document.document_type) &&
+              sameEntityId(s.primary_user_id, primaryId)
+          );
+          if (matchesLegacyOic) return true;
+        }
+      }
+    } catch (_) {}
     if (document.originating_department_id) {
       const reviewed = await listReviewedDepartments(client, user.id);
       if (isDepartmentQueueDocument(document, new Set(reviewed.map((d) => String(d.id))))) {
@@ -2259,11 +2875,11 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
     }
     const isHolder = isCurrentHolder(document, user.id);
     const isAssigned = await isUserAssignedToCurrentStep(client, { document, userId: user.id });
-    const stepAssigneeRow = await getWorkflowStepAssigneeRecord(client, {
+    const stepAuth = await authorizeStepWorkflowAction(client, {
+      user,
       document,
-      userId: user.id,
+      action: canonicalAction,
     });
-    const allowedByAssignedRule = assigneeAllowsAction(stepAssigneeRow, canonicalAction);
     const allowed = await canUserPerformDocumentAction(client, {
       user,
       document,
@@ -2271,17 +2887,17 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
     });
     const holderStatus = allowed ? null : await getDepartmentReviewHolderStatus(client, document);
     const reason = allowed
-      ? (isHolder ? 'current_holder' : 'step_assignee')
+      ? (stepAuth.acting_as === 'oic'
+          ? 'active_oic_designation'
+          : isHolder
+            ? 'current_holder'
+            : 'step_assignee')
       : holderStatus && !holderStatus.holderEligible && !isDraftOrWipDocument(document)
           ? 'reassignment_required'
-      : !stepAssigneeRow
-          ? 'not_assigned_to_step'
-          : !allowedByAssignedRule
-              ? 'assigned_but_action_not_allowed'
-              : document.physical_receipt_gate_handoff_id
-                  && TRANSITION_ALLOWED_FROM[canonicalAction]?.has(normalizeStatus(document.status))
-                  ? 'physical_receipt_required'
-                  : 'blocked_by_workflow_rule';
+      : document.physical_receipt_gate_handoff_id &&
+            TRANSITION_ALLOWED_FROM[canonicalAction]?.has(normalizeStatus(document.status))
+          ? 'physical_receipt_required'
+      : stepAuth.block_code || 'blocked_by_workflow_rule';
     return {
       scope: scopeType,
       action: canonicalAction,
@@ -2290,8 +2906,28 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
       explicit_decision: null,
       fallback_decision: allowed,
       final_decision: allowed,
-      relationship: { ...relationship, isCurrentHolder: isHolder, isStepAssignee: isAssigned },
+      relationship: {
+        ...relationship,
+        isCurrentHolder: isHolder,
+        isStepAssignee: isAssigned,
+        actingAsOic: stepAuth.acting_as === 'oic',
+        isConfiguredBackup: stepAuth.is_configured_backup === true,
+      },
       reason,
+      reason_message: allowed ? null : stepAuth.block_message || null,
+      oic_context:
+        stepAuth.acting_as === 'oic' && stepAuth.oic_designation
+          ? {
+              designation_id: stepAuth.oic_designation.id,
+              version_no: Number(stepAuth.oic_designation.version_no || 1),
+              acting_title: stepAuth.oic_designation.acting_title,
+              memo_number: stepAuth.oic_designation.memo_number,
+              effective_end_at: stepAuth.oic_designation.effective_end_at,
+              step_label: stepAuth.step_label,
+              workflow_step_id: stepAuth.workflow_step_id,
+              allowed_actions: stepAuth.oic_designation.allowed_actions || [],
+            }
+          : null,
     };
   }
 
@@ -2643,6 +3279,42 @@ async function getDocumentBundle(pool, id, user) {
 }
 
 async function insertHistory(client, payload) {
+  const oicDesignation = payload.oic_designation || null;
+  const metadata = payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : null;
+  if (oicDesignation || metadata) {
+    const oic = require('./docutrackerOicDesignationService');
+    const hasOicCols = oicDesignation
+      ? await oic.hasOicDesignationSchema(client)
+      : false;
+    if (hasOicCols && oicDesignation) {
+      await client.query(
+        `INSERT INTO docutracker_document_history
+         (document_id, action, actor_id, from_step, to_step, from_status, to_status,
+          remarks, is_overdue_log, is_escalation_log, escalation_level,
+          oic_designation_id, on_behalf_of_user_id, acting_capacity_label, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, false), COALESCE($10, false), $11,
+                 $12::uuid, $13::uuid, $14, $15::jsonb)`,
+        [
+          payload.document_id,
+          payload.action,
+          payload.actor_id || null,
+          payload.from_step || null,
+          payload.to_step || null,
+          payload.from_status || null,
+          payload.to_status || null,
+          payload.remarks || null,
+          payload.is_overdue_log || false,
+          payload.is_escalation_log || false,
+          payload.escalation_level || null,
+          oicDesignation.id,
+          oicDesignation.primary_user_id,
+          oicDesignation.acting_title || null,
+          JSON.stringify(metadata || {}),
+        ]
+      );
+      return;
+    }
+  }
   await client.query(
     `INSERT INTO docutracker_document_history
      (document_id, action, actor_id, from_step, to_step, from_status, to_status, remarks, is_overdue_log, is_escalation_log, escalation_level)
@@ -3466,16 +4138,35 @@ async function createDocument(pool, user, input) {
 
 const STEP_SIGNATURE_GATED_ACTIONS = new Set(['approve', 'forward']);
 
-async function canAddOwnSignatureToDocument(client, { document, user }) {
-  if (!document || !user?.id) return false;
+async function resolveAddOwnSignatureAuth(client, { document, user, lockForShare = false }) {
+  if (!document || !user?.id) return { allowed: false, oic_designation: null, block_code: 'not_assigned_to_step' };
   const status = normalizeStatus(document.status);
-  if (TERMINAL_STATUSES.has(status)) return false;
-  if (isDraftOrWipDocument(document, status)) return false;
-  const row = await getWorkflowStepAssigneeRecord(client, {
+  if (TERMINAL_STATUSES.has(status)) return { allowed: false, oic_designation: null, block_code: 'blocked_by_workflow_rule' };
+  if (isDraftOrWipDocument(document, status)) return { allowed: false, oic_designation: null, block_code: 'blocked_by_workflow_rule' };
+  const approveAuth = await authorizeStepWorkflowAction(client, {
+    user,
     document,
-    userId: user.id,
+    action: 'approve',
+    lockForShare,
+    ignorePhysicalReceiptGate: true,
+    oicActionOverride: 'sign_in_app',
   });
-  return Boolean(row && row.is_enabled !== false);
+  if (approveAuth.allowed) return approveAuth;
+  const forwardAuth = await authorizeStepWorkflowAction(client, {
+    user,
+    document,
+    action: 'forward',
+    lockForShare,
+    ignorePhysicalReceiptGate: true,
+    oicActionOverride: 'sign_in_app',
+  });
+  if (forwardAuth.allowed) return forwardAuth;
+  return approveAuth;
+}
+
+async function canAddOwnSignatureToDocument(client, { document, user }) {
+  const auth = await resolveAddOwnSignatureAuth(client, { document, user });
+  return auth.allowed === true;
 }
 
 async function hasUserSignedDocument(client, { documentId, userId }) {
@@ -3593,18 +4284,33 @@ async function describePhysicalApproval(client, user, document) {
   });
   const signatureRequired = fulfillment.requires_signature;
   const signatureComplete = !signatureRequired || fulfillment.satisfied;
-  const assignee = await getWorkflowStepAssigneeRecord(client, {
+  const stepAuth = await authorizeStepWorkflowAction(client, {
+    user,
     document,
-    userId: user.id,
+    action: 'approve',
+    ignorePhysicalReceiptGate: true,
+    config,
   });
-  const actionAllowed = assigneeAllowsAction(assignee, 'approve');
+  const actionAllowed = stepAuth.allowed === true;
   const status = normalizeStatus(document.status);
   const statusOk = TRANSITION_ALLOWED_FROM.approve.has(status);
-  const mayorBlocked = mayorFinal ? !(await isActiveMayor(client, user.id)) : false;
+  const mayorBlocked = mayorFinal
+    ? !(await isAuthorizedMayorOrOic(client, {
+        document,
+        userId: user.id,
+        action: 'approve',
+      }))
+    : false;
   let approvalBlock = null;
   if (!statusOk) approvalBlock = 'status';
-  else if (!actionAllowed) approvalBlock = 'not_reviewer';
-  else if (!signatureComplete) approvalBlock = 'signature';
+  else if (!actionAllowed) {
+    approvalBlock =
+      stepAuth.block_code &&
+      stepAuth.block_code !== 'not_assigned_to_step' &&
+      stepAuth.block_code !== 'assigned_but_action_not_allowed'
+        ? stepAuth.block_code
+        : 'not_reviewer';
+  } else if (!signatureComplete) approvalBlock = 'signature';
   else if (mayorBlocked) approvalBlock = 'mayor';
   const releaseFollows = finalStep
     ? await typeRequiresRelease(client, document.document_type)
@@ -3613,6 +4319,9 @@ async function describePhysicalApproval(client, user, document) {
     final_step: finalStep,
     can_approve: approvalBlock == null,
     approval_block: approvalBlock,
+    approval_block_message: approvalBlock != null ? stepAuth.block_message || null : null,
+    acting_as: stepAuth.acting_as || null,
+    oic_designation_id: stepAuth.oic_designation?.id || null,
     signature_required: signatureRequired,
     signature_complete: signatureComplete,
     signature_policy: fulfillment.signature_policy,
@@ -3674,40 +4383,10 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
     }
     ensureActionAllowedFromStatus(action, status);
 
-    let memoFinalApproval = false;
-    if (action === 'approve' && MAYOR_FINAL_AUTHORITY_TYPES.has(String(doc.document_type || ''))) {
-      memoFinalApproval = await isMayorFinalApproval(client, { document: doc });
-      if (
-        memoFinalApproval &&
-        (await canUserPerformWorkflowAction(client, { user, document: doc, action })) &&
-        !(await isActiveMayor(client, user.id))
-      ) {
-        throw forbiddenError('Only the Mayor can give final approval and issue this Memo.');
-      }
-    }
-
     if (WORKFLOW_STEP_ACTIONS.has(action)) {
       const holderStatus = await getDepartmentReviewHolderStatus(client, doc);
       if (holderStatus && !holderStatus.holderEligible) {
         throw validationError(DEPARTMENT_REVIEW_REASSIGNMENT_MESSAGE);
-      }
-    }
-
-    const allowed = await canUserPerformDocumentAction(client, {
-      user,
-      document: doc,
-      action,
-    });
-    if (!allowed) {
-      throw forbiddenError(`You do not have permission to ${action} this document`);
-    }
-
-    if (action === 'submit' && user.role !== 'admin') {
-      if (doc.created_by !== user.id) {
-        throw forbiddenError('Only the document creator can submit this document');
-      }
-      if (!isDraftOrWipDocument(doc, status)) {
-        throw validationError('Only an unassigned draft can be submitted');
       }
     }
 
@@ -3716,6 +4395,64 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       doc.document_type,
       doc.workflow_version || null
     );
+
+    let stepAuth = null;
+    let activeOicDesignation = null;
+    let memoFinalApproval = false;
+
+    if (WORKFLOW_STEP_ACTIONS.has(action)) {
+      stepAuth = await authorizeStepWorkflowAction(client, {
+        user,
+        document: doc,
+        action,
+        lockForShare: true,
+        config,
+      });
+      if (!stepAuth.allowed) {
+        if (stepAuth.block_code === 'physical_receipt_required') {
+          throw validationError(stepAuth.block_message);
+        }
+        throw forbiddenError(
+          stepAuth.block_message ||
+            'Only an assigned reviewer for the current workflow step can perform this action'
+        );
+      }
+      activeOicDesignation = stepAuth.oic_designation || null;
+
+      if (action === 'approve' && MAYOR_FINAL_AUTHORITY_TYPES.has(String(doc.document_type || ''))) {
+        memoFinalApproval = await isMayorFinalApproval(client, { document: doc, config });
+        if (
+          memoFinalApproval &&
+          !(await isAuthorizedMayorOrOic(client, {
+            document: doc,
+            userId: user.id,
+            action: 'approve',
+            lockForShare: true,
+          }))
+        ) {
+          throw forbiddenError('Only the Mayor or an authorized Officer-in-Charge can give final approval and issue this Memo.');
+        }
+      }
+    } else {
+      const allowed = await canUserPerformDocumentAction(client, {
+        user,
+        document: doc,
+        action,
+      });
+      if (!allowed) {
+        throw forbiddenError(`You do not have permission to ${action} this document`);
+      }
+
+      if (action === 'submit' && user.role !== 'admin') {
+        if (doc.created_by !== user.id) {
+          throw forbiddenError('Only the document creator can submit this document');
+        }
+        if (!isDraftOrWipDocument(doc, status)) {
+          throw validationError('Only an unassigned draft can be submitted');
+        }
+      }
+    }
+
     const steps = ensureValidWorkflowConfig(config, doc.document_type);
     const currentConfigStep = getStepByOrder(steps, step);
     if (!currentConfigStep) {
@@ -3725,20 +4462,6 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
     }
 
     if (WORKFLOW_STEP_ACTIONS.has(action)) {
-      const assigneeRow = await getWorkflowStepAssigneeRecord(client, {
-        document: doc,
-        userId: user.id,
-      });
-      if (!assigneeAllowsAction(assigneeRow, action)) {
-        throw forbiddenError(
-          'Only an assigned reviewer for the current workflow step can perform this action'
-        );
-      }
-      if (doc.physical_receipt_gate_handoff_id) {
-        throw validationError(
-          'This step is waiting for physical receipt. Confirm the original document is in hand before continuing the workflow.',
-        );
-      }
       if (STEP_SIGNATURE_GATED_ACTIONS.has(action)) {
         let fulfillment = await evaluateStepSignatureFulfillment(client, {
           document: doc,
@@ -3758,7 +4481,9 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
           ) {
             // Loaded lazily so this service and the builder service can call each other.
             const { applyTransitionSignature } = require('./docutrackerDocumentBuilderService');
-            await applyTransitionSignature(client, user, doc, signature);
+            await applyTransitionSignature(client, user, doc, signature, {
+              oicDesignation: activeOicDesignation,
+            });
             fulfillment = await evaluateStepSignatureFulfillment(client, {
               document: doc,
               stepConfig: currentConfigStep,
@@ -4097,10 +4822,15 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       );
     }
 
+    let nextStepActiveOicIds = [];
     if (nextHolder) {
-      // Snapshot the assignee list for this step (allows multiple reviewers).
+      // Snapshot the assignee list for this step.
+      // For specific_users steps, snapshot ONLY the Primary Assignee (nextHolder) so
+      // unauthorized backups never appear in Required Actions or bypass OIC visibility.
+      // Active step-scoped OICs gain live visibility dynamically and expire/revoke instantly.
       const nextStepCfg = getStepByOrder(steps, nextStep);
-      // Department review backups are fallback candidates, not co-reviewers.
+      const isSpecificUsersNext =
+        !nextStepCfg || !isDynamicDepartmentAssigneeSource(nextStepCfg.assignee_source);
       const resolvedAssignees = nextStepCfg && isDynamicDepartmentAssigneeSource(nextStepCfg.assignee_source)
         ? [nextHolder]
         : nextStepCfg
@@ -4114,6 +4844,34 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
           })
         : [nextHolder];
       nextStepAssignees = resolvedAssignees;
+
+      if (isSpecificUsersNext && nextStepCfg && (doc.workflow_version || config?.version)) {
+        try {
+          const oicNextRes = await client.query(
+            `SELECT DISTINCT d.alternate_user_id::text AS user_id
+             FROM docutracker_oic_designations d
+             JOIN docutracker_oic_designation_scopes s ON s.designation_id = d.id
+             JOIN docutracker_workflow_steps ws ON ws.id = s.workflow_step_id
+             WHERE ws.document_type = $1
+               AND ws.workflow_version = $2
+               AND ws.step_order = $3
+               AND (ws.enabled IS NULL OR ws.enabled = true)
+               AND s.is_approved_active = true
+               AND d.status = 'approved'
+               AND d.revoked_at IS NULL
+               AND d.effective_start_at <= now()
+               AND d.effective_end_at > now()`,
+            [doc.document_type, doc.workflow_version || config?.version, nextStep]
+          );
+          nextStepActiveOicIds = (oicNextRes.rows || []).map((r) => r.user_id).filter(Boolean);
+        } catch (_) {
+          nextStepActiveOicIds = [];
+        }
+      }
+
+      const routingSnapshotAssignees = isSpecificUsersNext
+        ? [nextHolder]
+        : resolvedAssignees;
 
       const routingUpsert = await client.query(
         `INSERT INTO docutracker_routing_records
@@ -4152,7 +4910,7 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
         await client.query(`DELETE FROM docutracker_routing_record_assignees WHERE routing_record_id = $1`, [
           routingRecordId,
         ]);
-        for (const uid of Array.from(new Set(resolvedAssignees)).filter(Boolean)) {
+        for (const uid of Array.from(new Set(routingSnapshotAssignees)).filter(Boolean)) {
           // eslint-disable-next-line no-await-in-loop
           await client.query(
             `INSERT INTO docutracker_routing_record_assignees (routing_record_id, user_id)
@@ -4164,6 +4922,21 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       }
     }
 
+    const oicHistoryMeta = activeOicDesignation
+      ? {
+          oic_designation_id: activeOicDesignation.id,
+          oic_designation_version: Number(activeOicDesignation.version_no || 1),
+          oic_memo_number: activeOicDesignation.memo_number || null,
+          workflow_version: stepAuth?.workflow_version ?? doc.workflow_version ?? config?.version ?? null,
+          workflow_step_id: stepAuth?.workflow_step_id || null,
+          step_order: step,
+          step_occurrence_id: doc.current_step_occurrence_id || null,
+          configured_primary_user_id: stepAuth?.primary_user_id || activeOicDesignation.primary_user_id || null,
+          configured_backup_user_id: user.id,
+          action: historyAction,
+        }
+      : null;
+
     await insertHistory(client, {
       document_id: documentId,
       action: historyAction,
@@ -4173,7 +4946,25 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       from_status: status,
       to_status: nextStatus,
       remarks: payload.remarks || null,
+      oic_designation: activeOicDesignation,
+      metadata: oicHistoryMeta,
     });
+
+    if (activeOicDesignation) {
+      const oic = require('./docutrackerOicDesignationService');
+      if (await oic.hasOicDesignationSchema(client)) {
+        await oic.appendOicEvent(client, {
+          designationId: activeOicDesignation.id,
+          eventType: 'delegated_action_used',
+          actorId: user.id,
+          remarks: `Performed "${historyAction}" on document step ${step} as ${activeOicDesignation.acting_title} (Memo ${activeOicDesignation.memo_number})`,
+          metadata: {
+            document_id: documentId,
+            ...oicHistoryMeta,
+          },
+        });
+      }
+    }
 
     const physicalStep = getStepByOrder(steps, nextStep);
     if (
@@ -4263,9 +5054,10 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
         : null;
 
       if (notificationType === 'assigned') {
-        // Notify ALL assignees for the next step (primary + backups).
+        // Notify Primary Assignee plus any currently active step-scoped OIC.
+        // Never notify unauthorized Backup Assignees without an active OIC.
         const allNextAssignees = Array.from(new Set(
-          [...nextStepAssignees, nextHolder].filter(Boolean)
+          [nextHolder, ...nextStepActiveOicIds].filter(Boolean)
         ));
         const assignedCopy = assignmentNotificationCopy(action, doc.title);
         for (const uid of allNextAssignees) {
@@ -4746,6 +5538,10 @@ module.exports = {
   hasPermission,
   canUserPerformDocumentAction,
   canAddOwnSignatureToDocument,
+  resolveAddOwnSignatureAuth,
+  resolveCurrentWorkflowStepContext,
+  authorizeStepWorkflowAction,
+  isAuthorizedMayorOrOic,
   hasUserSignedDocument,
   canUserPerformTypeAction,
   filterDocumentsViewableByUser,

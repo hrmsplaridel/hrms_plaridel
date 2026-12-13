@@ -51,15 +51,12 @@ String docuTrackerMemoSignatoryConfigurationMessage(
       noted.employeeId.isNotEmpty &&
       noted.employeeId == approved.employeeId;
   if (sameAccount) {
-    return 'Noted by and Approved by are the same account. New memorandums '
-        'keep automatic signatories until those assignments are different people.';
+    return 'Noted by and Approved by use the same account. Assign different people.';
   }
   if (missing.isNotEmpty) {
-    return 'New memorandums keep automatic signatories until every '
-        'Memorandum assignment is configured. Missing: ${missing.join(', ')}.';
+    return 'Using automatic signers until all roles are set. Missing: ${missing.join(', ')}.';
   }
-  return 'New memorandums use the configured Prepared by, Noted by, and '
-      'Approved by officials. Existing documents stay unchanged.';
+  return 'New memorandums use the configured signers. Existing documents stay unchanged.';
 }
 
 class DocuTrackerMemorandumSignatorySection extends StatelessWidget {
@@ -104,20 +101,18 @@ class DocuTrackerMemorandumSignatorySection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('Memorandum', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Text(
           docuTrackerMemoSignatoryConfigurationMessage(periods),
-          style: theme.textTheme.bodyMedium,
+          style: theme.textTheme.bodySmall,
         ),
         if (usesAutomatic) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           Text(
             unavailable
-                ? 'Automatic signatories could not be loaded. Opening this '
-                      'screen does not save a configuration.'
-                : 'Automatic names are resolved for new memorandums. They are '
-                      'not saved Official Signatories.',
-            style: theme.textTheme.bodyMedium,
+                ? 'Automatic signers could not be loaded.'
+                : 'Auto-detected names are not saved Official Signatories.',
+            style: theme.textTheme.bodySmall,
           ),
         ],
         const SizedBox(height: 16),
@@ -391,7 +386,7 @@ class _DocuTrackerOfficialSignatoriesScreenState
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Configure default memo signers and automatic signatory resolution.',
+                              'Default signers for new memorandums.',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
@@ -469,9 +464,7 @@ class _DocuTrackerOfficialSignatoriesScreenState
                     leading: Icon(Icons.info_outline),
                     title: Text('Leave credit certification (7.A)'),
                     subtitle: Text(
-                      'Uses the primary Final HR Review assignment in Approvals & '
-                      'Signatories. The signature appears only when that reviewer '
-                      'personally signs the request.',
+                      'Uses the Final HR Review assignment; signs when that reviewer approves.',
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -594,10 +587,8 @@ class _BackfillHintCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Forms saved before auto-assign may still have empty e-sign '
-                  'slots. Re-resolve fills only empty automatic slots '
-                  '(creator, HRMDO, department head, mayor).',
-                  style: theme.textTheme.bodyMedium?.copyWith(
+                  'Fill empty automatic e-sign slots on older forms.',
+                  style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
@@ -836,8 +827,7 @@ class _MemorandumResolutionStatus extends StatelessWidget {
           if (usesAutomatic) ...[
             const SizedBox(height: 4),
             Text(
-              'Saved configuration. New memorandums still use automatic '
-              'signatories until every role is valid.',
+              'Saved — still use automatic until all roles are set.',
               style: theme.textTheme.bodySmall,
             ),
           ],

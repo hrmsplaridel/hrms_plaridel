@@ -1,16 +1,41 @@
+const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const { encryptSignature, decodeAssetRow } = require('./signatureSecurity');
 const { recordSignatureEvidence, protectSignatureRows } = require('./signatureIntegrity');
+const { requireSigningAuthorization } = require('./signatureAuthorization');
+const {
+  resolveActiveEnrollmentForSigning,
+  appendEnrollmentEvent,
+} = require('./docutrackerSignatureEnrollmentService');
+const {
+  buildDocuTrackerSigningBinding,
+  hasOicDesignationSchema,
+  hasOicStepScopeSchema,
+  findActiveOicDesignationForStep,
+  findActiveOicDesignationForAction,
+  findPrimarySuspensionOic,
+  appendOicEvent,
+} = require('./docutrackerOicDesignationService');
 const { assertMemoSignatoryAccountsDistinct } = require('./officialSignatoryService');
 const {
   canUserPerformDocumentAction,
   canAddOwnSignatureToDocument,
+  resolveAddOwnSignatureAuth,
+  resolveCurrentWorkflowStepContext,
   hasUserSignedDocument,
+  nativeDocumentContentIsLocked,
   nativeDocumentContentLockMessage,
   getRoutingConfig,
   ensureValidWorkflowConfig,
   resolveStepAssignees,
 } = require('./docutrackerWorkflowService');
+
+function computeContentDigest(pages, revision) {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ revision: Number(revision || 0), pages: pages || [] }))
+    .digest('hex');
+}
 
 const MAX_PAGES = 50;
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024;
@@ -22,6 +47,20 @@ function serviceError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+function signatoryRoleForFieldLabel(documentType, label) {
+  const dt = String(documentType || '').trim();
+  const lbl = String(label || '').trim().toLowerCase();
+  if (dt === 'memo') {
+    if (lbl === 'prepared by') return 'memo_prepared_by';
+    if (lbl === 'noted by') return 'memo_noted_by';
+    if (lbl === 'approved by') return 'memo_approved_by';
+  } else if (dt === 'purchaseRequest') {
+    if (lbl === 'requested by') return 'pr_requested_by';
+    if (lbl === 'approved by') return 'pr_approved_by';
+  }
+  return null;
 }
 
 function validationError(message) {
@@ -404,10 +443,60 @@ async function serializeBuilder(client, document, user) {
     (await canAddOwnSignatureToDocument(client, { document, user }));
   const checkedFields = await protectSignatureRows(client, {scope:'native_document',recordId:document.id},
     fieldsResult.rows.map(field=>decodeAssetRow(field)));
-  const signatureFields = checkedFields.map((field) => ({
-    ...field,
-    can_sign: String(field.assigned_signer_id) === String(user.id),
-  }));
+  const stepCtx = await resolveCurrentWorkflowStepContext(client, { document }).catch(() => null);
+  const signatureFields = await Promise.all(
+    checkedFields.map(async (field) => {
+      const isDirectSigner = String(field.assigned_signer_id) === String(user.id);
+      const role = signatoryRoleForFieldLabel(document.document_type, field.label);
+      if (isDirectSigner) {
+        const suspended = await findPrimarySuspensionOic(client, {
+          primaryUserId: user.id,
+          documentType: document.document_type,
+          workflowStepId: stepCtx?.workflowStepId || null,
+          signatoryRole: role,
+        }).catch(() => null);
+        return {
+          ...field,
+          can_sign: !suspended,
+          can_sign_as_oic: false,
+        };
+      }
+      let oicMatch = null;
+      if (field.assigned_signer_id) {
+        if (
+          stepCtx?.workflowStepId &&
+          stepCtx?.primaryRow?.user_id &&
+          String(field.assigned_signer_id) === String(stepCtx.primaryRow.user_id)
+        ) {
+          oicMatch = await findActiveOicDesignationForStep(client, {
+            alternateUserId: user.id,
+            primaryUserId: field.assigned_signer_id,
+            documentType: document.document_type,
+            workflowVersion: stepCtx.workflowVersion,
+            workflowStepId: stepCtx.workflowStepId,
+            action: 'sign_in_app',
+          }).catch(() => null);
+        }
+        if (!oicMatch && role) {
+          oicMatch = await findActiveOicDesignationForAction(client, {
+            alternateUserId: user.id,
+            primaryUserIds: [field.assigned_signer_id],
+            documentType: document.document_type,
+            signatoryRole: role,
+            action: 'sign_in_app',
+          }).catch(() => null);
+        }
+      }
+      return {
+        ...field,
+        can_sign: Boolean(oicMatch),
+        can_sign_as_oic: Boolean(oicMatch),
+        active_oic_designation_id: oicMatch?.id || null,
+        active_oic_acting_title: oicMatch?.acting_title || null,
+        active_oic_memo_number: oicMatch?.memo_number || null,
+      };
+    })
+  );
   return {
     document_id: document.id,
     current_user_id: user.id,
@@ -677,10 +766,74 @@ async function signDocumentField(pool, user, documentId, fieldId, input) {
     );
     const field = fieldResult.rows[0];
     if (!field) throw notFoundError('Signature field not found');
+    const stepCtx = await resolveCurrentWorkflowStepContext(client, { document }).catch(() => null);
+    let oicDesignation = null;
+    const signatoryRole = signatoryRoleForFieldLabel(
+      document.document_type,
+      field.label
+    );
     if (String(field.assigned_signer_id) !== String(user.id)) {
-      throw forbiddenError('Only the assigned signer can sign this field');
+      if (
+        stepCtx?.workflowStepId &&
+        stepCtx?.primaryRow?.user_id &&
+        String(field.assigned_signer_id) === String(stepCtx.primaryRow.user_id)
+      ) {
+        oicDesignation = await findActiveOicDesignationForStep(client, {
+          alternateUserId: user.id,
+          primaryUserId: field.assigned_signer_id,
+          documentType: document.document_type,
+          workflowVersion: stepCtx.workflowVersion,
+          workflowStepId: stepCtx.workflowStepId,
+          action: 'sign_in_app',
+          lockForShare: true,
+        });
+      }
+      if (!oicDesignation && (signatoryRole || !(await hasOicStepScopeSchema(client)))) {
+        oicDesignation = await findActiveOicDesignationForAction(client, {
+          alternateUserId: user.id,
+          primaryUserIds: field.assigned_signer_id ? [field.assigned_signer_id] : [],
+          documentType: document.document_type,
+          signatoryRole,
+          action: 'sign_in_app',
+          lockForShare: true,
+        });
+      }
+      if (!oicDesignation) {
+        throw forbiddenError(
+          'Only the assigned signer or an authorized Officer-in-Charge can sign this field'
+        );
+      }
+    } else {
+      const suspended = await findPrimarySuspensionOic(client, {
+        primaryUserId: user.id,
+        documentType: document.document_type,
+        workflowStepId: stepCtx?.workflowStepId || null,
+        signatoryRole,
+        lockForShare: true,
+      });
+      if (suspended) {
+        throw forbiddenError(
+          `Your signing authority is temporarily delegated to ${suspended.alternate_user_name || 'your Officer-in-Charge'} (OIC Memo ${suspended.memo_number}).`
+        );
+      }
     }
-    await signLockedField(client, user, documentId, field, input);
+    let contentDigest = null;
+    if (oicDesignation) {
+      const contentDigestRes = await client.query(
+        `SELECT pages, revision FROM docutracker_document_contents WHERE document_id = $1`,
+        [documentId]
+      );
+      contentDigest = computeContentDigest(
+        contentDigestRes.rows[0]?.pages,
+        contentDigestRes.rows[0]?.revision
+      );
+    }
+    await signLockedField(client, user, documentId, field, input, {
+      allowReplacement: !nativeDocumentContentIsLocked(document),
+      oicDesignation,
+      document,
+      contentDigest,
+    });
     await client.query('COMMIT');
     return getDocumentBuilder(pool, user, documentId);
   } catch (error) {
@@ -693,6 +846,8 @@ async function signDocumentField(pool, user, documentId, fieldId, input) {
 
 async function signLockedField(client, user, documentId, field, input, options = {}) {
   const allowReplacement = options.allowReplacement !== false;
+  const oicDesignation = options.oicDesignation || null;
+  const document = options.document || null;
   const alreadySigned = Boolean(
     field.signature_asset_id || field.signed_at || field.locked_at
   );
@@ -701,18 +856,63 @@ async function signLockedField(client, user, documentId, field, input, options =
   }
   const isReplacement = alreadySigned;
 
-  let assetId = String(input.signature_asset_id || '').trim();
-  if (assetId) {
-    if (!isUuid(assetId)) throw validationError('Saved signature is invalid');
-    const ownedAsset = await client.query(
-      `SELECT id FROM docutracker_signature_assets
-       WHERE id = $1 AND owner_user_id = $2`,
-      [assetId, user.id]
+  const enrollmentCtx = await resolveActiveEnrollmentForSigning(client, user.id);
+  const enforcementMode = enrollmentCtx.enforcement_mode || 'off';
+  const activeEnrollment = enrollmentCtx.active_enrollment || null;
+  let signatureEnrollmentId = null;
+
+  const suppliedAssetId = String(input?.signature_asset_id || '').trim();
+  const suppliedImageBase64 = String(input?.image_base64 || '').trim();
+  let assetId = '';
+
+  if (enforcementMode !== 'off' && enrollmentCtx.has_revoked_without_active) {
+    throw conflictError(
+      'Your personal signature was revoked. Enroll and verify a new personal signature under My Signature before signing documents.'
     );
-    if (!ownedAsset.rowCount) throw forbiddenError('Saved signature not found');
+  }
+
+  // Delegated OIC in-app signing ALWAYS requires the alternate's own verified
+  // active personal signature enrollment, even while global enrollment is in warn mode.
+  const requireVerifiedForThisSign =
+    enforcementMode === 'enforce' || Boolean(oicDesignation);
+
+  if (requireVerifiedForThisSign) {
+    if (suppliedImageBase64) {
+      throw validationError(
+        'Submitting arbitrary signature images during signing is disabled. Use your verified personal signature.'
+      );
+    }
+    if (!activeEnrollment) {
+      throw conflictError(
+        oicDesignation
+          ? 'Signing as Officer-in-Charge requires your own verified active personal signature under My Signature.'
+          : 'Enroll and verify your personal signature under My Signature before signing documents.'
+      );
+    }
+    if (suppliedAssetId && String(suppliedAssetId) !== String(activeEnrollment.asset_id)) {
+      throw forbiddenError(
+        'Only your verified active personal signature can be applied.'
+      );
+    }
+    assetId = activeEnrollment.asset_id;
+    signatureEnrollmentId = activeEnrollment.id;
+  } else if (enforcementMode === 'warn' && activeEnrollment) {
+    assetId = activeEnrollment.asset_id;
+    signatureEnrollmentId = activeEnrollment.id;
   } else {
-    const asset = await createSignatureAsset(client, user, input);
-    assetId = asset.id;
+    assetId = suppliedAssetId;
+    if (assetId) {
+      if (!isUuid(assetId)) throw validationError('Saved signature is invalid');
+      const ownedAsset = await client.query(
+        `SELECT id FROM docutracker_signature_assets
+         WHERE id = $1 AND owner_user_id = $2`,
+        [assetId, user.id]
+      );
+      if (!ownedAsset.rowCount) throw forbiddenError('Saved signature not found');
+    } else {
+      const asset = await createSignatureAsset(client, user, input);
+      assetId = asset.id;
+    }
   }
 
   const userResult = await client.query(
@@ -725,28 +925,143 @@ async function signLockedField(client, user, documentId, field, input, options =
   );
   if (!userResult.rowCount) throw forbiddenError('Only an active user can sign');
   const signerName = userResult.rows[0].full_name;
-  const signerPosition = String(userResult.rows[0].signer_position || '').trim() || null;
+  const signerPosition = oicDesignation
+    ? String(oicDesignation.acting_title || '').trim() || null
+    : String(userResult.rows[0].signer_position || '').trim() || null;
   const signerRole = String(userResult.rows[0].signer_role || '').trim() || null;
   const replacementGuard = allowReplacement
     ? ''
     : ' AND signed_at IS NULL AND signature_asset_id IS NULL AND locked_at IS NULL';
-  const signed = await client.query(
-    `UPDATE docutracker_signature_fields SET
-       signature_asset_id = $1,
-       signed_by = $2,
-       signer_name_snapshot = $3,
-       signer_position_snapshot = $6,
-       signer_role_snapshot = $7,
-       signed_at = now(),
-       locked_at = now(),
-       updated_at = now()
-     WHERE id = $4 AND document_id = $5 AND assigned_signer_id = $2${replacementGuard}
-     RETURNING *`,
-    [assetId, user.id, signerName, field.id, documentId, signerPosition, signerRole]
-  );
+  const expectedAssignedId = oicDesignation
+    ? field.assigned_signer_id
+    : user.id;
+
+  // Bind signing authorization to document, content digest, workflow occurrence, enrollment version,
+  // and OIC designation ID/version before recordSignatureEvidence runs on the same client.
+  if (oicDesignation) {
+    await requireSigningAuthorization(
+      client,
+      user.id,
+      buildDocuTrackerSigningBinding({
+        documentId,
+        contentDigest: options.contentDigest || null,
+        workflowVersion: document?.workflow_version ?? null,
+        stepOccurrenceId: document?.current_step_occurrence_id ?? null,
+        fieldId: field.id,
+        enrollmentId: signatureEnrollmentId,
+        enrollmentVersionNo: activeEnrollment?.version_no ?? null,
+        oicDesignationId: oicDesignation.id,
+        oicDesignationVersion: oicDesignation.version_no,
+        intendedAction: options.intendedAction || 'oic_sign_field',
+      })
+    );
+  }
+
+  const oicSchemaReady = oicDesignation
+    ? await hasOicDesignationSchema(client)
+    : false;
+  const signed = oicSchemaReady && oicDesignation
+    ? await client.query(
+        `UPDATE docutracker_signature_fields SET
+           signature_asset_id = $1,
+           signature_enrollment_id = $8::uuid,
+           signed_by = $2,
+           signer_name_snapshot = $3,
+           signer_position_snapshot = $6,
+           signer_role_snapshot = $7,
+           oic_designation_id = $9::uuid,
+           oic_designation_version = $10,
+           on_behalf_of_user_id = $11::uuid,
+           acting_capacity_label = $12,
+           oic_memo_number_snapshot = $13,
+           signed_at = now(),
+           locked_at = now(),
+           updated_at = now()
+         WHERE id = $4 AND document_id = $5 AND assigned_signer_id = $14${replacementGuard}
+         RETURNING *`,
+        [
+          assetId,
+          user.id,
+          signerName,
+          field.id,
+          documentId,
+          signerPosition,
+          signerRole,
+          signatureEnrollmentId,
+          oicDesignation.id,
+          Number(oicDesignation.version_no || 1),
+          oicDesignation.primary_user_id,
+          oicDesignation.acting_title,
+          oicDesignation.memo_number,
+          expectedAssignedId,
+        ]
+      )
+    : enrollmentCtx.schema_ready
+    ? await client.query(
+        `UPDATE docutracker_signature_fields SET
+           signature_asset_id = $1,
+           signature_enrollment_id = $8::uuid,
+           signed_by = $2,
+           signer_name_snapshot = $3,
+           signer_position_snapshot = $6,
+           signer_role_snapshot = $7,
+           signed_at = now(),
+           locked_at = now(),
+           updated_at = now()
+         WHERE id = $4 AND document_id = $5 AND assigned_signer_id = $2${replacementGuard}
+         RETURNING *`,
+        [assetId, user.id, signerName, field.id, documentId, signerPosition, signerRole, signatureEnrollmentId]
+      )
+    : await client.query(
+        `UPDATE docutracker_signature_fields SET
+           signature_asset_id = $1,
+           signed_by = $2,
+           signer_name_snapshot = $3,
+           signer_position_snapshot = $6,
+           signer_role_snapshot = $7,
+           signed_at = now(),
+           locked_at = now(),
+           updated_at = now()
+         WHERE id = $4 AND document_id = $5 AND assigned_signer_id = $2${replacementGuard}
+         RETURNING *`,
+        [assetId, user.id, signerName, field.id, documentId, signerPosition, signerRole]
+      );
   if (!signed.rowCount) throw conflictError('This signature field changed while it was being signed');
   await recordSignatureEvidence(client, {scope:'native_document',recordId:documentId,slot:field.id,
     row:signed.rows[0]});
+
+  if (oicSchemaReady && oicDesignation) {
+    await appendOicEvent(client, {
+      designationId: oicDesignation.id,
+      eventType: 'delegated_action_used',
+      actorId: user.id,
+      remarks: `Signed field "${field.label}" as ${oicDesignation.acting_title} (Memo ${oicDesignation.memo_number})`,
+      metadata: {
+        document_id: documentId,
+        field_id: field.id,
+        signing_method: 'in_app',
+        enrollment_version: activeEnrollment ? Number(activeEnrollment.version_no) : null,
+      },
+    });
+  }
+
+  if (enrollmentCtx.schema_ready && enforcementMode !== 'off') {
+    await appendEnrollmentEvent(client, {
+      enrollmentId: signatureEnrollmentId,
+      userId: user.id,
+      eventType: signatureEnrollmentId ? 'signing_applied' : 'signing_warn_legacy',
+      actorId: user.id,
+      documentId,
+      remarks: signatureEnrollmentId
+        ? `Applied verified personal signature (v${activeEnrollment.version_no}) to field: ${field.label}`
+        : `Legacy unverified signature applied in warn mode to field: ${field.label}`,
+      metadata: {
+        field_id: field.id,
+        enforcement_mode: enforcementMode,
+        enrollment_version: activeEnrollment ? Number(activeEnrollment.version_no) : null,
+      },
+    });
+  }
 
   await client.query(
     `INSERT INTO docutracker_document_history
@@ -770,22 +1085,34 @@ async function addOwnSignatureField(pool, user, documentId, input) {
   try {
     await client.query('BEGIN');
     const document = await getDocumentForUpdate(client, documentId, true);
-    if (!(await canAddOwnSignatureToDocument(client, { document, user }))) {
+    const ownAuth = await resolveAddOwnSignatureAuth(client, {
+      document,
+      user,
+      lockForShare: true,
+    });
+    if (!ownAuth.allowed) {
       throw forbiddenError(
-        'Only a reviewer assigned to the current workflow step can add their signature'
+        ownAuth.block_message ||
+          'Only a reviewer assigned to the current workflow step can add their signature'
       );
     }
     const contentResult = await client.query(
-      `SELECT pages FROM docutracker_document_contents WHERE document_id = $1`,
+      ownAuth.oic_designation
+        ? `SELECT pages, revision FROM docutracker_document_contents WHERE document_id = $1`
+        : `SELECT pages FROM docutracker_document_contents WHERE document_id = $1`,
       [documentId]
     );
     const pages = contentResult.rows[0]?.pages;
     const pageCount = Array.isArray(pages) && pages.length ? pages.length : 1;
+    const contentDigest = ownAuth.oic_designation
+      ? computeContentDigest(pages, contentResult.rows[0]?.revision)
+      : null;
+    const assignedSignerId = ownAuth.oic_designation?.primary_user_id || user.id;
     const field = normalizeField(
       {
         ...input,
         id: null,
-        assigned_signer_id: user.id,
+        assigned_signer_id: assignedSignerId,
         label: input.label || 'Signature',
       },
       pageCount
@@ -794,7 +1121,7 @@ async function addOwnSignatureField(pool, user, documentId, input) {
       `INSERT INTO docutracker_signature_fields
          (id, document_id, page_number, position_x, position_y, width, height,
           assigned_signer_id, label, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
       [
         field.id,
@@ -804,11 +1131,16 @@ async function addOwnSignatureField(pool, user, documentId, input) {
         field.y,
         field.width,
         field.height,
-        user.id,
+        assignedSignerId,
         field.label,
+        user.id,
       ]
     );
-    await signLockedField(client, user, documentId, inserted.rows[0], input);
+    await signLockedField(client, user, documentId, inserted.rows[0], input, {
+      oicDesignation: ownAuth.oic_designation || null,
+      document,
+      contentDigest,
+    });
     await client.query(
       `UPDATE docutracker_documents SET updated_at = now() WHERE id = $1`,
       [documentId]
@@ -1062,13 +1394,16 @@ async function missingOfficialMemoSlot(client, document, userId) {
   return slot;
 }
 
-async function insertAndSignField(client, user, documentId, input, placement) {
+async function insertAndSignField(client, user, documentId, input, placement, options = {}) {
+  const oicDesignation = options.oicDesignation || null;
+  const assignedSignerId = oicDesignation?.primary_user_id || user.id;
   const contentResult = await client.query(
-    `SELECT pages FROM docutracker_document_contents WHERE document_id = $1`,
+    `SELECT pages, revision FROM docutracker_document_contents WHERE document_id = $1`,
     [documentId]
   );
   const pages = contentResult.rows[0]?.pages;
   const pageCount = Array.isArray(pages) && pages.length ? pages.length : 1;
+  const contentDigest = computeContentDigest(pages, contentResult.rows[0]?.revision);
   const field = normalizeField(
     {
       id: null,
@@ -1077,7 +1412,7 @@ async function insertAndSignField(client, user, documentId, input, placement) {
       position_y: placement.y,
       width: placement.width,
       height: placement.height,
-      assigned_signer_id: user.id,
+      assigned_signer_id: assignedSignerId,
       label: placement.label,
     },
     pageCount
@@ -1086,7 +1421,7 @@ async function insertAndSignField(client, user, documentId, input, placement) {
     `INSERT INTO docutracker_signature_fields
        (id, document_id, page_number, position_x, position_y, width, height,
         assigned_signer_id, label, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING *`,
     [
       field.id,
@@ -1096,12 +1431,17 @@ async function insertAndSignField(client, user, documentId, input, placement) {
       field.y,
       field.width,
       field.height,
-      user.id,
+      assignedSignerId,
       field.label,
+      user.id,
     ]
   );
   await signLockedField(client, user, documentId, inserted.rows[0], input, {
     allowReplacement: false,
+    oicDesignation,
+    document: options.document || null,
+    contentDigest,
+    intendedAction: options.intendedAction || 'oic_sign_and_transition',
   });
 }
 
@@ -1114,14 +1454,44 @@ async function insertAndSignField(client, user, documentId, input, placement) {
  * line when they already have one, or onto that official line when they are
  * the resolved signatory and the row has not been saved yet.
  */
-async function applyTransitionSignature(client, user, document, input) {
+async function applyTransitionSignature(client, user, document, input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw validationError('A signature is required before this step can continue');
+  }
+  const oicDesignation = options.oicDesignation || null;
+  if (oicDesignation) {
+    const oicActions = Array.isArray(oicDesignation.allowed_actions)
+      ? oicDesignation.allowed_actions
+      : [];
+    if (!oicActions.includes('sign_in_app')) {
+      throw forbiddenError(
+        'Your OIC designation does not permit in-app signing for this workflow step.'
+      );
+    }
   }
   const documentId = document.id;
   if (await hasUserSignedDocument(client, { documentId, userId: user.id })) {
     return { applied: false };
   }
+
+  const targetAssignedSignerId = oicDesignation?.primary_user_id || user.id;
+  let contentDigest = null;
+  let cachedPages = null;
+  if (oicDesignation) {
+    const contentMetaRes = await client.query(
+      `SELECT pages, revision FROM docutracker_document_contents WHERE document_id = $1`,
+      [documentId]
+    );
+    cachedPages = contentMetaRes.rows[0]?.pages;
+    contentDigest = computeContentDigest(cachedPages, contentMetaRes.rows[0]?.revision);
+  }
+  const signOpts = {
+    allowReplacement: false,
+    oicDesignation,
+    document,
+    contentDigest,
+    intendedAction: 'oic_sign_and_transition',
+  };
 
   const fieldId = String(input.field_id || '').trim();
   if (fieldId) {
@@ -1134,16 +1504,14 @@ async function applyTransitionSignature(client, user, document, input) {
     );
     const field = fieldResult.rows[0];
     if (!field) throw notFoundError('Signature field not found');
-    if (String(field.assigned_signer_id) !== String(user.id)) {
-      throw forbiddenError('Only the assigned signer can sign this field');
+    if (String(field.assigned_signer_id) !== String(targetAssignedSignerId)) {
+      throw forbiddenError('Only the assigned signer or an authorized Officer-in-Charge can sign this field');
     }
     if (field.signature_asset_id || field.signed_at || field.locked_at) {
       if (String(field.signed_by) === String(user.id)) return { applied: false };
       throw conflictError('This signature field is already signed');
     }
-    await signLockedField(client, user, documentId, field, input, {
-      allowReplacement: false,
-    });
+    await signLockedField(client, user, documentId, field, input, signOpts);
     return { applied: true };
   }
 
@@ -1155,7 +1523,7 @@ async function applyTransitionSignature(client, user, document, input) {
        AND signature_asset_id IS NULL
        AND locked_at IS NULL
      FOR UPDATE`,
-    [documentId, user.id]
+    [documentId, targetAssignedSignerId]
   );
   if (pendingMine.rowCount > 0) {
     const chosen = preferredAssignedField(pendingMine.rows);
@@ -1166,18 +1534,16 @@ async function applyTransitionSignature(client, user, document, input) {
       [chosen.id, documentId]
     );
     const field = locked.rows[0];
-    if (!field || String(field.assigned_signer_id) !== String(user.id)) {
+    if (!field || String(field.assigned_signer_id) !== String(targetAssignedSignerId)) {
       throw validationError('Sign the signature field assigned to you');
     }
     if (field.signature_asset_id || field.signed_at || field.locked_at) {
       return { applied: false };
     }
-    await signLockedField(client, user, documentId, field, input, {
-      allowReplacement: false,
-    });
+    await signLockedField(client, user, documentId, field, input, signOpts);
     return { applied: true };
   }
-  const officialSlot = await missingOfficialMemoSlot(client, document, user.id);
+  const officialSlot = await missingOfficialMemoSlot(client, document, targetAssignedSignerId);
   if (officialSlot) {
     await insertAndSignField(client, user, documentId, input, {
       pageNumber: officialSlot.pageNumber,
@@ -1186,10 +1552,10 @@ async function applyTransitionSignature(client, user, document, input) {
       width: officialSlot.width,
       height: officialSlot.height,
       label: officialSlot.label,
-    });
+    }, signOpts);
     return { applied: true };
   }
-  if (!(await canAddOwnSignatureToDocument(client, { document, user }))) {
+  if (!oicDesignation && !(await canAddOwnSignatureToDocument(client, { document, user }))) {
     throw forbiddenError(
       'Only a reviewer assigned to the current workflow step can add their signature'
     );
@@ -1203,15 +1569,18 @@ async function applyTransitionSignature(client, user, document, input) {
       width: purchaseSlot.width,
       height: purchaseSlot.height,
       label: purchaseSlot.label,
-    });
+    }, signOpts);
     return { applied: true };
   }
 
-  const contentResult = await client.query(
-    `SELECT pages FROM docutracker_document_contents WHERE document_id = $1`,
-    [documentId]
-  );
-  const pages = contentResult.rows[0]?.pages;
+  let pages = cachedPages;
+  if (!pages) {
+    const contentResult = await client.query(
+      `SELECT pages FROM docutracker_document_contents WHERE document_id = $1`,
+      [documentId]
+    );
+    pages = contentResult.rows[0]?.pages;
+  }
   const pageCount = Array.isArray(pages) && pages.length ? pages.length : 1;
   let placement = input;
   if (String(document.document_type || '') === 'memo') {
@@ -1249,7 +1618,7 @@ async function applyTransitionSignature(client, user, document, input) {
     {
       ...placement,
       id: null,
-      assigned_signer_id: user.id,
+      assigned_signer_id: targetAssignedSignerId,
       label: placement.label || 'Signature',
     },
     pageCount
@@ -1258,7 +1627,7 @@ async function applyTransitionSignature(client, user, document, input) {
     `INSERT INTO docutracker_signature_fields
        (id, document_id, page_number, position_x, position_y, width, height,
         assigned_signer_id, label, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $8)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING *`,
     [
       field.id,
@@ -1268,13 +1637,12 @@ async function applyTransitionSignature(client, user, document, input) {
       field.y,
       field.width,
       field.height,
-      user.id,
+      targetAssignedSignerId,
       field.label,
+      user.id,
     ]
   );
-  await signLockedField(client, user, documentId, inserted.rows[0], input, {
-    allowReplacement: false,
-  });
+  await signLockedField(client, user, documentId, inserted.rows[0], input, signOpts);
   return { applied: true };
 }
 

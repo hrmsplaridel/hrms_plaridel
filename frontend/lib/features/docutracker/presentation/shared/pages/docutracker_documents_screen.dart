@@ -9,13 +9,16 @@ import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_oic_designation.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_oic_designations_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/services/docutracker_document_visibility.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/data/styles/docutracker_styles.dart';
 import 'package:hrms_plaridel/features/docutracker/data/navigation/docutracker_document_navigation.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_signature_verification_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_mode_selector.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_delete_draft_button.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_library_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_my_signature_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_rsp_signature_request_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_physical_recovery_screen.dart';
@@ -120,6 +123,8 @@ class _DocuTrackerDocumentsScreenState
   bool _sortByDeadline = false;
   bool _showMobileFilters = false;
   bool? _canCreateDocuments;
+  bool _canVerifySignatures = false;
+  DocuTrackerMyOicState? _myOicState;
   List<DocumentType> _creatableDocumentTypes = const [];
   bool _deepLinkHandled = false;
   bool _deepLinkOpening = false;
@@ -179,6 +184,14 @@ class _DocuTrackerDocumentsScreenState
     final creatableTypesRequest = repo.creatableDocumentTypes(
       forceRefresh: forceRefresh,
     );
+    final canVerifySignaturesRequest = repo
+        .getMySignatureEnrollment()
+        .then((state) => state.schemaReady && state.canVerify)
+        .catchError((_) => false);
+    final myOicStateRequest = repo
+        .getMyOicState()
+        .then<DocuTrackerMyOicState?>((s) => s)
+        .catchError((_) => null);
     await Future.wait([
       provider.loadRoutingConfigs(),
       provider.loadDocumentsForUser(
@@ -191,13 +204,21 @@ class _DocuTrackerDocumentsScreenState
       provider.loadSourceSignatureRequests(forceRefresh: forceRefresh),
     ]);
     final creatableTypes = await creatableTypesRequest;
+    final canVerifySignatures = await canVerifySignaturesRequest;
+    final myOicState = await myOicStateRequest;
 
     if (!mounted) return;
     if (_canCreateDocuments == null ||
-        !listEquals(creatableTypes, _creatableDocumentTypes)) {
+        !listEquals(creatableTypes, _creatableDocumentTypes) ||
+        _canVerifySignatures != canVerifySignatures ||
+        _myOicState?.canOpenRegistry != myOicState?.canOpenRegistry ||
+        (_myOicState?.activeAsAlternate.length ?? 0) !=
+            (myOicState?.activeAsAlternate.length ?? 0)) {
       setState(() {
         _creatableDocumentTypes = creatableTypes;
         _canCreateDocuments = creatableTypes.isNotEmpty;
+        _canVerifySignatures = canVerifySignatures;
+        _myOicState = myOicState;
       });
     }
     await _tryOpenSourceDeepLink();
@@ -410,6 +431,46 @@ class _DocuTrackerDocumentsScreenState
             ),
           ),
           const SizedBox(height: 20),
+        ],
+        if (_myOicState != null && _myOicState!.activeAsAlternate.isNotEmpty) ...[
+          Container(
+            key: const ValueKey('docutracker-active-oic-banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF7C3AED).withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: const Color(0xFF7C3AED).withValues(alpha: 0.28),
+              ),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Icon(
+                  Icons.assignment_ind_outlined,
+                  size: 18,
+                  color: Color(0xFF7C3AED),
+                ),
+                Text(
+                  _myOicState!.activeAsAlternate
+                      .map(
+                        (d) =>
+                            'Acting as ${d.actingTitle} (Memo ${d.memoNumber}, until ${d.effectiveEndAt.toLocal().toString().split(' ').first})',
+                      )
+                      .join(' · '),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: DocuTrackerTokens.textPrimaryOf(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
         ],
         _buildDocumentToolbar(provider, auth),
         if (provider.error != null) ...[
@@ -657,13 +718,50 @@ class _DocuTrackerDocumentsScreenState
       ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 42))),
       onPressed: provider.loading
           ? null
-          : () => showDocuTrackerSignatureLibraryDialog(
-              context,
-              provider: provider,
-            ),
-      icon: const Icon(Icons.draw_outlined, size: 18),
-      label: const Text('My Signatures'),
+          : () => showDocuTrackerMySignatureDialog(context),
+      icon: const Icon(Icons.verified_user_outlined, size: 18),
+      label: const Text('My Signature'),
     );
+    final verifySignaturesButton = _canVerifySignatures
+        ? OutlinedButton.icon(
+            key: const ValueKey('docutracker-verify-signatures'),
+            style: DocuTrackerTokens.brandOutlinedStyle(
+              context: context,
+            ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 42))),
+            onPressed: provider.loading
+                ? null
+                : () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            const DocuTrackerSignatureVerificationScreen(),
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.how_to_reg_outlined, size: 18),
+            label: const Text('Verify signatures'),
+          )
+        : null;
+    final oicDesignationsButton = (_myOicState?.canOpenRegistry ?? false)
+        ? OutlinedButton.icon(
+            key: const ValueKey('docutracker-oic-designations-entry'),
+            style: DocuTrackerTokens.sectionNavStyle(
+              context,
+            ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 42))),
+            onPressed: provider.loading
+                ? null
+                : () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            const DocuTrackerOicDesignationsScreen(),
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.assignment_ind_outlined, size: 18),
+            label: const Text('OIC designations'),
+          )
+        : null;
 
     final activeFilterBar = hasActiveControls
         ? Padding(
@@ -786,6 +884,8 @@ class _DocuTrackerDocumentsScreenState
                     ),
                     refreshButton,
                     signaturesButton,
+                    if (verifySignaturesButton != null) verifySignaturesButton,
+                    if (oicDesignationsButton != null) oicDesignationsButton,
                     if (createButton != null) createButton,
                   ],
                 ),
@@ -808,6 +908,14 @@ class _DocuTrackerDocumentsScreenState
                   refreshButton,
                   const SizedBox(width: 8),
                   signaturesButton,
+                  if (verifySignaturesButton != null) ...[
+                    const SizedBox(width: 8),
+                    verifySignaturesButton,
+                  ],
+                  if (oicDesignationsButton != null) ...[
+                    const SizedBox(width: 8),
+                    oicDesignationsButton,
+                  ],
                   if (createButton != null) ...[
                     const SizedBox(width: 10),
                     createButton,

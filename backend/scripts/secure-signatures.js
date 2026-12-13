@@ -28,7 +28,7 @@ if(createIndex>=0){
      docutracker_leave_signatures,docutracker_locator_signatures,docutracker_rsp_source_signatures,
      ojt_work_immersion_evaluation_entries IN EXCLUSIVE MODE`);
    const assets=(await db.query('SELECT id,owner_user_id,mime_type,image_bytes FROM docutracker_signature_assets ORDER BY id FOR UPDATE')).rows;
-   let encrypted=0,snapshots=0,receipts=0,ojtEncrypted=0;
+   let encrypted=0,snapshots=0,receipts=0,ojtEncrypted=0;const skippedOrphans=[];const MISSING='Signed document was not found.';
    for(const asset of assets){
     const identity={assetId:asset.id,ownerId:asset.owner_user_id,mimeType:asset.mime_type};
     const plain=decryptSignature(asset.image_bytes,identity,{allowLegacy:true});
@@ -59,8 +59,14 @@ if(createIndex>=0){
    for(const [table,scope,foreignKey] of specs){
     const rows=(await db.query(`SELECT * FROM ${table} WHERE signature_asset_id IS NOT NULL AND signed_at IS NOT NULL ORDER BY id`)).rows;
     for(const row of rows){
-     await recordSignatureEvidence(db,{scope:scope||row.source_table,recordId:row[foreignKey],
-      slot:scope==='native_document'?row.id:row.slot_key,revision:row.revision||0,row,baseline:true});receipts++;
+      try{
+       await recordSignatureEvidence(db,{scope:scope||row.source_table,recordId:row[foreignKey],
+        slot:scope==='native_document'?row.id:row.slot_key,revision:row.revision||0,row,baseline:true});receipts++;
+      }catch(error){
+       // The signed source form no longer exists: nothing to baseline. Report it, never delete it.
+       if(error.message!==MISSING)throw error;
+       skippedOrphans.push({table,row_id:row.id,source:scope||row.source_table,source_record_id:row[foreignKey]});
+      }
     }
    }
    for(const table of ['leave_requests','locator_slips']){
@@ -91,7 +97,7 @@ if(createIndex>=0){
     await ojt.storeReceipt(db,encoded);ojtEncrypted++;
    }
    await db.query('COMMIT');transaction=false;
-   console.log(JSON.stringify({encrypted_assets:encrypted,encrypted_paper_snapshots:snapshots,baseline_receipts_checked:receipts,encrypted_ojt_signatures:ojtEncrypted}));
+   console.log(JSON.stringify({encrypted_assets:encrypted,encrypted_paper_snapshots:snapshots,baseline_receipts_checked:receipts,encrypted_ojt_signatures:ojtEncrypted,skipped_orphaned_signatures:skippedOrphans}));
   }catch(error){if(transaction)await db.query('ROLLBACK');throw error;}
   finally{db.release();await pool.end();}
  })().catch(error=>{console.error(error.message);process.exitCode=1;});
