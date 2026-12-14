@@ -5,12 +5,10 @@ void main() {
   test('DocuTracker print defaults include title and signatory slots', () {
     final layout = docuTrackerPrintLayoutDefaults();
     expect(layout.orientation, 'portrait');
-    expect(layout.elements.map((e) => e.source), containsAll([
-      'title',
-      'document_number',
-      'prepared_by',
-      'approved_by',
-    ]));
+    expect(
+      layout.elements.map((e) => e.source),
+      containsAll(['title', 'document_number', 'prepared_by', 'approved_by']),
+    );
     expect(docuTrackerPrintLayoutFields().containsKey('title'), isTrue);
     expect(
       docuTrackerPrintLayoutSignatures().containsKey('approved_by'),
@@ -40,10 +38,10 @@ void main() {
         'cc',
         'body',
         'prepared_by',
-        'noted_by',
         'approved_by',
       ]),
     );
+    expect(layout.elements.map((e) => e.source), isNot(contains('noted_by')));
     final sample = docuTrackerPrintLayoutSample(
       documentTypeLabel: 'Memo',
       documentType: 'memo',

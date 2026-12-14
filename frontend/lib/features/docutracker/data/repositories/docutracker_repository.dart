@@ -1319,11 +1319,14 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String mimeType = 'image/png',
     String sourceType = 'drawn',
     bool saveForReuse = false,
+    String? supplementalOriginalFieldId,
   }) async {
     try {
       final response = await ApiClient.instance.post<Map<String, dynamic>>(
         '$_base/documents/$documentId/signature-fields/own',
         data: <String, dynamic>{
+          if (supplementalOriginalFieldId != null)
+            'supplemental_original_field_id': supplementalOriginalFieldId,
           'page_number': pageNumber,
           'position_x': x,
           'position_y': y,

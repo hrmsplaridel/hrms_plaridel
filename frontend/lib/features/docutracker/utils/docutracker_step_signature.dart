@@ -8,7 +8,7 @@ import 'package:hrms_plaridel/features/docutracker/utils/docutracker_purchase_la
 
 /// How an approval or forward should capture the reviewer's signature.
 enum DocuTrackerStepSignatureKind {
-  /// This person already signed the document. No new ink is written.
+  /// The server confirmed signing for the current workflow occurrence.
   alreadySigned,
 
   /// Sign the field already assigned to this person, in its stored area.
@@ -159,17 +159,23 @@ DocuTrackerStepSignaturePlan docuTrackerStepSignaturePlan({
   DocuTrackerMemoSignatories? signatories,
   bool purchaseRequest = false,
   bool finalApproval = false,
+  bool currentOccurrenceSigned = false,
+  bool actingAsOic = false,
 }) {
-  final signed = fields.any(
-    (field) => field.isSigned && field.signedBy == userId,
-  );
-  if (signed) return const DocuTrackerStepSignaturePlan.alreadySigned();
+  if (currentOccurrenceSigned) {
+    return const DocuTrackerStepSignaturePlan.alreadySigned();
+  }
 
   final mine = fields
       .where(
         (field) =>
             !field.isSigned &&
-            field.assignedSignerId == userId &&
+            (actingAsOic
+                ? field.canSignAsOic
+                : field.assignedSignerId == userId) &&
+            (!memo ||
+                !finalApproval ||
+                field.label == DocuTrackerMemoLayout.approvedFieldLabel) &&
             !field.id.startsWith('local-'),
       )
       .toList(growable: false);
@@ -188,7 +194,10 @@ DocuTrackerStepSignaturePlan docuTrackerStepSignaturePlan({
     memo: memo,
     signatories: signatories,
   );
-  if (official != null) return official;
+  if (official != null &&
+      !fields.any((field) => field.label == official.label)) {
+    return official;
+  }
   if (!canAddOwnSignature) {
     return const DocuTrackerStepSignaturePlan.unavailable();
   }

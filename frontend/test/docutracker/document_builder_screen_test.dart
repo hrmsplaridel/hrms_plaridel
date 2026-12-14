@@ -11,6 +11,7 @@ import 'package:printing/src/interface.dart';
 import 'package:pdf/pdf.dart';
 import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_provider.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_enrollment.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_document_builder_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_fields_panel.dart';
@@ -38,6 +39,15 @@ class _Provider extends DocuTrackerProvider {
   List<DocuTrackerSignatureField>? _fields;
   int saves = 0;
   int signs = 0;
+  @override
+  Future<DocuTrackerSignatureEnrollmentState>
+  getMySignatureEnrollment() async => const DocuTrackerSignatureEnrollmentState(
+    schemaReady: true,
+    enforcementMode: 'warn',
+    allowUploadedEnrollment: false,
+    status: 'not_enrolled',
+    canVerify: false,
+  );
   int moves = 0;
   @override
   Future<DocuTrackerDocumentBuilderData?> loadDocumentBuilder(
@@ -136,7 +146,7 @@ class _Provider extends DocuTrackerProvider {
           (field) => field.id == fieldId
               ? DocuTrackerSignatureField.fromJson({
                   ...field.toLayoutJson(),
-                  'can_sign': true,
+                  'can_sign': false,
                   'signed_at': '2026-09-09T00:00:00Z',
                   'locked_at': '2026-09-09T00:00:00Z',
                   'signature_image_base64': base64Encode(
@@ -523,7 +533,7 @@ void main() {
   });
 
   testWidgets(
-    'panel inserts, replaces, drags signatures and deletes only unsigned fields',
+    'panel inserts a signature and protects it from replacement and dragging',
     (tester) async {
       final provider = _Provider();
       await _pumpBuilder(
@@ -548,7 +558,7 @@ void main() {
           )
           .field;
       expect(field.isSigned, isTrue);
-      expect(field.canSign, isTrue);
+      expect(field.canSign, isFalse);
       expect(find.byType(DocuTrackerSignatureFieldsPanel), findsOneWidget);
       expect(
         tester
@@ -559,16 +569,7 @@ void main() {
         isFalse,
       );
       expect(find.byKey(ValueKey('delete-${field.id}')), findsNothing);
-      await tester.tap(find.byKey(ValueKey('sign-${field.id}')));
-      await tester.pumpAndSettle();
-      expect(find.text('Replace signature?'), findsOneWidget);
-      await tester.tap(find.text('Replace'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Saved').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Use signature'));
-      await _finishSigning(tester);
-      expect(provider.signs, 2);
+      expect(find.byKey(ValueKey('sign-${field.id}')), findsNothing);
       await tester.drag(
         find
             .ancestor(
@@ -579,14 +580,15 @@ void main() {
         const Offset(35, -30),
       );
       await tester.pumpAndSettle();
-      expect(provider.moves, 1);
+      expect(provider.moves, 0);
+      expect(provider.signs, 1);
       final moved = tester
           .widget<DocuTrackerSignatureFieldVisual>(
             find.byType(DocuTrackerSignatureFieldVisual),
           )
           .field;
-      expect(moved.x, greaterThan(field.x));
-      expect(moved.y, lessThan(field.y));
+      expect(moved.x, field.x);
+      expect(moved.y, field.y);
       await tester.tap(find.byKey(const ValueKey('delete-field')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('delete-field')), findsNothing);

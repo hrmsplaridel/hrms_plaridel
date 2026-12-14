@@ -19,7 +19,10 @@ void main() {
     final fonts = FontLoader(AppTheme.fontFamily)
       ..addFont(rootBundle.load('assets/fonts/NotoSans-Regular.ttf'))
       ..addFont(rootBundle.load('assets/fonts/NotoSans-Bold.ttf'));
+    final icons = FontLoader('MaterialIcons')
+      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await fonts.load();
+    await icons.load();
   });
 
   setUp(() {
@@ -88,6 +91,7 @@ void main() {
     WidgetTester tester, {
     required Size viewport,
     required DocumentRoutingConfig config,
+    ThemeMode themeMode = ThemeMode.light,
   }) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = viewport;
@@ -101,23 +105,39 @@ void main() {
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,
-        themeMode: ThemeMode.light,
+        themeMode: themeMode,
         home: DocuTrackerWorkflowEditorScreen(initialConfig: config),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
     expect(api.unexpectedPaths, isEmpty);
-    expect(api.requestedPaths, contains('/api/docutracker/workflow-steps'));
+    expect(
+      api.requestedPaths,
+      containsAll([
+        '/api/docutracker/workflow-steps',
+        '/api/docutracker/print/types/memo',
+      ]),
+    );
     expect(find.byType(DocuTrackerErrorBanner), findsNothing);
     expect(find.text('Step assignees could not be loaded'), findsNothing);
     expect(find.text('Fix before save'), findsOneWidget);
     expect(
-      find.textContaining(
-        'Choose a primary reviewer (and optional backups).',
-      ),
+      find.textContaining('Choose a primary reviewer (and optional backups).'),
       findsWidgets,
     );
     expect(tester.takeException(), isNull);
+  }
+
+  void expectSettingsBesideSteps(WidgetTester tester) {
+    final steps = tester.getTopLeft(find.text('WORKFLOW STEPS'));
+    final settings = tester.getTopLeft(find.text('WORKFLOW SETTINGS'));
+    expect(settings.dx, greaterThan(steps.dx));
+    expect(settings.dy, lessThan(steps.dy));
+    expect(find.text('Printed Form'), findsOneWidget);
+    for (final label in ['Design layout', 'Save print settings']) {
+      final style = DefaultTextStyle.of(tester.element(find.text(label))).style;
+      expect(style.fontFamily, AppTheme.fontFamily);
+    }
   }
 
   testWidgets('workflow editor shell golden', (tester) async {
@@ -131,6 +151,7 @@ void main() {
     expect(find.text('Finance Review'), findsOneWidget);
     expect(find.text('Final Approval'), findsOneWidget);
     expect(find.text('Publish workflow'), findsOneWidget);
+    expectSettingsBesideSteps(tester);
 
     // matchesGoldenFile compares pixels asynchronously. expect() returns
     // before that finishes, and the test binding then records the mismatch
@@ -151,6 +172,7 @@ void main() {
 
     expect(find.text('Draft Intake'), findsOneWidget);
     expect(find.text('Publish workflow'), findsOneWidget);
+    expectSettingsBesideSteps(tester);
 
     await expectLater(
       find.byType(DocuTrackerWorkflowEditorScreen),
@@ -166,6 +188,8 @@ void main() {
     );
 
     expect(find.text('Draft Intake'), findsOneWidget);
+    expect(find.text('Release').hitTestable(), findsOneWidget);
+    expectSettingsBesideSteps(tester);
 
     await expectLater(
       find.byType(DocuTrackerWorkflowEditorScreen),
@@ -178,7 +202,7 @@ void main() {
   testWidgets('long workflow list can scroll to every step', (tester) async {
     await pumpScreen(
       tester,
-      viewport: const Size(1440, 2400),
+      viewport: const Size(1440, 900),
       config: buildLongConfig(),
     );
 
@@ -192,14 +216,88 @@ void main() {
       'Final Approval',
       'Release',
     ];
+    final stepList = find.descendant(
+      of: find.byType(CustomScrollView),
+      matching: find.byType(Scrollable),
+    );
+    expect(find.text('Release').hitTestable(), findsNothing);
+    final position = tester.state<ScrollableState>(stepList).position;
     for (final label in labels) {
       await tester.scrollUntilVisible(
         find.text(label),
         400,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: stepList,
       );
-      expect(find.text(label), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text(label).hitTestable(), findsOneWidget);
     }
+    expect(position.pixels, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone-width dark editor stacks settings below the steps', (
+    tester,
+  ) async {
+    await pumpScreen(
+      tester,
+      viewport: const Size(390, 900),
+      config: buildConfig(),
+      themeMode: ThemeMode.dark,
+    );
+
+    final stepList = find.descendant(
+      of: find.byType(CustomScrollView),
+      matching: find.byType(Scrollable),
+    );
+    final settings = find.text('WORKFLOW SETTINGS');
+    expect(find.text('Draft Intake').hitTestable(), findsOneWidget);
+    expect(
+      Theme.of(tester.element(find.text('Draft Intake'))).brightness,
+      Brightness.dark,
+    );
+    expect(settings.hitTestable(), findsNothing);
+    await tester.scrollUntilVisible(settings, 250, scrollable: stepList);
+    await tester.pumpAndSettle();
+    expect(settings.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reorder and delete update the draft step list', (tester) async {
+    await pumpScreen(
+      tester,
+      viewport: const Size(1440, 1200),
+      config: buildConfig(),
+    );
+
+    final first = find.text('Draft Intake');
+    final second = find.text('Finance Review');
+    final third = find.text('Final Approval');
+    final dragDistance =
+        tester.getCenter(third).dy - tester.getCenter(first).dy;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byTooltip('Grab to reorder').first),
+    );
+    await gesture.moveBy(const Offset(0, 24));
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.moveBy(Offset(0, dragDistance / 2));
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.moveBy(Offset(0, dragDistance / 2));
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(second).dy, lessThan(tester.getTopLeft(first).dy));
+
+    await tester.tap(find.byTooltip('More step actions').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete step'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove step 1 from this workflow?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(second, findsNothing);
+    expect(first, findsOneWidget);
+    expect(third, findsOneWidget);
+    expect(api.unexpectedPaths, isEmpty);
     expect(tester.takeException(), isNull);
   });
 }
@@ -215,10 +313,28 @@ class _WorkflowEditorApiStub {
   late final Interceptor interceptor = InterceptorsWrapper(
     onRequest: (options, handler) {
       requestedPaths.add(options.path);
+      if (options.path == '/api/docutracker/print/letterheads/memo') {
+        handler.reject(
+          DioException(
+            requestOptions: options,
+            type: DioExceptionType.badResponse,
+            response: Response<dynamic>(
+              requestOptions: options,
+              statusCode: 404,
+            ),
+          ),
+        );
+        return;
+      }
       final data = switch (options.path) {
         '/api/docutracker/workflow-steps' => <dynamic>[],
         '/api/docutracker/release-policies' => <String, dynamic>{
           'policies': <dynamic>[],
+        },
+        '/api/docutracker/print/types/memo' => <String, dynamic>{
+          'document_type': 'memo',
+          'has_background': false,
+          'has_official_letterhead': false,
         },
         '/api/departments' => <dynamic>[],
         '/api/departments/reviewer-readiness' => <String, dynamic>{

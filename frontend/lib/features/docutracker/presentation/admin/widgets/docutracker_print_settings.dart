@@ -606,13 +606,16 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
         : layoutValue == 'official'
         ? 'Official'
         : 'Editor';
+    final actionTextStyle = Theme.of(
+      context,
+    ).textTheme.labelLarge?.copyWith(fontSize: 12, fontWeight: FontWeight.w700);
     final secondaryStyle = OutlinedButton.styleFrom(
       foregroundColor: DocuTrackerTokens.textPrimaryOf(context),
       side: BorderSide(color: DocuTrackerTokens.borderSubtleOf(context)),
       visualDensity: VisualDensity.compact,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+      textStyle: actionTextStyle,
     );
 
     return Column(
@@ -896,10 +899,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
-                textStyle: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
+                textStyle: actionTextStyle,
               ),
               icon: const Icon(Icons.save_outlined, size: 15),
               label: const Text('Save print settings'),

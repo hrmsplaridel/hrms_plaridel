@@ -6,10 +6,19 @@ import 'package:flutter/material.dart';
 
 import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_provider.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_enrollment.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_my_signature_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_signature_ink.dart';
 
 class DocuTrackerSignatureChoice {
+  const DocuTrackerSignatureChoice.verified(this.previewBytes)
+    : signatureAssetId = null,
+      imageBytes = null,
+      mimeType = 'image/png',
+      sourceType = 'drawn',
+      saveForReuse = false;
+
   const DocuTrackerSignatureChoice.saved(
     this.signatureAssetId, {
     this.previewBytes,
@@ -93,16 +102,105 @@ Future<DocuTrackerSignatureChoice?> showDocuTrackerSignatureDialog(
   String title = 'Insert E-Signature',
   bool allowSavedSelection = true,
   bool forceSaveForReuse = false,
+  bool nativeSigning = false,
+  bool requiresVerified = false,
+  bool supplemental = false,
+  Future<DocuTrackerSignatureEnrollmentState> Function()? loadEnrollment,
 }) {
+  Future<DocuTrackerSignatureEnrollmentState>? enrollment;
   return showDialog<DocuTrackerSignatureChoice>(
     context: context,
     barrierDismissible: false,
-    builder: (context) => _SignatureDialog(
-      provider: provider,
-      title: title,
-      allowSavedSelection: allowSavedSelection,
-      forceSaveForReuse: forceSaveForReuse,
-    ),
+    builder: (context) {
+      final legacy = _SignatureDialog(
+        provider: provider,
+        title: title,
+        allowSavedSelection: allowSavedSelection,
+        forceSaveForReuse: forceSaveForReuse,
+      );
+      if (!nativeSigning) return legacy;
+      enrollment ??= Future.sync(
+        loadEnrollment ?? provider.getMySignatureEnrollment,
+      );
+      return FutureBuilder<DocuTrackerSignatureEnrollmentState>(
+        future: enrollment,
+        builder: (context, snapshot) {
+          final state = snapshot.data;
+          final active = state?.active;
+          final revoked =
+              state?.history.any((item) => item.status == 'revoked') ?? false;
+          if (state != null &&
+              !requiresVerified &&
+              !state.isEnforced &&
+              (active == null ? !revoked : state.enforcementMode == 'off')) {
+            return legacy;
+          }
+          final bytes = active?.imageBytes;
+          final error = snapshot.hasError ? snapshot.error.toString() : null;
+          final message = switch (state?.status) {
+            'pending_verification' =>
+              'Your signature is awaiting independent verification.',
+            'rejected' =>
+              'Your enrollment was rejected. Open My Signature to review the reason and enroll again.',
+            'revoked' =>
+              'Your signature was revoked. Enroll and verify a new signature in My Signature.',
+            _ =>
+              'Enroll and verify your personal signature in My Signature before signing.',
+          };
+          return AlertDialog(
+            title: Text(title),
+            scrollable: true,
+            content: SizedBox(
+              width: 340,
+              child: state == null && error == null
+                  ? const LinearProgressIndicator()
+                  : active == null
+                  ? Text(error ?? message)
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (supplemental)
+                          const Text(
+                            'The original signature is preserved. A new sign-off is required for the current workflow step.',
+                          ),
+                        Chip(
+                          avatar: const Icon(Icons.verified_user_outlined),
+                          label: Text(
+                            'Verified signature · v${active.versionNo}',
+                          ),
+                        ),
+                        if (bytes != null && bytes.isNotEmpty)
+                          Image.memory(bytes, height: 64, fit: BoxFit.contain),
+                      ],
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              if (active != null)
+                FilledButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    DocuTrackerSignatureChoice.verified(bytes),
+                  ),
+                  child: Text(title),
+                )
+              else if (state != null)
+                FilledButton(
+                  onPressed: () => showDocuTrackerMySignatureDialog(
+                    context,
+                    loadState: loadEnrollment,
+                  ),
+                  child: const Text('My Signature'),
+                ),
+            ],
+          );
+        },
+      );
+    },
   );
 }
 

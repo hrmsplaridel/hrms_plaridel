@@ -623,6 +623,47 @@ class DocuTrackerMemoSignatories {
   }
 }
 
+class DocuTrackerSupplementalSignOff {
+  const DocuTrackerSupplementalSignOff({
+    required this.originalFieldId,
+    required this.responsibility,
+  });
+
+  final String originalFieldId;
+  final String responsibility;
+}
+
+class DocuTrackerSupplementalSignature {
+  DocuTrackerSupplementalSignature.fromJson(Map<String, dynamic> json)
+    : responsibility = json['responsibility']?.toString() ?? '',
+      step = json['step_label']?.toString() ?? '',
+      signer = json['signer_name']?.toString() ?? '',
+      position = json['signer_position']?.toString(),
+      signedAt = DateTime.tryParse(json['signed_at']?.toString() ?? ''),
+      action = switch (json['action']) {
+        'supplemental_sign_and_approve' => 'Sign and approve',
+        'supplemental_sign_and_forward' => 'Sign and forward',
+        _ => 'Standalone sign-off',
+      },
+      actingCapacity = json['acting_capacity']?.toString(),
+      memoReference = json['memo_reference']?.toString(),
+      image = _decodeBase64Image(
+        json['signature_image_base64']?.toString() ?? '',
+      ),
+      verified = json['integrity_status'] == 'verified';
+
+  final String responsibility;
+  final String step;
+  final String signer;
+  final String? position;
+  final DateTime? signedAt;
+  final String action;
+  final String? actingCapacity;
+  final String? memoReference;
+  final Uint8List? image;
+  final bool verified;
+}
+
 class DocuTrackerDocumentBuilderData {
   const DocuTrackerDocumentBuilderData({
     required this.documentId,
@@ -634,8 +675,11 @@ class DocuTrackerDocumentBuilderData {
     this.viewerCanExport = true,
     required this.canSign,
     this.canAddOwnSignature = false,
+    this.canAddOwnSignatureAsOic = false,
     this.formatVersion = 1,
     this.memoSignatories,
+    this.supplementalSignOff,
+    this.supplementalSignatures = const [],
   });
 
   final String documentId;
@@ -650,14 +694,19 @@ class DocuTrackerDocumentBuilderData {
   /// Backend-granted: the active-step reviewer may place and sign a field for
   /// themselves even though the document layout is locked.
   final bool canAddOwnSignature;
+  final bool canAddOwnSignatureAsOic;
   final int formatVersion;
 
   /// Official memorandum lines. Null for other document types.
   final DocuTrackerMemoSignatories? memoSignatories;
+  final DocuTrackerSupplementalSignOff? supplementalSignOff;
+  final List<DocuTrackerSupplementalSignature> supplementalSignatures;
 
   factory DocuTrackerDocumentBuilderData.fromJson(Map<String, dynamic> json) {
     final rawPages = json['pages'];
     final rawFields = json['signature_fields'];
+    final signOff = json['supplemental_sign_off'];
+    final evidence = json['supplemental_signatures'];
     final pages = rawPages is List
         ? rawPages.map(DocuTrackerDocumentPage.fromJson).toList(growable: false)
         : <DocuTrackerDocumentPage>[];
@@ -682,10 +731,28 @@ class DocuTrackerDocumentBuilderData {
       viewerCanExport: json['viewer_can_export'] != false,
       canSign: json['can_sign'] == true,
       canAddOwnSignature: json['can_add_own_signature'] == true,
+      canAddOwnSignatureAsOic: json['can_add_own_signature_as_oic'] == true,
       formatVersion: (json['format_version'] as num?)?.toInt() ?? 1,
       memoSignatories: DocuTrackerMemoSignatories.fromJson(
         json['memo_signatories'],
       ),
+      supplementalSignOff:
+          signOff is Map && signOff['original_field_id'] is String
+          ? DocuTrackerSupplementalSignOff(
+              originalFieldId: signOff['original_field_id'] as String,
+              responsibility: signOff['responsibility']?.toString() ?? '',
+            )
+          : null,
+      supplementalSignatures: evidence is List
+          ? evidence
+                .whereType<Map>()
+                .map(
+                  (row) => DocuTrackerSupplementalSignature.fromJson(
+                    Map<String, dynamic>.from(row),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
     );
   }
 }

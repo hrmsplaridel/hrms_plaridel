@@ -4,6 +4,7 @@ import 'package:hrms_plaridel/features/docutracker/models/document_classificatio
 
 import 'package:flutter/foundation.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_enrollment.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_history.dart';
@@ -37,6 +38,9 @@ class DocuTrackerProvider extends ChangeNotifier {
   }
 
   late final DocuTrackerRepository _repo;
+
+  Future<DocuTrackerSignatureEnrollmentState> getMySignatureEnrollment() =>
+      _repo.getMySignatureEnrollment();
   late final DocuTrackerWorkflowService _workflowService;
   late final DocuTrackerNotificationService _notificationService;
   final DateTime Function() _clock;
@@ -1729,6 +1733,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     String mimeType = 'image/png',
     String sourceType = 'drawn',
     bool saveForReuse = false,
+    String? supplementalOriginalFieldId,
   }) async {
     if (_builderLoading) return null;
     final authGeneration = _authGeneration;
@@ -1737,6 +1742,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     notifyListeners();
     final result = await _repo.addOwnSignatureField(
       documentId: documentId,
+      supplementalOriginalFieldId: supplementalOriginalFieldId,
       pageNumber: pageNumber,
       x: x,
       y: y,

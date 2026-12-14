@@ -30,22 +30,26 @@ DocuTrackerSignatureField _field({
 }
 
 void main() {
-  test('an existing signature is not written again', () {
-    final plan = docuTrackerStepSignaturePlan(
-      userId: 'reviewer',
-      canAddOwnSignature: true,
-      memo: true,
-      fields: [
-        _field(
-          id: 'noted',
-          signerId: 'reviewer',
-          label: 'Noted by',
-          signed: true,
-        ),
-      ],
-    );
-    expect(plan.kind, DocuTrackerStepSignatureKind.alreadySigned);
-  });
+  test(
+    'a signature verified for the current occurrence is not written again',
+    () {
+      final plan = docuTrackerStepSignaturePlan(
+        userId: 'reviewer',
+        canAddOwnSignature: true,
+        memo: true,
+        currentOccurrenceSigned: true,
+        fields: [
+          _field(
+            id: 'noted',
+            signerId: 'reviewer',
+            label: 'Noted by',
+            signed: true,
+          ),
+        ],
+      );
+      expect(plan.kind, DocuTrackerStepSignatureKind.alreadySigned);
+    },
+  );
 
   test('Prepared by, Noted by, and Approved by sign their own lines', () {
     for (final entry in const [
@@ -209,7 +213,7 @@ void main() {
   });
 
   test(
-    'an earlier signature is not replaced and a second line is not signed',
+    'an earlier signature is preserved while a different current field can be signed',
     () {
       final plan = docuTrackerStepSignaturePlan(
         userId: 'reviewer',
@@ -225,8 +229,8 @@ void main() {
           _field(id: 'noted', signerId: 'reviewer', label: 'Noted by'),
         ],
       );
-      expect(plan.kind, DocuTrackerStepSignatureKind.alreadySigned);
-      expect(plan.fieldId, isNull);
+      expect(plan.kind, DocuTrackerStepSignatureKind.existingField);
+      expect(plan.fieldId, 'noted');
     },
   );
 
@@ -294,6 +298,7 @@ void main() {
       userId: 'reviewer',
       canAddOwnSignature: true,
       memo: false,
+      currentOccurrenceSigned: true,
       fields: [
         _field(
           id: 'noted-id',

@@ -30,6 +30,7 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_fields_panel.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_placement_overlay.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_supplemental_preview.dart';
 import 'package:hrms_plaridel/features/docutracker/services/employee_directory_lookup.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_memo_layout.dart';
@@ -99,12 +100,12 @@ class _DocuTrackerDocumentBuilderScreenState
       _staleLockMessage ?? docuTrackerNativeContentLockMessage(widget.document);
 
   bool _canAddOwnSignature = false;
+  bool _canAddOwnSignatureAsOic = false;
+  DocuTrackerSupplementalSignOff? _supplementalSignOff;
+  List<DocuTrackerSupplementalSignature> _supplementalSignatures = const [];
 
   bool get _canInsertOwnSignature => _canEditLayout || _canAddOwnSignature;
   bool _dirty = false;
-  String? _draggingSignedFieldId;
-  double? _signedDragOriginX;
-  double? _signedDragOriginY;
   _ActiveSignaturePlacement? _placement;
   double _zoom = 1;
   bool _fitWidth = false;
@@ -444,6 +445,9 @@ class _DocuTrackerDocumentBuilderScreenState
       _canEditLayout = data.canEditLayout;
       _canExport = data.viewerCanExport;
       _canAddOwnSignature = data.canAddOwnSignature;
+      _canAddOwnSignatureAsOic = data.canAddOwnSignatureAsOic;
+      _supplementalSignOff = data.supplementalSignOff;
+      _supplementalSignatures = data.supplementalSignatures;
       _activePage = _activePage.clamp(0, _pages.length - 1);
       _loading = false;
       _saving = false;
@@ -683,32 +687,13 @@ class _DocuTrackerDocumentBuilderScreenState
       );
       return;
     }
-    if (field.isSigned) {
-      final replace = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Replace signature?'),
-          content: const Text(
-            'Your current signature will be replaced in this field. '
-            'The replacement will be recorded in document history.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Replace'),
-            ),
-          ],
-        ),
-      );
-      if (replace != true || !mounted) return;
-    }
+    if (field.isSigned) return;
     final choice = await showDocuTrackerSignatureDialog(
       context,
       provider: _provider,
+      title: 'Sign document',
+      nativeSigning: true,
+      requiresVerified: field.canSignAsOic,
     );
     if (choice == null || !mounted) return;
     _beginAnchoredPlacement(field, choice);
@@ -726,6 +711,11 @@ class _DocuTrackerDocumentBuilderScreenState
     final choice = await showDocuTrackerSignatureDialog(
       context,
       provider: _provider,
+      title: 'Sign document',
+      nativeSigning: true,
+      requiresVerified: memoSlot != null
+          ? _memoSignatory(memoSlot).field?.canSignAsOic == true
+          : _canAddOwnSignatureAsOic,
     );
     if (choice == null || !mounted) return;
     if (memoSlot != null) {
@@ -1056,78 +1046,6 @@ class _DocuTrackerDocumentBuilderScreenState
       x: current.x + delta.dx / _paperWidth,
       y: current.y + delta.dy / _paperHeight,
     );
-  }
-
-  void _startSignedFieldDrag(DocuTrackerSignatureField field) {
-    if (!field.isSigned || !field.canSign || _saving || _isMemoSlot(field)) {
-      return;
-    }
-    final current = _signatureFields.firstWhere((item) => item.id == field.id);
-    setState(() {
-      _draggingSignedFieldId = field.id;
-      _signedDragOriginX = current.x;
-      _signedDragOriginY = current.y;
-      _selectedFieldId = field.id;
-      _error = null;
-    });
-  }
-
-  Future<void> _finishSignedFieldDrag(String fieldId) async {
-    if (_draggingSignedFieldId != fieldId) return;
-    final originX = _signedDragOriginX;
-    final originY = _signedDragOriginY;
-    _draggingSignedFieldId = null;
-    _signedDragOriginX = null;
-    _signedDragOriginY = null;
-    final index = _signatureFields.indexWhere((item) => item.id == fieldId);
-    if (index < 0 || originX == null || originY == null) return;
-    final field = _signatureFields[index];
-    if (field.x == originX && field.y == originY) return;
-
-    setState(() => _saving = true);
-    final moved = await _provider.moveSignedDocumentField(
-      documentId: widget.document.id!,
-      fieldId: fieldId,
-      x: field.x,
-      y: field.y,
-    );
-    if (!mounted) return;
-    if (moved == null) {
-      final restoreIndex = _signatureFields.indexWhere(
-        (item) => item.id == fieldId,
-      );
-      setState(() {
-        if (restoreIndex >= 0) {
-          _signatureFields[restoreIndex] = _signatureFields[restoreIndex]
-              .copyWith(x: originX, y: originY);
-        }
-        _saving = false;
-        _error =
-            _provider.builderError ?? 'Could not save the signature position.';
-      });
-      return;
-    }
-    _replaceFromServer(moved);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Signature position saved.')));
-  }
-
-  void _cancelSignedFieldDrag(String fieldId) {
-    if (_draggingSignedFieldId != fieldId) return;
-    final originX = _signedDragOriginX;
-    final originY = _signedDragOriginY;
-    _draggingSignedFieldId = null;
-    _signedDragOriginX = null;
-    _signedDragOriginY = null;
-    final index = _signatureFields.indexWhere((item) => item.id == fieldId);
-    if (index < 0 || originX == null || originY == null) return;
-    setState(() {
-      _signatureFields[index] = _signatureFields[index].copyWith(
-        x: originX,
-        y: originY,
-      );
-    });
   }
 
   ({double x, double y}) _nextSignaturePlacement() {
@@ -1499,6 +1417,7 @@ class _DocuTrackerDocumentBuilderScreenState
   Future<Uint8List> _bytesForPrintOrExport() async {
     final document = _latestDocument ?? widget.document;
     final id = document.id;
+    var needsSupplemental = _supplementalSignatures.isNotEmpty;
     final classification = document.classification;
     if (id != null &&
         classification != null &&
@@ -1520,11 +1439,14 @@ class _DocuTrackerDocumentBuilderScreenState
           document: document,
           signatureFields: _signatureFields,
           memo: _isMemo ? _currentMemo() : null,
+          onSupplemental: (present) =>
+              needsSupplemental = needsSupplemental || present,
         );
         if (designed != null && designed.isNotEmpty) return designed;
       } catch (error) {
-        if (error is DioException &&
-            const {401, 403, 404}.contains(error.response?.statusCode)) {
+        if (needsSupplemental ||
+            (error is DioException &&
+                const {401, 403, 404}.contains(error.response?.statusCode))) {
           rethrow;
         }
         if (mounted) {
@@ -1537,8 +1459,63 @@ class _DocuTrackerDocumentBuilderScreenState
         if (mounted) setState(() => _exporting = false);
       }
     }
-    return _isMemo ? await _buildMemoPdf() : await _buildPdf();
+    final original = _isMemo ? await _buildMemoPdf() : await _buildPdf();
+    if (id != null && needsSupplemental) {
+      return appendDocuTrackerSupplementalPdf(id, original);
+    }
+    return original;
   }
+
+  Future<void> _signSupplemental(DocuTrackerSupplementalSignOff signOff) async {
+    final documentId = widget.document.id;
+    if (documentId == null || _busy || _dirty) return;
+    setState(() => _saving = true);
+    final choice = await showDocuTrackerSignatureDialog(
+      context,
+      provider: _provider,
+      title: 'Complete Supplemental Sign-off',
+      nativeSigning: true,
+      requiresVerified: true,
+      supplemental: true,
+    );
+    if (!mounted) return;
+    if (choice == null) {
+      setState(() => _saving = false);
+      return;
+    }
+    final result = await _provider.addOwnSignatureField(
+      documentId: documentId,
+      pageNumber: 1,
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      supplementalOriginalFieldId: signOff.originalFieldId,
+    );
+    if (!mounted) return;
+    if (result == null) {
+      setState(() {
+        _saving = false;
+        _error =
+            _provider.builderError ??
+            'Could not complete the supplemental sign-off.';
+      });
+      return;
+    }
+    _replaceFromServer(result);
+    if (_supplementalSignatures.isNotEmpty) await _previewSupplemental();
+  }
+
+  Future<void> _previewSupplemental() => showDialog<void>(
+    context: context,
+    builder: (context) => DocuTrackerSupplementalPreview(
+      reference:
+          widget.document.documentNumber ??
+          widget.document.officialDocumentNumber ??
+          widget.document.title,
+      signatures: _supplementalSignatures,
+    ),
+  );
 
   Future<void> _printDocument() async {
     if (_busy || !_canExport) return;
@@ -1839,6 +1816,30 @@ class _DocuTrackerDocumentBuilderScreenState
                       ),
                     if (_canEditLayout && !_isPurchaseRequest)
                       _buildPersistentFormatBar(),
+                    if (_supplementalSignOff != null ||
+                        _supplementalSignatures.isNotEmpty)
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 8,
+                        children: [
+                          if (_supplementalSignOff case final signOff?)
+                            FilledButton.tonal(
+                              onPressed: _busy || _dirty
+                                  ? null
+                                  : () => unawaited(_signSupplemental(signOff)),
+                              child: const Text(
+                                'Complete Supplemental Sign-off',
+                              ),
+                            ),
+                          if (_supplementalSignatures.isNotEmpty)
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => unawaited(_previewSupplemental()),
+                              child: const Text('View supplemental pages'),
+                            ),
+                        ],
+                      ),
                     Expanded(child: _buildWorkspace()),
                     _buildCanvasControls(),
                   ],
@@ -2590,15 +2591,7 @@ class _DocuTrackerDocumentBuilderScreenState
   }) {
     final selected = _selectedFieldId == field.id;
     final editable = !_exporting && _canEditLayout && !field.isSigned;
-    final paintedElsewhere =
-        fraction != null &&
-        (fraction.left != field.x ||
-            fraction.top != field.y ||
-            fraction.width != field.width ||
-            fraction.height != field.height);
-    final canMoveSigned =
-        !_exporting && field.isSigned && field.canSign && !paintedElsewhere;
-    final movable = !_saving && (editable || canMoveSigned);
+    final movable = !_saving && editable;
     final previewing =
         !_exporting &&
         _placement != null &&
@@ -2624,15 +2617,8 @@ class _DocuTrackerDocumentBuilderScreenState
             setState(() => _selectedFieldId = field.id);
           }
         },
-        onPanStart: canMoveSigned ? (_) => _startSignedFieldDrag(field) : null,
         onPanUpdate: movable
             ? (details) => _moveFieldBy(field, details.delta)
-            : null,
-        onPanEnd: canMoveSigned
-            ? (_) => unawaited(_finishSignedFieldDrag(field.id))
-            : null,
-        onPanCancel: canMoveSigned
-            ? () => _cancelSignedFieldDrag(field.id)
             : null,
         child: Stack(
           clipBehavior: Clip.none,

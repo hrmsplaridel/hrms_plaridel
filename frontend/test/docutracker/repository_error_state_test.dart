@@ -85,7 +85,8 @@ void main() {
     expect(provider.documentHistory.single.action, 'created');
 
     await provider.loadNotifications(forceRefresh: true);
-    expect(provider.notifications.single.title, 'Existing notification');
+    // Notification access can have changed since the previous load.
+    expect(provider.notifications, isEmpty);
     expect(provider.error, api.errorMessage);
   });
 

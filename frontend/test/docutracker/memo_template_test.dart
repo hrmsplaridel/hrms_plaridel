@@ -14,6 +14,7 @@ import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_pr
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_enrollment.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_document_builder_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_memo_sheet.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_field_visual.dart';
@@ -214,6 +215,16 @@ class _MemoProvider extends DocuTrackerProvider {
       const <DocuTrackerSignatureAsset>[];
 
   @override
+  Future<DocuTrackerSignatureEnrollmentState>
+  getMySignatureEnrollment() async => const DocuTrackerSignatureEnrollmentState(
+    schemaReady: true,
+    enforcementMode: 'warn',
+    allowUploadedEnrollment: false,
+    status: 'not_enrolled',
+    canVerify: false,
+  );
+
+  @override
   Future<DocuTrackerDocument?> fetchDocument(String documentId) async {
     fetches++;
     return latest;
@@ -332,18 +343,60 @@ void _expectPdfOmits(String source, String text) {
   expect(_pdfText(source), isNot(contains(text)));
 }
 
-Iterable<String> _pdfStreams(String source) => RegExp(
-  r'stream\r?\n(.*?)endstream',
-  dotAll: true,
-).allMatches(source).map((match) => match.group(1)!);
+Iterable<({String id, String header, String? text})> _pdfObjects(
+  String source,
+) sync* {
+  // Inspect the text streams of the uncompressed fixture PDF. The embedded
+  // letterhead and fonts are binary and can contain incidental PDF tokens.
+  final header = RegExp(r'^(\d+) 0 obj\r?\n', multiLine: true);
+  final stream = RegExp(r'(?:^|>>)stream\r?\n', multiLine: true);
+  var offset = 0;
+  while (offset < source.length) {
+    final matches = header.allMatches(source, offset).iterator;
+    if (!matches.moveNext()) return;
+    final object = matches.current;
+    final boundary = source.indexOf('\nendobj', object.end);
+    if (boundary < 0) return;
+    final streamStart = stream.allMatches(source, object.end).iterator;
+    if (!streamStart.moveNext() || streamStart.current.start >= boundary) {
+      yield (
+        id: object[1]!,
+        header: source.substring(object.end, boundary),
+        text: null,
+      );
+      offset = boundary + 7;
+      continue;
+    }
+    final marker = streamStart.current;
+    final dictionary = source.substring(object.end, marker.start);
+    final length = RegExp(r'/Length\s+(\d+)\b').firstMatch(dictionary);
+    final end = length == null
+        ? source.indexOf('endstream', marker.end)
+        : marker.end + int.parse(length[1]!);
+    if (end < marker.end) return;
+    final binary = RegExp(
+      r'/Subtype\s*/Image|/Length1\b|/Filter\b',
+    ).hasMatch(dictionary);
+    yield (
+      id: object[1]!,
+      header: dictionary,
+      text: binary ? null : source.substring(marker.end, end),
+    );
+    offset = source.indexOf('\nendobj', end) + 7;
+    if (offset <= end) return;
+  }
+}
+
+Iterable<String> _pdfStreams(String source) =>
+    _pdfObjects(source).map((object) => object.text).whereType<String>();
 
 /// Font resource number → glyph id → Unicode code point, from ToUnicode maps.
 Map<String, Map<int, int>> _fontCmaps(String source) {
   final byObject = <String, Map<int, int>>{};
-  final objects = RegExp(r'(\d+) 0 obj\s*([\s\S]*?)\s*endobj');
-  for (final match in objects.allMatches(source)) {
-    final body = match.group(2)!;
-    if (!body.contains('beginbfchar')) continue;
+  final objects = _pdfObjects(source).toList();
+  for (final object in objects) {
+    final body = object.text;
+    if (body == null || !body.contains('beginbfchar')) continue;
     final map = <int, int>{};
     for (final pair in RegExp(
       r'<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]{4})>',
@@ -353,11 +406,11 @@ Map<String, Map<int, int>> _fontCmaps(String source) {
         radix: 16,
       );
     }
-    byObject[match.group(1)!] = map;
+    byObject[object.id] = map;
   }
   final fonts = <String, Map<int, int>>{};
-  for (final match in objects.allMatches(source)) {
-    final body = match.group(2)!;
+  for (final object in objects) {
+    final body = object.header;
     final name = RegExp(r'/Name/F(\d+)').firstMatch(body);
     final toUnicode = RegExp(r'/ToUnicode (\d+) 0 R').firstMatch(body);
     if (name == null || toUnicode == null) continue;
@@ -997,7 +1050,7 @@ void main() {
         expect(find.byType(DocuTrackerMemoSheet), findsOneWidget);
         expect(find.text('MEMORANDUM'), findsOneWidget);
         expect(find.text('Prepared by:'), findsOneWidget);
-        expect(find.text('Noted by:'), findsOneWidget);
+        expect(find.text('Noted by:'), findsNothing);
         expect(find.text('Approved by:'), findsOneWidget);
         expect(find.text('Start typing your document…'), findsNothing);
         expect(provider.savedPages, isNull);
@@ -1304,6 +1357,11 @@ void main() {
             Uint8List(0),
       );
       for (final slot in DocuTrackerMemoSlot.values) {
+        if (slot == DocuTrackerMemoSlot.notedBy) {
+          expect(_slot(slot), findsNothing);
+          _expectPdfOmits(source, 'Noted');
+          continue;
+        }
         final name = _slotText(tester, 'name', slot);
         if (name.startsWith('No ')) continue;
         _expectPdfWords(source, name);
@@ -1362,6 +1420,11 @@ void main() {
             Uint8List(0),
       );
       for (final slot in DocuTrackerMemoSlot.values) {
+        if (slot == DocuTrackerMemoSlot.notedBy) {
+          expect(_slot(slot), findsNothing);
+          _expectPdfOmits(source, 'Noted');
+          continue;
+        }
         final name = _slotText(tester, 'name', slot);
         if (name.startsWith('No ')) continue;
         _expectPdfWords(source, name);

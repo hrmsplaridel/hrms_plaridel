@@ -868,9 +868,32 @@ class _DocuTrackerDocumentDetailScreenState
       );
       return (proceed: false, signature: null);
     }
+    final supplemental = builder.supplementalSignOff;
+    if (supplemental != null && _signatureStatus?.inAppCompleted != true) {
+      final choice = await showDocuTrackerSignatureDialog(
+        context,
+        provider: provider,
+        title: dialogTitle == 'Sign and Approve'
+            ? 'Supplemental Sign & Approve'
+            : 'Supplemental Sign & Forward',
+        nativeSigning: true,
+        requiresVerified: true,
+        supplemental: true,
+      );
+      if (!mounted || choice == null) return (proceed: false, signature: null);
+      return (
+        proceed: true,
+        signature: DocuTrackerTransitionSignature(
+          supplementalOriginalFieldId: supplemental.originalFieldId,
+        ),
+      );
+    }
     final actorId = builder.currentUserId.trim().isNotEmpty
         ? builder.currentUserId.trim()
         : userId;
+    final actingAsOic =
+        _viewerOicContext?.isActingAsOic == true ||
+        builder.canAddOwnSignatureAsOic;
     final plan = docuTrackerStepSignaturePlan(
       userId: actorId,
       fields: builder.signatureFields,
@@ -879,13 +902,15 @@ class _DocuTrackerDocumentDetailScreenState
       signatories: builder.memoSignatories,
       purchaseRequest: doc.documentType == 'purchaseRequest',
       finalApproval: finalApproval,
+      currentOccurrenceSigned: _signatureStatus?.inAppCompleted == true,
+      actingAsOic: actingAsOic,
     );
     if (plan.kind == DocuTrackerStepSignatureKind.alreadySigned) {
       return (proceed: true, signature: null);
     }
     if (plan.kind == DocuTrackerStepSignatureKind.unavailable) {
       _showSignatureError(
-        'This step needs your signature, and it could not be placed.',
+        'This step needs a new signature, but no authorized signature field is available. Ask a DocuTracker administrator to review the document.',
       );
       return (proceed: false, signature: null);
     }
@@ -893,6 +918,12 @@ class _DocuTrackerDocumentDetailScreenState
       context,
       provider: provider,
       title: dialogTitle,
+      nativeSigning: true,
+      requiresVerified:
+          actingAsOic ||
+          builder.signatureFields.any(
+            (field) => field.id == plan.fieldId && field.canSignAsOic,
+          ),
     );
     if (!mounted || choice == null) return (proceed: false, signature: null);
     final signature = docuTrackerTransitionSignatureForPlan(
@@ -933,7 +964,14 @@ class _DocuTrackerDocumentDetailScreenState
     }
     try {
       DocuTrackerTransitionSignature? signature;
-      if (requiresSignature) {
+      final signatureStatus = _signatureStatus;
+      final needsInApp = signatureStatus == null
+          ? requiresSignature
+          : signatureStatus.requiresSignature &&
+                !signatureStatus.satisfied &&
+                signatureStatus.supportsInApp &&
+                !signatureStatus.inAppCompleted;
+      if (needsInApp) {
         final collected = await _collectStepSignature(
           doc: doc,
           provider: provider,
@@ -1422,12 +1460,15 @@ class _DocuTrackerDocumentDetailScreenState
                         ),
                         const SizedBox(height: 20),
                       ],
-                      DocuTrackerPhysicalCustodyCard(
-                        key: ValueKey('custody-${doc.id}-$_custodyRefreshSeed'),
-                        documentId: doc.id,
-                        margin: const EdgeInsets.only(bottom: 20),
-                        onReceiptChanged: _refreshAfterPhysicalReceipt,
-                      ),
+                      if (!doc.sourceOnly)
+                        DocuTrackerPhysicalCustodyCard(
+                          key: ValueKey(
+                            'custody-${doc.id}-$_custodyRefreshSeed',
+                          ),
+                          documentId: doc.id,
+                          margin: const EdgeInsets.only(bottom: 20),
+                          onReceiptChanged: _refreshAfterPhysicalReceipt,
+                        ),
                       if (doc.releaseRequired) ...[
                         _buildReleaseSection(doc),
                         const SizedBox(height: 20),
@@ -1511,14 +1552,15 @@ class _DocuTrackerDocumentDetailScreenState
                         ),
                         const SizedBox(height: 20),
                       ],
-                      DocuTrackerPhysicalCustodyCard(
-                        key: ValueKey(
-                          'custody-mobile-${doc.id}-$_custodyRefreshSeed',
+                      if (!doc.sourceOnly)
+                        DocuTrackerPhysicalCustodyCard(
+                          key: ValueKey(
+                            'custody-mobile-${doc.id}-$_custodyRefreshSeed',
+                          ),
+                          documentId: doc.id,
+                          margin: const EdgeInsets.only(bottom: 20),
+                          onReceiptChanged: _refreshAfterPhysicalReceipt,
                         ),
-                        documentId: doc.id,
-                        margin: const EdgeInsets.only(bottom: 20),
-                        onReceiptChanged: _refreshAfterPhysicalReceipt,
-                      ),
                       if (_buildAdminRecoveryCard(doc, provider)
                           case final recoveryCard?)
                         recoveryCard,

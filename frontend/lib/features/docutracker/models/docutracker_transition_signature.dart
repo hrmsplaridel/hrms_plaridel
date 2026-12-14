@@ -8,6 +8,7 @@ import 'dart:typed_data';
 class DocuTrackerTransitionSignature {
   const DocuTrackerTransitionSignature({
     this.fieldId,
+    this.supplementalOriginalFieldId,
     this.pageNumber,
     this.x,
     this.y,
@@ -22,6 +23,7 @@ class DocuTrackerTransitionSignature {
   });
 
   final String? fieldId;
+  final String? supplementalOriginalFieldId;
   final int? pageNumber;
   final double? x;
   final double? y;
@@ -35,6 +37,12 @@ class DocuTrackerTransitionSignature {
   final bool saveForReuse;
 
   Map<String, dynamic> toJson() {
+    final originalFieldId = supplementalOriginalFieldId;
+    if (originalFieldId != null) {
+      return <String, dynamic>{
+        'supplemental_original_field_id': originalFieldId,
+      };
+    }
     return <String, dynamic>{
       if (fieldId != null) 'field_id': fieldId,
       if (pageNumber != null) 'page_number': pageNumber,

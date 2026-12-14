@@ -131,12 +131,14 @@ Map<String, LocatorPrintedSignatory> docuTrackerPrintSignatoriesFromFields(
 }
 
 Future<DocuTrackerDocumentPrintConfig?> loadDocuTrackerDocumentPrintConfig(
-  String documentId,
-) async {
+  String documentId, {
+  void Function(bool)? onSupplemental,
+}) async {
   final response = await ApiClient.instance.get(
     '/api/docutracker/print/documents/${Uri.encodeComponent(documentId)}',
   );
   final data = Map<String, dynamic>.from(response.data as Map? ?? const {});
+  onSupplemental?.call(data['has_supplemental'] == true);
   if (data['has_custom_print'] != true || data['print_layout'] is! Map) {
     return null;
   }
@@ -156,12 +158,16 @@ Future<Uint8List?> buildDocuTrackerDesignedPrintPdf({
   required DocuTrackerDocument document,
   List<DocuTrackerSignatureField> signatureFields = const [],
   DocuTrackerMemoTemplate? memo,
+  void Function(bool)? onSupplemental,
 }) async {
   final documentId = document.id;
   if (documentId == null || documentId.isEmpty) return null;
   final DocuTrackerDocumentPrintConfig? config;
   try {
-    config = await loadDocuTrackerDocumentPrintConfig(documentId);
+    config = await loadDocuTrackerDocumentPrintConfig(
+      documentId,
+      onSupplemental: onSupplemental,
+    );
   } on DioException catch (error) {
     final code = error.response?.statusCode ?? 0;
     // Route not loaded yet, or this document has no saved form.
@@ -204,4 +210,25 @@ Future<Uint8List?> buildDocuTrackerDesignedPrintPdf({
     options: Options(responseType: ResponseType.bytes),
   );
   return Uint8List.fromList(response.data ?? const <int>[]);
+}
+
+Future<Uint8List> appendDocuTrackerSupplementalPdf(
+  String documentId,
+  Uint8List original,
+) async {
+  final response = await ApiClient.instance.post<List<int>>(
+    '/api/docutracker/print/documents/${Uri.encodeComponent(documentId)}/append-supplemental',
+    data: FormData.fromMap({
+      'file': MultipartFile.fromBytes(
+        original,
+        filename: 'docutracker-document.pdf',
+      ),
+    }),
+    options: Options(responseType: ResponseType.bytes),
+  );
+  final bytes = response.data;
+  if (bytes == null || bytes.isEmpty) {
+    throw StateError('The supplemental print page could not be prepared.');
+  }
+  return Uint8List.fromList(bytes);
 }
