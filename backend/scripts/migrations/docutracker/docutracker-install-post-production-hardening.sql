@@ -1,10 +1,10 @@
 -- =============================================================================
--- HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-43)
+-- HRMS Plaridel - DocuTracker: INSTALL PHASE 3 (post production hardening, 10-45)
 -- =============================================================================
 -- PREREQUISITE: phase 1 complete AND docutracker-install-production-hardening-apply-once.sql applied.
 -- Section 10 drops/replaces *_prod_v1 status constraints created in production hardening.
 -- Section 11 fails if multiple active routing rows exist per document; fix data then re-run.
--- Section 13 raises if optional source-module tables are missing; comment it out for DocuTracker-only DBs.
+-- Section 13 verifies the required HRMS source-module tables.
 -- Section 14 is additive and keeps existing app-facing table/column names stable.
 -- Section 15 allows configuration steps with zero assignees while preserving assigned-step invariants.
 -- Section 16 adds A4 document content and server-locked e-signature persistence.
@@ -32,6 +32,8 @@
 -- Section 41 adds external document registration columns, constraints, dual-ID search index, and per-creator idempotency index.
 -- Section 42 adds dynamic signature/evidence policies, step occurrence IDs, physical signing attestations, and file_kind separation.
 -- Section 43 adds verified personal signature enrollment, single-active constraints, independent verification audit, and rollout settings.
+-- Section 44 adds OIC designations and verification.
+-- Section 45 adds exact published workflow-step scopes.
 --
 -- TABLE OF CONTENTS
 --   10 - STATUS SEMANTICS V2 (drop forwarded as document status)
@@ -72,6 +74,33 @@
 --   45 - STEP-SPECIFIC OIC SCOPE INTEGRATION (primary/backup workflow step binding)
 --
 -- =============================================================================
+
+\set ON_ERROR_STOP on
+SET search_path = public, pg_temp;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('public.docutracker_permissions')
+      AND conname = 'docutracker_permissions_action_check_prod_v1'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('public.docutracker_documents')
+      AND conname = 'docutracker_documents_status_check_prod_v2'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('public.docutracker_documents')
+      AND attname IN ('release_required', 'current_step_occurrence_id') AND NOT attisdropped
+  ) THEN
+    RAISE EXCEPTION 'Historical DocuTracker phase 3 requires the preceding historical phase and cannot run on a newer schema.';
+  END IF;
+END $$;
+
+-- Section 28 expects this column from the department-reviewer routing rollout.
+-- Supply only its DocuTracker prerequisite on the historical schema.
+ALTER TABLE docutracker_workflow_steps
+  ADD COLUMN IF NOT EXISTS assignee_source TEXT NOT NULL DEFAULT 'specific_users';
 
 
 

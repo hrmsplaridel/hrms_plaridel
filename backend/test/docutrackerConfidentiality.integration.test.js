@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
@@ -10,7 +12,7 @@ const workflow = require('../src/services/docutrackerWorkflowService');
 const custody = require('../src/services/docutrackerPhysicalCustodyService');
 const { listVisibleNotifications } = require('../src/services/docutrackerNotifications');
 const { provisionPhaseBFixture } = require('./helpers/docutrackerPhaseBFixture');
-const { prepareDisposableSigning, protectTransition } = require('./helpers/docutrackerDisposableSigning');
+const { prepareDisposableSigning, protectTransition, fixtureSigningAttempt } = require('./helpers/docutrackerDisposableSigning');
 const { withMockedModule, clearModule } = require('./helpers/moduleMocks');
 
 const databaseUrl = process.env.DOCUTRACKER_PHASE_B_TEST_DATABASE_URL;
@@ -26,6 +28,34 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
   const pool = new Pool({ connectionString: databaseUrl, max: 12, statement_timeout: 30000 });
   t.after(() => pool.end());
   await provisionPhaseBFixture(pool, url.pathname.slice(1));
+
+  await t.test('historical installer phases reject the current schema before obsolete DDL', async () => {
+    const names = [
+      'docutracker-install-core.sql',
+      'docutracker-install-production-hardening-apply-once.sql',
+      'docutracker-install-post-production-hardening.sql',
+    ];
+    const snapshot = async () => (await pool.query(`
+      SELECT conname AS name, pg_get_constraintdef(oid) AS definition
+      FROM pg_constraint
+      WHERE conrelid IN ('docutracker_documents'::regclass, 'docutracker_routing_records'::regclass,
+        'docutracker_permissions'::regclass)
+      ORDER BY conrelid, conname
+    `)).rows;
+    const before = await snapshot();
+    for (const name of names) {
+      const sql = await readFile(path.join(__dirname, '../scripts/migrations/docutracker', name), 'utf8');
+      const firstSql = sql.match(/^\\set ON_ERROR_STOP on\r?\n(SET search_path = public, pg_temp;\s*DO \$\$[\s\S]*?END \$\$;)/m);
+      assert.ok(firstSql, `Expected a fail-fast guard in ${name}`);
+      await assert.rejects(pool.query(firstSql[1]), {
+        code: 'P0001', message: /Historical DocuTracker (installer|phase)/,
+      });
+    }
+    assert.deepEqual(await snapshot(), before);
+    const release = await pool.query(`SELECT granted FROM docutracker_permissions
+      WHERE role_id='hr' AND document_type='memo' AND action='release' AND user_id IS NULL`);
+    assert.deepEqual(release.rows, [{ granted: true }]);
+  });
 
   async function person(role = 'employee') {
     const id = randomUUID();
@@ -83,7 +113,19 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       options.status || 'in_review', options.currentStep === null ? null : current.id,
       options.currentStep === undefined ? 1 : options.currentStep, options.reference || null, office,
     ]);
+    if (row.current_step && row.current_holder_id && ['in_review', 'returned', 'overdue', 'escalated'].includes(row.status)) {
+      await pool.query(`INSERT INTO docutracker_routing_records (document_id,step_order,assignee_id,status)
+        VALUES ($1,$2,$3,$4)`, [row.id, row.current_step, row.current_holder_id, row.status]);
+    }
     return row;
+  }
+  async function setOccurrence(doc, id) {
+    await pool.query(`WITH updated AS (
+      UPDATE docutracker_documents SET current_step_occurrence_id=$2 WHERE id=$1
+      RETURNING id,current_step
+    )
+    UPDATE docutracker_routing_records r SET occurrence_id=$2 FROM updated d
+    WHERE r.document_id=d.id AND r.step_order=d.current_step`, [doc.id, id]);
   }
   const get = async (id) => (await pool.query('SELECT * FROM docutracker_documents WHERE id=$1', [id])).rows[0];
   const view = (actor, doc, action = 'view') =>
@@ -116,8 +158,8 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
   await t.test('creator, current reviewer, former actor, backup snapshot, signer, unrelated employee and administrator', async () => {
     for (const level of ['public', 'internal', 'confidential', 'restricted']) {
       const doc = await document(level);
-      const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_routing_records
-        (document_id,step_order,assignee_id,status) VALUES ($1,1,$2,'in_review') RETURNING id`, [doc.id, current.id]);
+      const { rows: [{ id }] } = await pool.query(`SELECT id FROM docutracker_routing_records
+        WHERE document_id=$1 AND step_order=1`, [doc.id]);
       await pool.query(`INSERT INTO docutracker_routing_record_assignees(routing_record_id,user_id)
         VALUES ($1,$2),($1,$3)`, [id, current.id, backup.id]);
       await pool.query("INSERT INTO docutracker_document_history(document_id,actor_id,action) VALUES ($1,$2,'forwarded')",
@@ -175,6 +217,7 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
     for (const doc of [conf, restricted]) assert.equal(await view(backup, doc), false);
     await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()+interval '1 hour',status='revoked',revoked_at=now(),revoked_by=$2 WHERE id=$1", [id, admin.id]);
     assert.equal(await view(backup, conf), false);
+    await pool.query('UPDATE docutracker_oic_designation_scopes SET is_approved_active=false WHERE designation_id=$1', [id]);
   });
 
   await t.test('native and external classification, replay, audit rollback and competing PostgreSQL connections', async () => {
@@ -410,5 +453,765 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
         hits: plan.Plan['Shared Hit Blocks'], reads: plan.Plan['Shared Read Blocks'],
       }));
     }
+  });
+
+  const enrollment = require('../src/services/docutrackerSignatureEnrollmentService');
+  const builder = require('../src/services/docutrackerDocumentBuilderService');
+  const specimen = {
+    image_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    mime_type: 'image/png', source_type: 'drawn',
+  };
+  const authorized = async (user, url, body, action) => {
+    const attempt = fixtureSigningAttempt(pool, user, { originalUrl: url, body }, action);
+    await attempt.confirm();
+    return attempt;
+  };
+  const fieldFor = async (doc, user) => (await pool.query(`INSERT INTO docutracker_signature_fields
+    (document_id,assigned_signer_id,page_number,position_x,position_y,width,height)
+    VALUES ($1,$2,1,.1,.2,.2,.1) RETURNING id`, [doc.id, user.id])).rows[0].id;
+  const signedFields = async (doc) => (await pool.query(`SELECT id,signed_by,signed_at,signature_asset_id,position_x,position_y
+    FROM docutracker_signature_fields WHERE document_id=$1 ORDER BY id`, [doc.id])).rows;
+  const signField = (doc, field, body = {}) => authorized(current, `/documents/${doc.id}/signature-fields/${field}/sign`,
+    body, () => builder.signDocumentField(pool, current, doc.id, field, body));
+  async function raceSupplementalWrite(user, doc, input, contenders) {
+    let releaseWrite;
+    const gate = new Promise((resolve) => { releaseWrite = resolve; });
+    let enterWrite;
+    const entered = new Promise((resolve) => { enterWrite = resolve; });
+    const gatedPool = {
+      query: (...args) => pool.query(...args),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          async query(sql, params) {
+            if (sql.includes('INSERT INTO docutracker_signature_fields')) {
+              enterWrite(client.processID);
+              await gate;
+            }
+            return client.query(sql, params);
+          },
+          release: () => client.release(),
+        };
+      },
+    };
+    const confirmation = await authorized(user, `/documents/${doc.id}/signature-fields/own`, input,
+      () => builder.addOwnSignatureField(gatedPool, user, doc.id, input));
+    const signing = confirmation.run();
+    let pending = [];
+    try {
+      const pid = await Promise.race([entered, signing.then(() => assert.fail('Expected supplemental insert'))]);
+      pending = contenders.map((action) => action());
+      const competitors = Promise.allSettled(pending);
+      let blocked = 0;
+      for (let probe = 0; probe < 100 && blocked < pending.length; probe++) {
+        blocked = (await pool.query(`SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND $1::int = ANY(pg_blocking_pids(pid))`, [pid])).rowCount;
+        if (blocked < pending.length) await delay(10);
+      }
+      assert.equal(blocked, pending.length);
+      releaseWrite();
+      return { signed: await signing, outcomes: await competitors };
+    } finally {
+      releaseWrite();
+      await Promise.allSettled([signing, ...pending]);
+    }
+  }
+  async function activateSpecimen(replacement = false) {
+    const body = { ...specimen, ...(replacement ? { request_reason: 'Identical specimen verification fixture' } : {}) };
+    const attempt = await authorized(current, '/signature-enrollment', body, () => enrollment.submitEnrollment(pool, current, body));
+    const pending = await attempt.run();
+    return enrollment.verifyEnrollment(pool, admin, pending.id, { verification_method: 'in_person_id' });
+  }
+
+  await t.test('strict signing consumes one real proof and rejects changed fields, content, occurrence and identical-image replacement', async () => {
+    await permission(admin, 'verify_signature_enrollment', true, '*');
+    await enrollment.updateEnrollmentSettings(pool, admin, { enforcement_mode: 'enforce', allow_uploaded_enrollment: false });
+    const first = await activateSpecimen();
+    const doc = await document('internal');
+    const field = await fieldFor(doc, current);
+    const secondField = await fieldFor(doc, current);
+    const signedBefore = await signedFields(doc);
+    const stale = await signField(doc, field);
+    const originalUrl = stale.req.originalUrl;
+    stale.req.originalUrl = `/documents/${doc.id}/signature-fields/${secondField}/sign`;
+    await assert.rejects(stale.run(), { code: 'FORBIDDEN' });
+    stale.req.originalUrl = originalUrl;
+    await pool.query(`INSERT INTO docutracker_routing_config_versions (document_type,version,steps,review_deadline_hours)
+      VALUES ($1,2,$2::jsonb,24)`, [type, JSON.stringify(steps)]);
+    const { rows: [{ id: replacementStep }] } = await pool.query(`INSERT INTO docutracker_workflow_steps
+      (document_type,workflow_version,step_order,label,assignee_source)
+      VALUES ($1,2,1,'Replacement published fixture step','specific_users') RETURNING id`, [type]);
+    await pool.query(`INSERT INTO docutracker_workflow_step_assignees (step_id,user_id,is_primary,allowed_actions)
+      VALUES ($1,$2,true,ARRAY['approve','forward'])`, [replacementStep, current.id]);
+    await pool.query('UPDATE docutracker_documents SET workflow_version=2 WHERE id=$1', [doc.id]);
+    await assert.rejects(stale.run(), { code: 'FORBIDDEN' });
+    await pool.query('UPDATE docutracker_documents SET workflow_version=1 WHERE id=$1', [doc.id]);
+    await pool.query('UPDATE docutracker_documents SET title=$2 WHERE id=$1', [doc.id, 'Changed signed content']);
+    await assert.rejects(stale.run(), { code: 'FORBIDDEN' });
+    await pool.query('UPDATE docutracker_documents SET title=$2 WHERE id=$1', [doc.id, doc.title]);
+    await setOccurrence(doc, randomUUID());
+    await assert.rejects(stale.run(), { code: 'FORBIDDEN' });
+    assert.deepEqual(await signedFields(doc), signedBefore);
+
+    const olderEnrollment = await signField(doc, field);
+    const replacement = await activateSpecimen(true);
+    assert.notEqual(first.id, replacement.id);
+    await assert.rejects(olderEnrollment.run(), { code: 'FORBIDDEN' });
+    const attempts = await signField(doc, field);
+    const outcomes = await Promise.allSettled([attempts.run(), attempts.run()]);
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.find((outcome) => outcome.status === 'rejected').reason.code, 'CONFLICT');
+    const after = await signedFields(doc);
+    assert.equal(after.filter((row) => row.signed_at).length, 1);
+    assert.equal(after.find((row) => row.id === field).signature_asset_id, replacement.asset_id);
+    assert.equal((await invoke('/documents/:id/signature-fields/:fieldId/position', current, {
+      id: doc.id, method: 'patch', body: { position_x: .9, position_y: .5 },
+    })).code, 409);
+    assert.deepEqual(await signedFields(doc), after);
+
+    // Pause the real write after it has consumed authorization and locked the
+    // employee, then verify the independent verifier is waiting in PostgreSQL.
+    const racedDoc = await document('internal');
+    const racedField = await fieldFor(racedDoc, current);
+    let allowWrite;
+    const writeGate = new Promise((resolve) => { allowWrite = resolve; });
+    let reachedWrite;
+    const writeStarted = new Promise((resolve) => { reachedWrite = resolve; });
+    const gatedPool = {
+      query: (...args) => pool.query(...args),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          async query(sql, params) {
+            if (sql.includes('UPDATE docutracker_signature_fields SET')) {
+              reachedWrite(client.processID);
+              await writeGate;
+            }
+            return client.query(sql, params);
+          },
+          release: () => client.release(),
+        };
+      },
+    };
+    const race = await authorized(current, `/documents/${racedDoc.id}/signature-fields/${racedField}/sign`, {},
+      () => builder.signDocumentField(gatedPool, current, racedDoc.id, racedField, {}));
+    const signingResult = race.run();
+    let revocationResult;
+    try {
+      const signingPid = await Promise.race([writeStarted, signingResult.then(() => assert.fail('Expected blocked write'))]);
+      revocationResult = enrollment.revokeEnrollment(pool, admin, replacement.id, { revocation_reason: 'Concurrent fixture revocation' });
+      let blocked = false;
+      for (let probe = 0; probe < 100 && !blocked; probe++) {
+        blocked = (await pool.query(`SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND $1::int = ANY(pg_blocking_pids(pid))`, [signingPid])).rowCount > 0;
+        if (!blocked) await delay(10);
+      }
+      assert.equal(blocked, true, 'the verifier must wait for the signing transaction to release the employee lock');
+    } finally {
+      allowWrite();
+      await Promise.all([signingResult, revocationResult]);
+    }
+    const [racedSignature] = await signedFields(racedDoc);
+    assert.equal(racedSignature.signature_asset_id, replacement.asset_id);
+    const unchanged = await signedFields(doc);
+    assert.deepEqual(unchanged, after);
+  });
+
+  await t.test('own-field confirmation is stable and step evidence does not carry forward or through a return', async () => {
+    await activateSpecimen();
+    const requiredSteps = steps.map((step) => ({ ...step, signature_policy: 'in_app', requires_signature: true }));
+    await pool.query(`UPDATE docutracker_routing_config_versions SET steps=$2::jsonb WHERE document_type=$1 AND version=1`,
+      [type, JSON.stringify(requiredSteps)]);
+    await pool.query(`UPDATE docutracker_workflow_steps SET signature_policy='in_app' WHERE document_type=$1 AND workflow_version=1`, [type]);
+    const doc = await document('internal');
+    const placement = { page_number: 1, position_x: .1, position_y: .2, width: .2, height: .1 };
+    const own = await authorized(current, `/documents/${doc.id}/signature-fields/own`, placement,
+      () => builder.addOwnSignatureField(pool, current, doc.id, placement));
+    assert.deepEqual(await signedFields(doc), []);
+    placement.position_x = .3;
+    await assert.rejects(own.run(), { code: 'FORBIDDEN' });
+    assert.deepEqual(await signedFields(doc), []);
+    placement.position_x = .1;
+    await own.run();
+    const first = await get(doc.id);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: first, userId: current.id }), true);
+    const prior = await signedFields(doc);
+    await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'forward', {});
+    const next = await get(doc.id);
+    assert.notEqual(next.current_step_occurrence_id, first.current_step_occurrence_id);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: next, userId: current.id }), false);
+    await assert.rejects(authorizedWorkflow.transitionDocument(pool, current, doc.id, 'approve', {}), /requires your signature/);
+    await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'return', { remarks: 'Return fixture' });
+    const returned = await get(doc.id);
+    assert.notEqual(returned.current_step_occurrence_id, first.current_step_occurrence_id);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: returned, userId: current.id }), false);
+    assert.deepEqual(await signedFields(doc), prior);
+
+    await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'forward', {
+      signature: { ...placement, position_x: .5 },
+    });
+    const completed = await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'approve', {
+      signature: { ...placement, position_y: .5 },
+    });
+    assert.equal(completed.status, 'approved');
+    const history = await signedFields(doc);
+    assert.equal(history.length, 3);
+    assert.deepEqual(history.find((field) => field.id === prior[0].id), prior[0]);
+
+    const revokeDoc = await document('internal');
+    const revokeField = await fieldFor(revokeDoc, current);
+    const revokedProof = await signField(revokeDoc, revokeField);
+    await enrollment.revokeEnrollment(pool, admin, (await enrollment.getMyEnrollmentState(pool, current)).active.id,
+      { revocation_reason: 'Fixture authorization revocation' });
+    await assert.rejects(revokedProof.run(), { code: 'CONFLICT' });
+    assert.equal((await signedFields(revokeDoc))[0].signed_at, null);
+  });
+
+  await t.test('delegated own-field signing in warn mode uses its own specimen and rejects expired or revoked scope', async () => {
+    await enrollment.updateEnrollmentSettings(pool, admin, { enforcement_mode: 'warn', allow_uploaded_enrollment: false });
+    const memo = await document('internal', { type: 'memo', status: 'approved' });
+    const { rows: [{ id: designation }] } = await pool.query(`INSERT INTO docutracker_oic_designations
+      (primary_user_id,alternate_user_id,acting_title,reason,effective_start_at,effective_end_at,
+       allowed_actions,memo_source,memo_number,memo_date,memo_document_id,status,submitted_by,verified_by,verified_at)
+      VALUES ($1,$2,'Fixture alternate','Fixture signing',now()-interval '1 hour',now()+interval '1 hour',
+        ARRAY['sign_in_app','approve','forward'],'docutracker_document','FIXTURE-SIGN',CURRENT_DATE,$3,'approved',$4,$5,now())
+      RETURNING id`, [current.id, backup.id, memo.id, creator.id, admin.id]);
+    await pool.query(`INSERT INTO docutracker_oic_designation_scopes
+      (designation_id,primary_user_id,document_type,signatory_role,scope_type,workflow_version,
+       workflow_step_id,step_order_snapshot,step_label_snapshot,effective_range,is_approved_active)
+      VALUES ($1,$2,$3,$4,'workflow_step',1,$5,1,'Fixture step 1',tstzrange(now()-interval '1 hour',now()+interval '1 hour'),true)`,
+    [designation, current.id, type, `workflow_step:${stepIds[0]}`, stepIds[0]]);
+    const doc = await document('internal');
+    const placement = { page_number: 1, position_x: .1, position_y: .2, width: .2, height: .1 };
+    const add = () => builder.addOwnSignatureField(pool, backup, doc.id, placement);
+    await assert.rejects(add(), /verified active personal signature/i);
+    const enroll = await authorized(backup, '/signature-enrollment', specimen,
+      () => enrollment.submitEnrollment(pool, backup, specimen));
+    const pending = await enroll.run();
+    const active = await enrollment.verifyEnrollment(pool, admin, pending.id, { verification_method: 'in_person_id' });
+    const action = await authorized(backup, `/documents/${doc.id}/signature-fields/own`, placement, add);
+    assert.deepEqual(await signedFields(doc), []);
+    await action.run();
+    const [signed] = await signedFields(doc);
+    assert.equal(signed.signed_by, backup.id);
+    assert.equal(signed.signature_asset_id, active.asset_id);
+
+    const next = await document('internal');
+    const alternate = await authorized(backup, `/documents/${next.id}/signature-fields/own`, placement,
+      () => builder.addOwnSignatureField(pool, backup, next.id, placement));
+    await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()-interval '1 minute' WHERE id=$1", [designation]);
+    await assert.rejects(alternate.run(), /expired|authorized|designation/i);
+    await pool.query("UPDATE docutracker_oic_designations SET status='revoked',revoked_at=now(),revoked_by=$2 WHERE id=$1", [designation, admin.id]);
+    await assert.rejects(alternate.run(), /revoked|authorized|designation/i);
+    assert.deepEqual(await signedFields(next), []);
+    assert.deepEqual(await signedFields(doc), [signed]);
+  });
+
+  await t.test('supplemental Purchase Request signs once per occurrence and preserves historical fields and receipts', async () => {
+    const documentType = 'purchaseRequest';
+    const signatureSteps = steps.map((step) => ({ ...step, signature_policy: 'in_app', requires_signature: true }));
+    await pool.query(`INSERT INTO docutracker_routing_config_versions(document_type,version,steps,review_deadline_hours)
+      VALUES ($1,99,$2::jsonb,24)`, [documentType, JSON.stringify(signatureSteps)]);
+    for (const step of signatureSteps) {
+      const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_workflow_steps
+        (document_type,workflow_version,step_order,label,assignee_source,signature_policy)
+        VALUES ($1,99,$2,$3,'specific_users','in_app') RETURNING id`, [documentType, step.step_order, step.label]);
+      await pool.query(`INSERT INTO docutracker_workflow_step_assignees(step_id,user_id,is_primary,backup_rank,allowed_actions)
+        VALUES ($1,$2,true,NULL,$4),($1,$3,false,1,$4)`, [id, current.id, backup.id, step.allowed_actions]);
+    }
+    await activateSpecimen();
+    const doc = await document('internal', { type: documentType, status: 'returned' });
+    const occurrence = randomUUID();
+    await pool.query('UPDATE docutracker_documents SET workflow_version=99 WHERE id=$1', [doc.id]);
+    await setOccurrence(doc, occurrence);
+    const field = await fieldFor(doc, current);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Requested by' WHERE id=$1", [field]);
+    const snapshot = async () => (await pool.query('SELECT * FROM docutracker_signature_fields WHERE id=$1', [field])).rows[0];
+    const receipts = async () => (await pool.query(`SELECT sealed_manifest FROM signature_integrity_receipts
+      WHERE sealed_manifest #>> '{payload,slot}'=$1`, [field])).rows;
+    const input = { supplemental_original_field_id: field };
+    const url = `/documents/${doc.id}/signature-fields/own`;
+    const own = () => builder.addOwnSignatureField(pool, current, doc.id, input);
+    assert.equal((await builder.getDocumentBuilder(pool, current, doc.id)).supplemental_sign_off, null);
+    await assert.rejects(own(), /unfulfilled/);
+    await (await signField(doc, field)).run();
+    const original = await snapshot();
+    const originalReceipts = await receipts();
+    const nextOccurrence = randomUUID();
+    await setOccurrence(doc, nextOccurrence);
+    const preview = await builder.getDocumentBuilder(pool, current, doc.id);
+    assert.equal(preview.supplemental_sign_off.original_field_id, field);
+    assert.deepEqual(preview.supplemental_signatures, []);
+    await assert.rejects(builder.addOwnSignatureField(pool, backup, doc.id, input));
+    await permission(current, 'view', false, documentType);
+    await assert.rejects(own(), { code: 'FORBIDDEN' });
+    await permission(current, 'view', true, documentType);
+    const stale = await authorized(current, url, input, own);
+    await setOccurrence(doc, randomUUID());
+    await assert.rejects(stale.run(), { code: 'FORBIDDEN' });
+    const currentProof = await authorized(current, url, input, own);
+    assert.equal((await signedFields(doc)).length, 1, 'GET and confirmation must not insert an annex field');
+    let successor = await activateSpecimen(true);
+    await assert.rejects(currentProof.run(), { code: 'FORBIDDEN' });
+    const freshProof = await authorized(current, url, input, own);
+    const attempts = await Promise.allSettled([freshProof.run(), freshProof.run()]);
+    assert.equal(attempts.filter((result) => result.status === 'fulfilled').length, 1);
+    const [completed] = attempts.filter((result) => result.status === 'fulfilled');
+    assert.equal(completed.value.supplemental_sign_off, null);
+    assert.equal(completed.value.supplemental_signatures.length, 1);
+    assert.equal(completed.value.supplemental_signatures[0].integrity_status, 'verified');
+    assert.deepEqual(await snapshot(), original);
+    assert.deepEqual(await receipts(), originalReceipts);
+    assert.equal((await signedFields(doc)).length, 2);
+
+    await setOccurrence(doc, randomUUID());
+    const transition = { signature: input };
+    const signAndForward = await authorized(current, `/documents/${doc.id}/transition`, { action: 'forward', ...transition },
+      () => workflow.transitionDocument(pool, current, doc.id, 'forward', transition));
+    assert.equal((await signAndForward.run()).current_step, 2);
+    assert.equal((await signedFields(doc)).length, 3);
+    assert.deepEqual(await snapshot(), original);
+    assert.deepEqual(await receipts(), originalReceipts);
+
+    const delegated = await document('internal', { type: documentType, status: 'returned' });
+    await pool.query('UPDATE docutracker_documents SET workflow_version=99 WHERE id=$1', [delegated.id]);
+    await setOccurrence(delegated, randomUUID());
+    const delegatedField = await fieldFor(delegated, current);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Requested by' WHERE id=$1", [delegatedField]);
+    await (await signField(delegated, delegatedField)).run();
+    await setOccurrence(delegated, randomUUID());
+    const memo = await document('restricted', { type: 'memo', status: 'approved' });
+    const { rows: [{ id: designation }] } = await pool.query(`INSERT INTO docutracker_oic_designations
+      (primary_user_id,alternate_user_id,acting_title,reason,effective_start_at,effective_end_at,
+       allowed_actions,memo_source,memo_number,memo_date,memo_document_id,status,submitted_by,verified_by,verified_at)
+      VALUES ($1,$2,'Acting Procurement Officer','Fixture supplemental delegation',now()-interval '1 hour',now()+interval '1 hour',
+        ARRAY['sign_in_app','approve','forward'],'docutracker_document','FIXTURE-SUPP',CURRENT_DATE,$3,'approved',$4,$5,now())
+      RETURNING id`, [current.id, backup.id, memo.id, creator.id, admin.id]);
+    await pool.query(`INSERT INTO docutracker_oic_designation_scopes
+      (designation_id,primary_user_id,document_type,signatory_role,scope_type,workflow_version,
+       workflow_step_id,step_order_snapshot,step_label_snapshot,effective_range,is_approved_active)
+      SELECT $1,$2,$3,'workflow_step:' || id::text,'workflow_step',99,id,1,label,
+        tstzrange(now()-interval '1 hour',now()+interval '1 hour'),true
+      FROM docutracker_workflow_steps WHERE document_type=$3 AND workflow_version=99 AND step_order=1`, [designation, current.id, documentType]);
+    const delegatedInput = { supplemental_original_field_id: delegatedField };
+    const delegatedUrl = `/documents/${delegated.id}/signature-fields/own`;
+    const delegatedAction = () => builder.addOwnSignatureField(pool, backup, delegated.id, delegatedInput);
+    const expired = await authorized(backup, delegatedUrl, delegatedInput, delegatedAction);
+    const completedDelegation = await (await authorized(backup, delegatedUrl, delegatedInput, delegatedAction)).run();
+    assert.equal(completedDelegation.supplemental_signatures[0].acting_capacity, 'Acting Procurement Officer');
+    assert.equal(completedDelegation.supplemental_signatures[0].memo_reference, null);
+    const newSignature = (await signedFields(delegated)).find((row) => row.id !== delegatedField);
+    assert.equal(newSignature.signed_by, backup.id);
+    await setOccurrence(delegated, randomUUID());
+    const revoked = await authorized(backup, delegatedUrl, delegatedInput, delegatedAction);
+    await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()-interval '1 minute' WHERE id=$1", [designation]);
+    await assert.rejects(expired.run());
+    await assert.rejects(revoked.run());
+    await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()+interval '1 hour' WHERE id=$1", [designation]);
+    const oicRace = await raceSupplementalWrite(backup, delegated, delegatedInput, [() =>
+      pool.query("UPDATE docutracker_oic_designations SET status='revoked',revoked_at=now(),revoked_by=$2 WHERE id=$1", [designation, admin.id]),
+    ]);
+    assert.equal(oicRace.outcomes[0].status, 'fulfilled');
+    await assert.rejects(revoked.run());
+    assert.equal((await signedFields(delegated)).length, 3);
+    await setOccurrence(delegated, randomUUID());
+    const replacementInput = { ...specimen, request_reason: 'Fixture concurrent enrollment replacement' };
+    const replacement = await (await authorized(current, '/signature-enrollment', replacementInput,
+      () => enrollment.submitEnrollment(pool, current, replacementInput))).run();
+    const enrollmentRace = await raceSupplementalWrite(current, delegated, delegatedInput, [
+      () => enrollment.verifyEnrollment(pool, admin, replacement.id, { verification_method: 'in_person_id' }),
+      () => authorizedWorkflow.transitionDocument(pool, current, delegated.id, 'forward', { signature: delegatedInput }),
+    ]);
+    assert.equal(enrollmentRace.outcomes[0].status, 'fulfilled');
+    successor = enrollmentRace.outcomes[0].value;
+    assert.equal(enrollmentRace.outcomes[1].status, 'rejected');
+    assert.equal((await get(delegated.id)).current_step, 1);
+    assert.equal((await signedFields(delegated)).length, 4);
+    await setOccurrence(delegated, randomUUID());
+    const toRevoke = await authorized(current, `/documents/${delegated.id}/signature-fields/own`, delegatedInput,
+      () => builder.addOwnSignatureField(pool, current, delegated.id, delegatedInput));
+    const revocationRace = await raceSupplementalWrite(current, delegated, delegatedInput, [
+      () => enrollment.revokeEnrollment(pool, admin, successor.id, { revocation_reason: 'Fixture supplemental revocation' }),
+    ]);
+    assert.equal(revocationRace.outcomes[0].status, 'fulfilled');
+    await setOccurrence(delegated, randomUUID());
+    await assert.rejects(toRevoke.run(), { code: 'CONFLICT' });
+    assert.equal((await signedFields(delegated)).length, 5);
+  });
+
+  await t.test('returned Memorandum supplemental approval rolls back field, event and receipt on a failed transition', async () => {
+    await pool.query("UPDATE users SET is_active=false WHERE role='mayor' AND is_active=true");
+    const mayor = await person('mayor');
+    await prepareDisposableSigning(pool, { baselineInstalled: true });
+    const submission = await authorized(mayor, '/signature-enrollment', specimen,
+      () => enrollment.submitEnrollment(pool, mayor, specimen));
+    const pending = await submission.run();
+    await enrollment.verifyEnrollment(pool, admin, pending.id, { verification_method: 'in_person_id' });
+    const memoSteps = [{ ...steps[0], user_ids: [mayor.id], signature_policy: 'in_app', requires_signature: true }];
+    await pool.query(`INSERT INTO docutracker_routing_config_versions(document_type,version,steps,review_deadline_hours)
+      VALUES ('memo',99,$1::jsonb,24)`, [JSON.stringify(memoSteps)]);
+    const { rows: [{ id: stepId }] } = await pool.query(`INSERT INTO docutracker_workflow_steps
+      (document_type,workflow_version,step_order,label,assignee_source,signature_policy)
+      VALUES ('memo',99,1,'Mayor approval','specific_users','in_app') RETURNING id`);
+    await pool.query(`INSERT INTO docutracker_workflow_step_assignees(step_id,user_id,is_primary,allowed_actions)
+      VALUES ($1,$2,true,ARRAY['approve'])`, [stepId, mayor.id]);
+    const doc = await document('internal', { type: 'memo', status: 'returned' });
+    await pool.query('UPDATE docutracker_documents SET workflow_version=99,current_holder_id=$2 WHERE id=$1', [doc.id, mayor.id]);
+    await pool.query('UPDATE docutracker_routing_records SET assignee_id=$2 WHERE document_id=$1', [doc.id, mayor.id]);
+    await setOccurrence(doc, randomUUID());
+    const field = await fieldFor(doc, mayor);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [field]);
+    await (await authorized(mayor, `/documents/${doc.id}/signature-fields/${field}/sign`, {},
+      () => builder.signDocumentField(pool, mayor, doc.id, field, {}))).run();
+    const earlierOccurrence = (await get(doc.id)).current_step_occurrence_id;
+    await setOccurrence(doc, null);
+    const before = await signedFields(doc);
+    const originalReceipt = () => pool.query(`SELECT subject_key,sealed_manifest FROM signature_integrity_receipts
+      WHERE sealed_manifest #>> '{payload,slot}'=$1`, [field]).then(({ rows }) => rows);
+    const preservedReceipt = await originalReceipt();
+    assert.equal(preservedReceipt.length, 1);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: await get(doc.id), userId: mayor.id }), false);
+    const evidenceCounts = async () => (await pool.query(`SELECT
+      (SELECT count(*) FROM docutracker_signature_enrollment_events WHERE document_id=$1::uuid) AS events,
+      (SELECT count(*) FROM signature_integrity_receipts WHERE sealed_manifest #>> '{payload,record_id}'=$1::uuid::text) AS receipts`, [doc.id])).rows[0];
+    const evidenceBefore = await evidenceCounts();
+    const payload = { signature: { supplemental_original_field_id: field } };
+    const approval = await authorized(mayor, `/documents/${doc.id}/transition`, { action: 'approve', ...payload },
+      () => workflow.transitionDocument(pool, mayor, doc.id, 'approve', payload));
+    assert.equal((await get(doc.id)).current_step_occurrence_id, null);
+    await pool.query(`CREATE FUNCTION fixture_block_supplemental_approval() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF NEW.status='approved' AND OLD.status='returned' THEN RAISE EXCEPTION 'fixture aborted approval'; END IF;
+      RETURN NEW; END $$;
+      CREATE TRIGGER fixture_block_supplemental_approval BEFORE UPDATE ON docutracker_documents
+      FOR EACH ROW EXECUTE FUNCTION fixture_block_supplemental_approval()`);
+    try {
+      await assert.rejects(approval.run());
+      assert.deepEqual(await signedFields(doc), before);
+      assert.deepEqual(await evidenceCounts(), evidenceBefore);
+      assert.equal((await get(doc.id)).status, 'returned');
+      assert.equal((await get(doc.id)).current_step_occurrence_id, null);
+    } finally {
+      await pool.query('DROP TRIGGER fixture_block_supplemental_approval ON docutracker_documents; DROP FUNCTION fixture_block_supplemental_approval()');
+    }
+    assert.equal((await approval.run()).status, 'approved');
+    const finalized = await get(doc.id);
+    assertAlignedVisit(await occurrence(doc.id), 1);
+    assert.notEqual(finalized.current_step_occurrence_id, earlierOccurrence);
+    assert.equal((await signedFields(doc)).length, 2);
+    assert.deepEqual((await signedFields(doc)).find((row) => row.id === field), before[0]);
+    assert.deepEqual(await originalReceipt(), preservedReceipt);
+  });
+
+  async function publishedFixture(documentType, version, reviewers) {
+    const versionSteps = reviewers.map((reviewer, index) => ({
+      ...steps[0], step_order: index + 1, user_ids: [reviewer.id],
+    }));
+    await pool.query(`INSERT INTO docutracker_routing_config_versions
+      (document_type,version,steps,review_deadline_hours) VALUES ($1,$2,$3,24)`,
+    [documentType, version, JSON.stringify(versionSteps)]);
+    for (const step of versionSteps) {
+      const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_workflow_steps
+        (document_type,workflow_version,step_order,label,assignee_source)
+        VALUES ($1,$2,$3,$4,'specific_users') RETURNING id`,
+      [documentType, version, step.step_order, step.label]);
+      await pool.query(`INSERT INTO docutracker_workflow_step_assignees
+        (step_id,user_id,is_primary,allowed_actions) VALUES ($1,$2,true,$3)`,
+      [id, step.user_ids[0], step.allowed_actions]);
+    }
+  }
+
+  async function occurrence(documentId) {
+    const { rows: [row] } = await pool.query(`SELECT d.current_step, d.current_step_occurrence_id AS document_occurrence,
+      r.occurrence_id AS routing_occurrence FROM docutracker_documents d
+      LEFT JOIN docutracker_routing_records r ON r.document_id=d.id AND r.step_order=d.current_step
+      WHERE d.id=$1`, [documentId]);
+    return row;
+  }
+
+  function assertAlignedVisit(row, step, previous) {
+    assert.equal(row.current_step, step);
+    assert.ok(row.document_occurrence);
+    assert.equal(row.document_occurrence, row.routing_occurrence);
+    if (previous) assert.notEqual(row.document_occurrence, previous.document_occurrence);
+  }
+
+  const activeMayor = async () => ({
+    id: (await pool.query(`SELECT id FROM users WHERE role='mayor' AND is_active=true
+      AND email LIKE '%@fixture.invalid' ORDER BY created_at DESC LIMIT 1`)).rows[0].id,
+    role: 'mayor',
+  });
+
+  await t.test('native and external submission, Forward, intermediate Approve, Return and Admin Recovery align occurrences', async () => {
+    const mayor = await activeMayor();
+    await publishedFixture('memo', 100, [current, current, mayor]);
+    await publishedFixture('purchaseRequest', 100, [current, current, current]);
+    for (const documentType of ['memo', 'purchaseRequest']) {
+      await permission(creator, 'create_draft', true, documentType);
+      await permission(creator, 'submit', true, documentType);
+      const doc = await workflow.createDocument(pool, creator, {
+        document_type: documentType, title: 'Synthetic occurrence regression',
+      });
+      assert.deepEqual(await occurrence(doc.id), {
+        current_step: null, document_occurrence: null, routing_occurrence: null,
+      });
+      await workflow.transitionDocument(pool, creator, doc.id, 'submit');
+      const submitted = await occurrence(doc.id);
+      assertAlignedVisit(submitted, 1);
+      await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'forward', {});
+      const forwarded = await occurrence(doc.id);
+      assertAlignedVisit(forwarded, 2, submitted);
+      await workflow.transitionDocument(pool, current, doc.id, 'return', { remarks: 'Synthetic revisit' });
+      const returned = await occurrence(doc.id);
+      assertAlignedVisit(returned, 1, forwarded);
+      await authorizedWorkflow.transitionDocument(pool, current, doc.id, 'approve', {});
+      const approved = await occurrence(doc.id);
+      assertAlignedVisit(approved, 2, returned);
+      await workflow.recoverDocumentAssignment(pool, admin, doc.id, {
+        current_holder_id: current.id, remarks: 'Synthetic authorized reassignment',
+      });
+      assertAlignedVisit(await occurrence(doc.id), 2, approved);
+    }
+    const { document: external } = await workflow.registerExternalDocument(pool, creator, {
+      document_type: 'purchaseRequest', title: 'Synthetic external occurrence',
+      document_format: 'physical_only', registration_acknowledged: true,
+      physical_page_count: 1, physical_condition: 'intact',
+    });
+    assert.equal((await occurrence(external.id)).document_occurrence, null);
+    await workflow.transitionDocument(pool, creator, external.id, 'submit');
+    assertAlignedVisit(await occurrence(external.id), 1);
+  });
+
+  async function legacyMemo(reviewer, version) {
+    const doc = await document('internal', { type: 'memo' });
+    await pool.query(`UPDATE docutracker_documents SET workflow_version=$2,current_holder_id=$3 WHERE id=$1`,
+      [doc.id, version, reviewer.id]);
+    await pool.query('UPDATE docutracker_routing_records SET assignee_id=$2 WHERE document_id=$1', [doc.id, reviewer.id]);
+    return doc;
+  }
+
+  await t.test('legacy Memorandum initializes one aligned occurrence across a challenge and concurrent signing', async () => {
+    const mayor = await activeMayor();
+    const doc = await legacyMemo(mayor, 99);
+    const field = await fieldFor(doc, mayor);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [field]);
+    const input = {};
+    const confirm = await authorized(mayor, `/documents/${doc.id}/signature-fields/${field}/sign`, input,
+      () => builder.signDocumentField(pool, mayor, doc.id, field, input));
+    assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    assert.equal((await occurrence(doc.id)).routing_occurrence, null);
+    assert.equal((await signedFields(doc))[0].signed_at, null);
+    const results = await Promise.allSettled([confirm.run(), confirm.run()]);
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+    const row = await occurrence(doc.id);
+    assertAlignedVisit(row, 1);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: await get(doc.id), userId: mayor.id }), true);
+  });
+
+  await t.test('first signing of a missing official slot rolls back on challenge and on a failed write', async () => {
+    const mayor = await activeMayor();
+    const doc = await legacyMemo(mayor, 99);
+    const input = {};
+    const confirm = await authorized(mayor, `/documents/${doc.id}/signature-fields/own`, input,
+      () => builder.addOwnSignatureField(pool, mayor, doc.id, input));
+    assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    assert.deepEqual(await signedFields(doc), []);
+    await pool.query(`CREATE FUNCTION fixture_fail_official_slot() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture stopped official slot insertion'; END $$;
+      CREATE TRIGGER fixture_fail_official_slot BEFORE INSERT ON docutracker_signature_fields
+      FOR EACH ROW EXECUTE FUNCTION fixture_fail_official_slot()`);
+    try {
+      await assert.rejects(confirm.run(), /fixture stopped official slot insertion/);
+      assert.equal((await occurrence(doc.id)).document_occurrence, null);
+      assert.equal((await occurrence(doc.id)).routing_occurrence, null);
+      assert.deepEqual(await signedFields(doc), []);
+    } finally {
+      await pool.query(`DROP TRIGGER fixture_fail_official_slot ON docutracker_signature_fields;
+        DROP FUNCTION fixture_fail_official_slot()`);
+    }
+    await confirm.run();
+    assertAlignedVisit(await occurrence(doc.id), 1);
+    assert.equal((await signedFields(doc)).length, 1);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: await get(doc.id), userId: mayor.id }), true);
+  });
+
+  await t.test('conflicting or missing current routing evidence blocks signing without mutating either reference', async () => {
+    const mayor = await activeMayor();
+    const doc = await legacyMemo(mayor, 99);
+    const field = await fieldFor(doc, mayor);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [field]);
+    await setOccurrence(doc, randomUUID());
+    await pool.query('UPDATE docutracker_routing_records SET occurrence_id=$2 WHERE document_id=$1', [doc.id, randomUUID()]);
+    const before = await occurrence(doc.id);
+    const action = () => builder.signDocumentField(pool, mayor, doc.id, field, {});
+    await assert.rejects(action(), { code: 'CONFLICT' });
+    assert.deepEqual(await occurrence(doc.id), before);
+    assert.equal((await signedFields(doc))[0].signed_at, null);
+    await setOccurrence(doc, null);
+    await pool.query('DELETE FROM docutracker_routing_records WHERE document_id=$1', [doc.id]);
+    await assert.rejects(action(), { code: 'CONFLICT' });
+    assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    assert.equal((await pool.query('SELECT 1 FROM docutracker_routing_records WHERE document_id=$1', [doc.id])).rowCount, 0);
+  });
+
+  await t.test('final approval authority remains separate from active pinned workflow assignment', async (authority) => {
+    await publishedFixture('memo', 101, [current]);
+    const doc = await legacyMemo(current, 101);
+    const field = await fieldFor(doc, current);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [field]);
+    const signer = await enrollment.getMyEnrollmentState(pool, current);
+    if (!signer.active) await activateSpecimen();
+    assert.equal((await workflow.authorizeStepWorkflowAction(pool, {
+      user: current, document: await get(doc.id), action: 'approve',
+    })).allowed, true);
+    assert.equal(await workflow.isAuthorizedMayorOrOic(pool, {
+      document: await get(doc.id), userId: current.id,
+    }), false);
+    await assert.rejects(workflow.transitionDocument(pool, current, doc.id, 'approve'), /Only the Mayor/);
+    assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    await authority.test('standalone signing also requires official final approval authority', async () => {
+      const input = {};
+      const attempt = fixtureSigningAttempt(pool, current, {
+        originalUrl: `/documents/${doc.id}/signature-fields/${field}/sign`, body: input,
+      }, () => builder.signDocumentField(pool, current, doc.id, field, input));
+      await assert.rejects(async () => {
+        try {
+          await attempt.run();
+        } catch (error) {
+          if (error.code !== 'SIGNATURE_AUTHORIZATION_REQUIRED') throw error;
+          await attempt.confirm();
+          await attempt.run();
+        }
+      }, { code: 'FORBIDDEN' });
+      assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    });
+    await assert.rejects(builder.addOwnSignatureField(pool, current, doc.id, {}), { code: 'FORBIDDEN' });
+    const preparatoryField = await fieldFor(doc, current);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Prepared by' WHERE id=$1", [preparatoryField]);
+    await (await signField(doc, preparatoryField)).run();
+    const preparation = (await signedFields(doc)).find((signed) => signed.id === preparatoryField);
+    assert.equal(preparation.signed_by, current.id);
+    assert.equal((await occurrence(doc.id)).document_occurrence, null);
+    assert.equal(await workflow.hasUserSignedDocument(pool, { document: await get(doc.id), userId: current.id }), false);
+    const administratorDoc = await legacyMemo(admin, 101);
+    const administratorField = await fieldFor(administratorDoc, admin);
+    await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [administratorField]);
+    await assert.rejects(builder.signDocumentField(pool, admin, administratorDoc.id, administratorField, {}), { code: 'FORBIDDEN' });
+    assert.equal((await occurrence(administratorDoc.id)).document_occurrence, null);
+  });
+
+  await t.test('delegated final signing requires the authorized action, exact workflow version and step, and an active designation', async () => {
+    const mayor = await activeMayor();
+    await publishedFixture('memo', 103, [mayor, mayor]);
+    await publishedFixture('memo', 104, [mayor, mayor]);
+    const backupSteps = (await pool.query(`SELECT id,workflow_version,step_order FROM docutracker_workflow_steps
+      WHERE document_type='memo' AND workflow_version IN (103,104)`)).rows;
+    for (const step of backupSteps) {
+      await pool.query(`INSERT INTO docutracker_workflow_step_assignees
+        (step_id,user_id,is_primary,backup_rank,allowed_actions) VALUES ($1,$2,false,1,ARRAY['approve','forward'])`,
+      [step.id, backup.id]);
+    }
+    const finalStep = backupSteps.find((step) => step.workflow_version === 103 && step.step_order === 2);
+    const memorial = await document('internal', { type: 'memo', status: 'approved' });
+    const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_oic_designations
+      (primary_user_id,alternate_user_id,acting_title,reason,effective_start_at,effective_end_at,
+       allowed_actions,memo_source,memo_number,memo_date,memo_document_id,status,submitted_by,verified_by,verified_at)
+      VALUES ($1,$2,'Fixture approved alternate','Synthetic exact final signatory',now()-interval '1 hour',
+        now()+interval '1 hour',ARRAY['approve'],'docutracker_document','FIXTURE-EXACT',CURRENT_DATE,
+        $3,'approved',$4,$5,now()) RETURNING id`, [mayor.id, backup.id, memorial.id, creator.id, admin.id]);
+    await pool.query(`INSERT INTO docutracker_oic_designation_scopes
+      (designation_id,primary_user_id,document_type,signatory_role,scope_type,workflow_version,workflow_step_id,
+       step_order_snapshot,effective_range,is_approved_active)
+      VALUES ($1,$2,'memo',$3,'workflow_step',103,$4,2,tstzrange(now()-interval '1 hour',now()+interval '1 hour'),true)`,
+    [id, mayor.id, `workflow_step:${finalStep.id}`, finalStep.id]);
+    async function assignedFinal(version) {
+      const doc = await legacyMemo(mayor, version);
+      await pool.query('UPDATE docutracker_documents SET current_step=2 WHERE id=$1', [doc.id]);
+      await pool.query('UPDATE docutracker_routing_records SET step_order=2 WHERE document_id=$1', [doc.id]);
+      const field = await fieldFor(doc, mayor);
+      await pool.query("UPDATE docutracker_signature_fields SET label='Approved by' WHERE id=$1", [field]);
+      return { doc, field };
+    }
+    const eligible = await assignedFinal(103);
+    const otherVersion = await assignedFinal(104);
+    const act = ({ doc, field }) => builder.signDocumentField(pool, backup, doc.id, field, {});
+    await assert.rejects(act(eligible), { code: 'FORBIDDEN' });
+    await pool.query("UPDATE docutracker_oic_designations SET allowed_actions=ARRAY['approve','sign_in_app'] WHERE id=$1", [id]);
+    await assert.rejects(act(otherVersion), { code: 'FORBIDDEN' });
+    const otherStep = await legacyMemo(mayor, 103);
+    const intermediateField = await fieldFor(otherStep, mayor);
+    await assert.rejects(act({ doc: otherStep, field: intermediateField }), { code: 'FORBIDDEN' });
+    const direct = await authorized(mayor, `/documents/${otherStep.id}/signature-fields/${intermediateField}/sign`, {},
+      () => builder.signDocumentField(pool, mayor, otherStep.id, intermediateField, {}));
+    await direct.run();
+    assertAlignedVisit(await occurrence(otherStep.id), 1);
+    const confirmation = await authorized(backup, `/documents/${eligible.doc.id}/signature-fields/${eligible.field}/sign`, {},
+      () => act(eligible));
+    await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()-interval '1 minute' WHERE id=$1", [id]);
+    await assert.rejects(confirmation.run(), { code: 'FORBIDDEN' });
+    await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()+interval '1 hour' WHERE id=$1", [id]);
+    await confirmation.run();
+    assertAlignedVisit(await occurrence(eligible.doc.id), 2);
+    const [signed] = await signedFields(eligible.doc);
+    assert.equal(signed.signed_by, backup.id);
+    const { rows: [attribution] } = await pool.query(`SELECT oic_designation_id,signer_position_snapshot
+      FROM docutracker_signature_fields WHERE id=$1`, [eligible.field]);
+    assert.equal(attribution.oic_designation_id, id);
+    assert.equal(attribution.signer_position_snapshot, 'Fixture approved alternate');
+    const finished = await authorizedWorkflow.transitionDocument(pool, backup, eligible.doc.id, 'approve', {});
+    assert.equal(finished.status, 'approved');
+    const revoked = await assignedFinal(103);
+    await pool.query("UPDATE docutracker_oic_designations SET status='revoked',revoked_at=now(),revoked_by=$2 WHERE id=$1",
+      [id, admin.id]);
+    await assert.rejects(act(revoked), { code: 'FORBIDDEN' });
+    assert.equal((await occurrence(revoked.doc.id)).document_occurrence, null);
+  });
+
+  await t.test('named Mayor designation preserves the exact-step boundary', async () => {
+    const mayor = await activeMayor();
+    const doc = await legacyMemo(mayor, 100);
+    const docForDesignation = await document('internal', { type: 'memo', status: 'approved' });
+    const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_oic_designations
+      (primary_user_id,alternate_user_id,acting_title,reason,effective_start_at,effective_end_at,
+       allowed_actions,memo_source,memo_number,memo_date,memo_document_id,status,submitted_by,verified_by,verified_at)
+      VALUES ($1,$2,'Fixture Mayor alternate','Synthetic named role',now()-interval '1 hour',
+        now()+interval '1 hour',ARRAY['approve'],'docutracker_document','FIXTURE-NAMED',CURRENT_DATE,
+        $3,'approved',$4,$5,now()) RETURNING id`, [mayor.id, backup.id, docForDesignation.id, creator.id, admin.id]);
+    await pool.query(`INSERT INTO docutracker_oic_designation_scopes
+      (designation_id,primary_user_id,document_type,signatory_role,scope_type,workflow_version,
+       effective_range,is_approved_active)
+      VALUES ($1,$2,'memo','memo_approved_by','signatory_role',99,
+       tstzrange(now()-interval '1 hour',now()+interval '1 hour'),true)`, [id, mayor.id]);
+    await pool.query(`UPDATE docutracker_routing_config_versions
+      SET steps=jsonb_set(steps,'{0,assignee_source}','"active_mayor"')
+      WHERE document_type='memo' AND version=100`);
+    await pool.query(`UPDATE docutracker_workflow_steps SET assignee_source='active_mayor'
+      WHERE document_type='memo' AND workflow_version=100 AND step_order=1`);
+    const args = { user: backup, document: await get(doc.id), action: 'approve' };
+    assert.equal((await workflow.authorizeStepWorkflowAction(pool, { ...args, exactOicOnly: true })).allowed, false);
+    assert.equal((await workflow.authorizeStepWorkflowAction(pool, args)).allowed, false,
+      'A named scope on version 99 must not establish step-one approval on version 100');
+  });
+
+  await t.test('Release uses independent permission and preserves protected View restrictions', async () => {
+    const { releaseDocument } = require('../src/services/docutrackerReleaseService');
+    const doc = await document('restricted', { type: 'memo' });
+    await pool.query('UPDATE docutracker_documents SET release_required=true WHERE id=$1', [doc.id]);
+    const payload = { department_id: office };
+    await permission(creator, 'release', true, 'memo');
+    await assert.rejects(releaseDocument(pool, creator, doc.id, payload), /only after final approval/);
+    await pool.query("UPDATE docutracker_documents SET status='approved' WHERE id=$1", [doc.id]);
+    await permission(backup, 'release', false, 'memo');
+    assert.equal(await view(backup, await get(doc.id), 'release'), false);
+    await permission(outsider, 'release', true, 'memo');
+    await permission(outsider, 'view', false, 'memo');
+    await assert.rejects(releaseDocument(pool, outsider, doc.id, payload), { code: 'FORBIDDEN' });
+    await pool.query(`DELETE FROM docutracker_permissions WHERE user_id=$1 AND document_type='memo' AND action='view'`,
+      [outsider.id]);
+    assert.equal(await view(outsider, await get(doc.id), 'view'), false);
+    const result = await releaseDocument(pool, outsider, doc.id, payload);
+    assert.equal(result.document.content_redacted, true);
+    const released = await get(doc.id);
+    assert.equal(released.released_by, outsider.id);
+    assert.equal(released.status, 'approved');
   });
 });

@@ -5,12 +5,33 @@
 -- Run AFTER phase 1 (docutracker-install-core.sql) completes successfully.
 -- Run BEFORE phase 3 (docutracker-install-post-production-hardening.sql).
 --
--- This script is large and may require data fixes if constraints fail; fix rows,
--- then re-run with ON_ERROR_STOP.
+-- Historical reconstruction only. Restore the starting database if a phase fails.
 --
 -- USAGE:
---   psql -d hrms_plaridel -v ON_ERROR_STOP=1 -f backend/scripts/migrations/docutracker/docutracker-install-production-hardening-apply-once.sql
+--   psql -X -d historical_sandbox -v ON_ERROR_STOP=1 -f backend/scripts/migrations/docutracker/docutracker-install-production-hardening-apply-once.sql
 -- =============================================================================
+
+\set ON_ERROR_STOP on
+SET search_path = public, pg_temp;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('public.docutracker_permissions')
+      AND conname = 'docutracker_permissions_action_check_v1'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = to_regclass('public.docutracker_documents')
+      AND conname = 'docutracker_documents_status_check_prod_v2'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('public.docutracker_documents')
+      AND attname IN ('release_required', 'current_step_occurrence_id') AND NOT attisdropped
+  ) THEN
+    RAISE EXCEPTION 'Historical DocuTracker phase 2 requires the preceding historical phase and cannot run on a newer schema.';
+  END IF;
+END $$;
 
 -- DocuTracker production hardening (apply-once, labeled sections)
 -- Date: 2026-04-16

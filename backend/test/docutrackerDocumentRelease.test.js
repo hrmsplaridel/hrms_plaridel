@@ -1,5 +1,5 @@
 const test = require('node:test');
-require('./helpers/isolatedSignatureDependencies');
+require('./helpers/docutrackerSigningUnitDependencies');
 const assert = require('node:assert/strict');
 const {
   canUserPerformDocumentAction,
@@ -480,6 +480,7 @@ function finalApprovalPool({ documentType, requiresRelease, sourceModule = null 
     title: 'Final notice',
     document_type: documentType,
     workflow_version: 1,
+    current_step_occurrence_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab',
     status: 'in_review',
     current_step: 2,
     created_by: 'staff-1',
@@ -516,7 +517,7 @@ function finalApprovalPool({ documentType, requiresRelease, sourceModule = null 
       if (sql.includes("LOWER(COALESCE(u.role, '')) = 'mayor'")) {
         return { rowCount: 1, rows: [{ employee_id: 'mayor-1', name: 'Mayor' }] };
       }
-      if (sql.includes('FROM docutracker_signature_fields') && sql.includes('signed_by')) {
+      if (sql.includes('FROM docutracker_signature_enrollment_events')) {
         return { rowCount: 1, rows: [{ '?column?': 1 }] };
       }
       if (sql.includes('FROM docutracker_document_types')) {

@@ -402,6 +402,8 @@ async function bootstrapBaselineAndMigrations38To45(client, expectedName) {
     'utf8'
   );
   await client.query(m45);
+  const signingSchema = fs.readFileSync(path.join(migDir, '..', '20261116_signature_security.sql'), 'utf8');
+  await client.query(signingSchema);
 }
 
 async function seedWorkflow(pool, { documentType, version = 1, steps }) {
@@ -534,12 +536,22 @@ test('Migration 45 actual PostgreSQL verification: mandatory step-scoped OIC, le
       [U_PRIMARY_2, SAMPLE_PNG]
     );
     const primaryAssetId = primaryAssetRes.rows[0].id;
+    await pool.query('UPDATE docutracker_signature_assets SET image_bytes = $2 WHERE id = $1', [
+      primaryAssetId, require('../src/services/signatureSecurity').encryptSignature(SAMPLE_PNG, {
+        assetId: primaryAssetId, ownerId: U_PRIMARY_2, mimeType: 'image/png',
+      }),
+    ]);
     const backupAssetRes = await pool.query(
       `INSERT INTO docutracker_signature_assets (owner_user_id, image_bytes, mime_type, source_type, display_name, is_saved)
        VALUES ($1::uuid, $2, 'image/png', 'drawn', 'Backup Verified', true) RETURNING id`,
       [U_BACKUP_2, SAMPLE_PNG]
     );
     const backupAssetId = backupAssetRes.rows[0].id;
+    await pool.query('UPDATE docutracker_signature_assets SET image_bytes = $2 WHERE id = $1', [
+      backupAssetId, require('../src/services/signatureSecurity').encryptSignature(SAMPLE_PNG, {
+        assetId: backupAssetId, ownerId: U_BACKUP_2, mimeType: 'image/png',
+      }),
+    ]);
     await pool.query(
       `INSERT INTO docutracker_signature_enrollments
          (user_id, version_no, asset_id, status, verified_by, verified_at, verification_method, activated_at)

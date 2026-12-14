@@ -1,5 +1,5 @@
 const test = require('node:test');
-require('./helpers/isolatedSignatureDependencies');
+require('./helpers/docutrackerSigningUnitDependencies');
 const assert = require('node:assert/strict');
 const {
   VALID_STATUSES,
@@ -16,6 +16,7 @@ const {
   insertNotificationIfNotRecent,
   getEffectivePermissionExplanation,
   updateDocumentMetadata,
+  hasUserSignedDocument,
   recoverDocumentAssignment,
   listDocuments,
   canUserPerformTypeAction,
@@ -1406,6 +1407,7 @@ function signatureStepPool({ requiresSignature, signed }) {
           id: 'doc-sign',
           document_type: 'memo',
           workflow_version: 1,
+          current_step_occurrence_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab',
           status: 'in_review',
           current_step: 1,
           created_by: 'creator-1',
@@ -1433,7 +1435,7 @@ function signatureStepPool({ requiresSignature, signed }) {
         }],
       };
     }
-    if (sql.includes('FROM docutracker_signature_fields') && sql.includes('signed_by')) {
+    if (sql.includes('FROM docutracker_signature_enrollment_events')) {
       return { rowCount: signed ? 1 : 0, rows: signed ? [{ '?column?': 1 }] : [] };
     }
     return { rowCount: 0, rows: [] };
@@ -1455,6 +1457,29 @@ test('signature-required step blocks approve and forward until the reviewer sign
   }
 });
 
+test('the same reviewer must sign separate workflow steps and returned occurrences', async () => {
+  const document = {
+    id: '11111111-1111-4111-8111-111111111111', document_type: 'memo', workflow_version: 4,
+    current_step: 1, current_step_occurrence_id: '22222222-2222-4222-8222-222222222222',
+  };
+  const userId = '33333333-3333-4333-8333-333333333333';
+  const client = { query: async (sql, params) => {
+    assert.match(sql, /FROM docutracker_signature_enrollment_events/);
+    assert.match(sql, /f.signed_by = \$2/);
+    assert.match(sql, /s.step_order = \$5/);
+    assert.match(sql, /step_occurrence_id.*= \$6/);
+    const fulfilled = params[1] === userId && params[4] === document.current_step &&
+      params[5] === document.current_step_occurrence_id;
+    return { rows: fulfilled ? [{ id: 'native-field' }] : [] };
+  } };
+  assert.equal(await hasUserSignedDocument(client, { document, userId }), true);
+  assert.equal(await hasUserSignedDocument(client, { document: { ...document, current_step: 2 }, userId }), false);
+  assert.equal(await hasUserSignedDocument(client, {
+    document: { ...document, current_step_occurrence_id: '44444444-4444-4444-8444-444444444444' }, userId,
+  }), false);
+  assert.equal(await hasUserSignedDocument(client, { document: { ...document, current_step_occurrence_id: null }, userId }), false);
+});
+
 test('signature gate passes once signed and is skipped for steps that do not require it', async () => {
   for (const scenario of [
     { requiresSignature: true, signed: true },
@@ -1467,7 +1492,7 @@ test('signature gate passes once signed and is skipped for steps that do not req
       assert.doesNotMatch(String(err.message), /requires your signature/);
     }
     const checkedSignature = calls.some(
-      (c) => c.sql.includes('FROM docutracker_signature_fields') && c.sql.includes('signed_by')
+      (c) => c.sql.includes('FROM docutracker_signature_enrollment_events')
     );
     assert.equal(checkedSignature, scenario.requiresSignature);
   }
@@ -1485,6 +1510,7 @@ function mayorMemoPool({
         rowCount: 1,
         rows: [{
           id: 'doc-memo',
+          current_step_occurrence_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab',
           document_type: documentType,
           workflow_version: 1,
           status: 'in_review',
@@ -1521,7 +1547,7 @@ function mayorMemoPool({
     if (sql.includes("LOWER(COALESCE(u.role, '')) = 'mayor'")) {
       return { rowCount: 1, rows: [{ employee_id: 'mayor-1', name: 'Mayor' }] };
     }
-    if (sql.includes('FROM docutracker_signature_fields') && sql.includes('signed_by')) {
+    if (sql.includes('FROM docutracker_signature_enrollment_events')) {
       return { rowCount: signed ? 1 : 0, rows: signed ? [{ '?column?': 1 }] : [] };
     }
     return { rowCount: 0, rows: [] };
@@ -1802,6 +1828,8 @@ const SIGNATURE_REVIEWER = '11111111-1111-4111-8111-111111111111';
 const SIGNATURE_OTHER = '22222222-2222-4222-8222-222222222222';
 const SIGNATURE_FIELD = '33333333-3333-4333-8333-333333333333';
 const SIGNATURE_NEXT = '44444444-4444-4444-8444-444444444444';
+const VERIFIED_ASSET = '55555555-5555-4555-8555-555555555555';
+const VERIFIED_ENROLLMENT = '66666666-6666-4666-8666-666666666666';
 const SIGNATURE_PNG = Buffer.concat([
   Buffer.from('89504e470d0a1a0a', 'hex'),
   Buffer.from('docutracker-signature'),
@@ -1842,16 +1870,22 @@ function createAtomicSignaturePool({
   failDocumentUpdate = false,
   reviewerSpotTaken = false,
   documentType = 'memo',
+  enforce = false,
+  verified = false,
+  occupiedOfficial = false,
+  status = 'in_review',
+  finalMemo = false,
 } = {}) {
   const events = [];
   let signatureInsert = null;
   let committed = {
     doc: {
-      id: 'doc-sign',
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac',
       document_type: documentType,
       workflow_version: 1,
-      status: 'in_review',
-      current_step: 1,
+          current_step_occurrence_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab',
+      status,
+      current_step: finalMemo ? 2 : 1,
       created_by: 'creator-1',
       current_holder_id: SIGNATURE_REVIEWER,
       title: 'Memo',
@@ -1897,7 +1931,7 @@ function createAtomicSignaturePool({
           events.push('ROLLBACK');
           return { rowCount: 0, rows: [] };
         }
-        if (sql.includes('SELECT * FROM docutracker_documents WHERE id = $1 FOR UPDATE')) {
+        if (sql.includes('SELECT * FROM docutracker_documents WHERE id = $1') && sql.includes('FOR UPDATE')) {
           const slot = beginLock();
           releaseHeld = slot.release;
           await slot.wait;
@@ -1905,6 +1939,15 @@ function createAtomicSignaturePool({
           return { rowCount: 1, rows: [{ ...draft.doc }] };
         }
         const state = draft || committed;
+        if (sql.includes('SELECT * FROM docutracker_documents WHERE id = $1')) {
+          return { rowCount: 1, rows: [{ ...state.doc }] };
+        }
+        if (sql.includes('FROM docutracker_routing_records') && sql.includes('FOR UPDATE')) {
+          return { rowCount: 1, rows: [{
+            id: 'routing-1', assignee_id: state.doc.current_holder_id,
+            status: state.doc.status, occurrence_id: state.doc.current_step_occurrence_id,
+          }] };
+        }
         if (sql.includes('FROM docutracker_transition_requests') && sql.trim().startsWith('SELECT')) {
           const saved = state.requests[`${params[1]}:${params[2]}`];
           return saved
@@ -1919,17 +1962,48 @@ function createAtomicSignaturePool({
           return { rowCount: 1, rows: [] };
         }
         if (sql.includes('a.allowed_actions')) {
-          if (revokeAssignment || Number(params[2]) !== 1) {
+          if (revokeAssignment || Number(params[2]) !== (finalMemo ? 2 : 1)) {
             return { rowCount: 0, rows: [] };
           }
           return {
             rowCount: 1,
             rows: [{
+              user_id: finalMemo ? SIGNATURE_REVIEWER : undefined,
               is_enabled: true,
               allowed_actions: ['approve', 'forward', 'reject', 'return'],
               is_primary: true,
             }],
           };
+        }
+        if (finalMemo && sql.includes("LOWER(COALESCE(u.role, '')) = 'mayor'")) {
+          return { rowCount: 1, rows: [{ employee_id: SIGNATURE_REVIEWER, name: 'Acting test reviewer' }] };
+        }
+        if (sql.includes('to_regclass') && sql.includes('docutracker_signature_enrollments')) {
+          return { rows: [{ ready: true }], rowCount: 1 };
+        }
+        if (sql.includes('FROM docutracker_signature_enrollment_settings')) {
+          return { rows: [{ enforcement_mode: enforce ? 'enforce' : 'warn' }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT e.id') && sql.includes('FROM docutracker_signature_enrollments e')) {
+          return { rows: verified ? [{ status: 'active', asset_id: VERIFIED_ASSET, id: VERIFIED_ENROLLMENT, version_no: 2 }] : [] };
+        }
+        if (sql.includes('SELECT a.id, a.mime_type, a.image_bytes')) {
+          assert.equal(params[0], VERIFIED_ASSET);
+          assert.equal(params[1], SIGNATURE_REVIEWER);
+          const { encryptSignature } = require('../src/services/signatureSecurity');
+          const image = encryptSignature(Buffer.from(SIGNATURE_PNG, 'base64'), {
+            assetId: VERIFIED_ASSET, ownerId: SIGNATURE_REVIEWER, mimeType: 'image/png',
+          });
+          return { rows: [{ id: VERIFIED_ASSET, image_bytes: image, mime_type: 'image/png' }], rowCount: 1 };
+        }
+        if (sql.includes('FROM docutracker_workflow_steps') && !sql.includes('JOIN')) {
+          return { rows: [{ id: SIGNATURE_FIELD, enabled: true }], rowCount: 1 };
+        }
+        if (sql.includes('INSERT INTO docutracker_signature_enrollment_events')) {
+          const record = JSON.parse(params[6]).fulfillment;
+          state.signed = Boolean(record?.step_occurrence_id === state.doc.current_step_occurrence_id);
+          state.fulfillment = record;
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes('docutracker_routing_config_versions')) {
           return {
@@ -1944,18 +2018,26 @@ function createAtomicSignaturePool({
                   assignee_type: 'user',
                   requires_signature: requiresSignature,
                 },
-                { step_order: 2, assignee_type: 'user' },
+                { step_order: 2, assignee_type: 'user', requires_signature: finalMemo },
               ],
             }],
           };
         }
         if (
-          sql.includes('FROM docutracker_signature_fields') &&
-          sql.includes('signed_by = $2')
+          sql.includes('FROM docutracker_signature_enrollment_events')
         ) {
           return state.signed
             ? { rowCount: 1, rows: [{ '?column?': 1 }] }
             : { rowCount: 0, rows: [] };
+        }
+        if (
+          sql.includes('label = ANY($3::text[])')
+        ) {
+          return occupiedOfficial ? { rowCount: 1, rows: [{
+            id: SIGNATURE_FIELD, document_id: state.doc.id, assigned_signer_id: SIGNATURE_REVIEWER,
+            label: finalMemo ? 'Approved by' : 'Requested by', signed_at: '2026-01-01T00:00:00Z',
+            locked_at: '2026-01-01T00:00:00Z', signature_asset_id: VERIFIED_ASSET,
+          }] } : { rowCount: 0, rows: [] };
         }
         if (
           sql.includes('SELECT * FROM docutracker_signature_fields') &&
@@ -2041,10 +2123,10 @@ function createAtomicSignaturePool({
         }
         if (sql.includes('UPDATE docutracker_signature_fields')) {
           events.push('signature-update');
-          state.signed = true;
           state.fieldSigned = true;
           state.signatureWrites += 1;
-          return { rowCount: 1, rows: [{ id: params[3] }] };
+          return { rowCount: 1, rows: [{ id: params[3], signed_at: '2026-01-02T00:00:00Z',
+            signed_by: params[1], signature_asset_id: params[0] }] };
         }
         if (
           sql.includes('INSERT INTO docutracker_document_history') &&
@@ -2088,7 +2170,7 @@ function createAtomicSignaturePool({
 
   return {
     events,
-    pool: { connect: async () => makeClient() },
+    pool: { connect: async () => makeClient(), query: (...args) => makeClient().query(...args) },
     snapshot() {
       return committed;
     },
@@ -2139,6 +2221,91 @@ test('sign and forward saves a free signature and moves the step together', asyn
   assert.equal(harness.signatureInsert()[6], 0.044);
   assert.equal(saved.history.some((row) => row.action === 'forwarded'), true);
   assert.equal(saved.history.some((row) => String(row.remarks).includes('Signature')), true);
+});
+
+test('strict Sign & Approve and Sign & Forward require and record the current verified specimen', async () => {
+  for (const action of ['approve', 'forward']) {
+    const signature = action === 'approve'
+      ? officialTransitionSignature({ image_base64: undefined })
+      : freeTransitionSignature({ image_base64: undefined });
+    const unenrolled = createAtomicSignaturePool({ enforce: true });
+    await assert.rejects(transitionDocument(unenrolled.pool, signatureReviewer,
+      'doc-sign', action, { signature }), /verify your personal signature/);
+    assert.equal(unenrolled.snapshot().signatureWrites, 0);
+    assert.equal(unenrolled.snapshot().doc.current_step, 1);
+
+    const enrolled = createAtomicSignaturePool({ enforce: true, verified: true });
+    await transitionDocument(enrolled.pool, signatureReviewer, 'doc-sign', action, { signature });
+    const saved = enrolled.snapshot();
+    assert.equal(saved.signatureWrites, 1);
+    assert.equal(saved.doc.current_step, 2);
+    assert.equal(saved.fulfillment.enrollment_id, VERIFIED_ENROLLMENT);
+    assert.equal(saved.fulfillment.asset.id, VERIFIED_ASSET);
+    assert.equal(saved.fulfillment.action, `sign_and_${action}`);
+  }
+});
+
+test('occupied Purchase Request slots append a linked signature for either workflow action', async () => {
+  for (const action of ['approve', 'forward']) {
+    const args = { documentType: 'purchaseRequest', occupiedOfficial: true, verified: true };
+    const harness = createAtomicSignaturePool(args);
+    const signature = { supplemental_original_field_id: SIGNATURE_FIELD };
+    await transitionDocument(harness.pool, signatureReviewer, 'doc-sign', action, { signature });
+    const saved = harness.snapshot();
+    assert.equal(saved.signatureWrites, 1);
+    assert.equal(saved.fulfillment.supplemental.original_field_id, SIGNATURE_FIELD);
+    assert.equal(saved.fulfillment.supplemental.responsibility, 'Requested by');
+    assert.equal(saved.fulfillment.action, `supplemental_sign_and_${action}`);
+    assert.equal(saved.fulfillment.receipt_key.length, 64);
+    assert.notEqual(harness.signatureInsert()[0], SIGNATURE_FIELD);
+
+    const rollback = createAtomicSignaturePool({ ...args, failDocumentUpdate: true });
+    await assert.rejects(transitionDocument(rollback.pool, signatureReviewer, 'doc-sign', action, { signature }));
+    assert.equal(rollback.snapshot().signatureWrites, 0);
+    assert.equal(rollback.snapshot().fulfillment, undefined);
+
+    const wrongSlot = createAtomicSignaturePool(args);
+    await assert.rejects(transitionDocument(wrongSlot.pool, signatureReviewer, 'doc-sign', action, {
+      signature: { supplemental_original_field_id: SIGNATURE_OTHER },
+    }), /unfulfilled supplemental signing obligation/);
+    assert.equal(wrongSlot.events.includes('signature-insert'), false);
+
+    const inactive = createAtomicSignaturePool({ ...args, verified: false });
+    await assert.rejects(transitionDocument(inactive.pool, signatureReviewer, 'doc-sign', action, { signature }), /verify your personal signature/);
+    assert.equal(inactive.events.includes('signature-insert'), false);
+  }
+});
+
+test('standalone supplemental signing records current fulfillment without transitioning', async () => {
+  const builder = require('../src/services/docutrackerDocumentBuilderService');
+  const options = { documentType: 'purchaseRequest', occupiedOfficial: true, verified: true, status: 'returned' };
+  const documentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac';
+  const signature = { supplemental_original_field_id: SIGNATURE_FIELD };
+  const harness = createAtomicSignaturePool(options);
+  await builder.addOwnSignatureField(harness.pool, signatureReviewer, documentId, signature);
+  const saved = harness.snapshot();
+  assert.equal(saved.doc.status, 'returned');
+  assert.equal(saved.signatureWrites, 1);
+  assert.equal(saved.fulfillment.action, 'supplemental_sign');
+  assert.equal(saved.fulfillment.supplemental.original_field_id, SIGNATURE_FIELD);
+  await assert.rejects(builder.addOwnSignatureField(harness.pool, signatureReviewer, documentId, signature), /unfulfilled/);
+  assert.equal(harness.snapshot().signatureWrites, 1);
+
+  for (const variant of [{ occupiedOfficial: false }, { requiresSignature: false }, { status: 'approved' }]) {
+    const denied = createAtomicSignaturePool({ ...options, ...variant });
+    await assert.rejects(builder.addOwnSignatureField(denied.pool, signatureReviewer, documentId, signature));
+    assert.equal(denied.events.includes('signature-insert'), false);
+  }
+});
+
+test('a returned Memorandum preserves the occupied Approved by slot', async () => {
+  const harness = createAtomicSignaturePool({ finalMemo: true, occupiedOfficial: true, verified: true, status: 'returned' });
+  await transitionDocument(harness.pool, { ...signatureReviewer, role: 'mayor' }, 'doc-sign', 'approve', {
+    signature: { supplemental_original_field_id: SIGNATURE_FIELD },
+  });
+  assert.equal(harness.snapshot().fulfillment.supplemental.responsibility, 'Approved by');
+  assert.equal(harness.snapshot().fulfillment.supplemental.original_field_id, SIGNATURE_FIELD);
+  assert.notEqual(harness.signatureInsert()[0], SIGNATURE_FIELD);
 });
 
 test('a second reviewer signature is refused when the Memorandum band is taken', async () => {

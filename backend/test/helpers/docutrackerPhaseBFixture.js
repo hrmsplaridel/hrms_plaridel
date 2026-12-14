@@ -14,10 +14,30 @@ async function provisionPhaseBFixture(db, expectedName) {
   assert.equal(identity.users, null, 'Phase B requires an empty disposable database');
 
   const baseline = readFileSync(path.join(__dirname, '../../scripts/init-schema.sql'), 'utf8');
-  const fileTable = baseline.match(/CREATE TABLE IF NOT EXISTS docutracker_document_files \([\s\S]*?\r?\n\);/)[0];
-  // Resolve the existing fixture-only dependency without editing the initialization file.
-  await db.query(baseline.replace(/ALTER TABLE docutracker_document_files\r?\n  ADD COLUMN IF NOT EXISTS file_kind/,
-    (statement) => `${fileTable}\n${statement}`));
+  await db.query(baseline);
+  const { rows: [attachmentSchema] } = await db.query(`
+    SELECT
+      EXISTS (SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'public.docutracker_document_files'::regclass
+          AND attname = 'file_kind' AND attnotnull AND NOT attisdropped) AS file_kind_required,
+      EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.docutracker_document_files'::regclass
+          AND conname = 'docutracker_document_files_kind_check_v1' AND convalidated) AS file_kind_check,
+      EXISTS (SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.docutracker_physical_signatures'::regclass
+          AND confrelid = 'public.docutracker_document_files'::regclass
+          AND contype = 'f' AND convalidated) AS physical_evidence_fk,
+      EXISTS (SELECT 1 FROM pg_index
+        WHERE indexrelid = 'public.idx_docutracker_document_files_one_current'::regclass
+          AND indrelid = 'public.docutracker_document_files'::regclass
+          AND indisunique AND indisvalid AND indpred IS NOT NULL) AS current_file_index
+  `);
+  assert.deepEqual(attachmentSchema, {
+    file_kind_required: true,
+    file_kind_check: true,
+    physical_evidence_fk: true,
+    current_file_index: true,
+  });
   const version = await db.query("SELECT 1 FROM pg_constraint WHERE conname = 'docutracker_oic_scopes_step_integrity'");
   assert.equal(version.rowCount, 1, 'The fixture must have Migration 45 exact-step scope');
 }

@@ -3,6 +3,7 @@ const fs = require('fs');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { mapDocumentRow, normalizeStatus } = require('./docutrackerDocumentMapper');
 const { isProtectedDocument } = require('./docutrackerConfidentiality');
+const { initializeSigningOccurrence } = require('./docutrackerSigningContext');
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -424,7 +425,7 @@ async function inspectConfirmedPhysicalCustody(client, document, userId) {
  */
 async function evaluateStepSignatureFulfillment(
   client,
-  { document, stepConfig, userId, isMayorFinal = false, hasInAppSignedFn }
+  { document, stepConfig, userId, isMayorFinal = false, hasInAppSignedFn, oicDesignation }
 ) {
   const policy = normalizeStepSignaturePolicy(stepConfig || {});
   const mode = String(document.registration_mode || 'native').toLowerCase();
@@ -444,7 +445,7 @@ async function evaluateStepSignatureFulfillment(
 
   const inAppCompleted =
     !isExternal && IN_APP_CAPABLE_POLICIES.has(effectivePolicy)
-      ? await hasInAppSignedFn(client, { documentId: document.id, userId })
+      ? await hasInAppSignedFn(client, { document, userId, oicDesignation })
       : false;
   let resolvedOccurrenceId = document.current_step_occurrence_id || null;
   if (
@@ -582,6 +583,9 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
   const status = normalizeStatus(doc.status);
   const isActionableStatus = ['in_review', 'overdue', 'escalated', 'returned'].includes(status);
   const isMayorFinal = await workflow.isMayorFinalApproval(pool, { document: doc, config });
+  const inAppAuthority = isActionableStatus
+    ? await workflow.resolveAddOwnSignatureAuth(pool, { document: doc, user })
+    : null;
 
   const fulfillment = await evaluateStepSignatureFulfillment(pool, {
     document: doc,
@@ -589,6 +593,7 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
     userId: user.id,
     isMayorFinal,
     hasInAppSignedFn: workflow.hasUserSignedDocument,
+    oicDesignation: inAppAuthority?.oic_designation ?? null,
   });
 
   const custody = await inspectConfirmedPhysicalCustody(pool, doc, user.id);
@@ -865,19 +870,6 @@ async function recordPhysicalSignature(
       }
     }
 
-    // Ensure a durable step occurrence ID exists for this active step visit.
-    let stepOccurrenceId = doc.current_step_occurrence_id || null;
-    if (!stepOccurrenceId) {
-      stepOccurrenceId = crypto.randomUUID();
-      await client.query(
-        `UPDATE docutracker_documents
-         SET current_step_occurrence_id = $2::uuid
-         WHERE id = $1::uuid`,
-        [documentId, stepOccurrenceId]
-      );
-      doc.current_step_occurrence_id = stepOccurrenceId;
-    }
-
     const status = normalizeStatus(doc.status);
     if (!['in_review', 'overdue', 'escalated', 'returned'].includes(status)) {
       throw serviceError(
@@ -971,12 +963,13 @@ async function recordPhysicalSignature(
       document: doc,
       config,
     });
-    if (isMayorFinal && !(await workflow.isActiveMayor(client, user.id))) {
+    if (isMayorFinal) {
       const mayorAllowed = await workflow.isAuthorizedMayorOrOic(client, {
         document: doc,
         userId: user.id,
         action: workflowAction === 'approve' ? 'approve' : 'sign_physical',
         lockForShare: true,
+        oicDesignation,
       });
       if (!mayorAllowed) {
         throw serviceError(
@@ -985,29 +978,17 @@ async function recordPhysicalSignature(
           403
         );
       }
-      if (!oicDesignation) {
-        const mayor = await require('./officialSignatoryService')
-          .resolveActiveMayor(client, require('../utils/dateRangeParser').todayInHrmsTimezone())
-          .catch(() => null);
-        if (mayor?.employee_id) {
-          oicDesignation = await oic.findActiveOicDesignationForAction(client, {
-            alternateUserId: user.id,
-            primaryUserIds: [mayor.employee_id],
-            documentType: doc.document_type,
-            signatoryRole: 'memo_approved_by',
-            action: 'sign_physical',
-            lockForShare: true,
-          });
-        }
-      }
     }
 
+    const stepContext = await workflow.resolveCurrentWorkflowStepContext(client, { document: doc, config });
+    const stepOccurrenceId = await initializeSigningOccurrence(client, doc, stepContext);
     const fulfillment = await evaluateStepSignatureFulfillment(client, {
       document: doc,
       stepConfig: currentStep,
       userId: user.id,
       isMayorFinal,
       hasInAppSignedFn: workflow.hasUserSignedDocument,
+      oicDesignation,
     });
 
     if (!fulfillment.available_methods.includes('physical')) {
@@ -1239,7 +1220,7 @@ async function recordPhysicalSignature(
               ? `phys_sign_${workflowAction}_${idempotencyKey}`
               : undefined,
           },
-          { joinTransaction: true, client }
+          { joinTransaction: true, client, newPhysicalSignature: createdSig }
         );
         transitioned = true;
       } catch (transitionErr) {

@@ -1,8 +1,8 @@
 -- =============================================================================
 -- HRMS Plaridel - DocuTracker: INSTALL PHASE 1 (core, 01-08)
 -- =============================================================================
--- PREREQUISITE: psql -d YOUR_DB -f scripts/init-schema.sql
--- Requires: uuid-ossp, users, departments (and related core HR tables).
+-- Historical reconstruction only: requires an HRMS baseline without DocuTracker.
+-- Use the all-in-order installer for historical reconstruction.
 -- NEXT (required before post-hardening phases): run docutracker-install-production-hardening-apply-once.sql
 --
 -- TABLE OF CONTENTS
@@ -16,6 +16,30 @@
 --   08 - HARDENING V2 (numeric guards, notifications event_key, permissions uniqueness, transition_requests)
 --
 -- =============================================================================
+
+\set ON_ERROR_STOP on
+SET search_path = public, pg_temp;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
+      AND left(c.relname, length('docutracker_')) = 'docutracker_'
+  ) THEN
+    RAISE EXCEPTION 'Historical DocuTracker installer requires an HRMS schema without DocuTracker tables or views.'
+      USING HINT = 'Use the shared initializer for a fresh database or the pending individual migrations for an existing installation.';
+  END IF;
+  IF to_regprocedure('public.uuid_generate_v4()') IS NULL
+    OR to_regclass('public.users') IS NULL OR to_regclass('public.departments') IS NULL
+    OR to_regclass('public.primary_reviewer_designations') IS NULL
+    OR to_regclass('public.training_daily_reports') IS NULL OR to_regclass('public.leave_requests') IS NULL
+    OR to_regclass('public.overtime_requests') IS NULL OR to_regclass('public.recruitment_applications') IS NULL
+  THEN
+    RAISE EXCEPTION 'Historical DocuTracker installer requires the HRMS and source-module prerequisites.'
+      USING HINT = 'See the DocuTracker migration README for the supported starting schemas.';
+  END IF;
+END $$;
 
 
 

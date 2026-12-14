@@ -171,6 +171,13 @@ async function getEnrollmentSettings(db) {
   };
 }
 
+// Document signing locks the document and field first. Every enrollment mutation
+// and signing transaction then locks the employee before reading enrollment rows.
+// The employee row exists even before a first enrollment can be activated.
+async function lockSignatureEmployee(client, userId) {
+  await client.query('SELECT id FROM users WHERE id = $1::uuid FOR NO KEY UPDATE', [userId]);
+}
+
 async function updateEnrollmentSettings(pool, user, input = {}) {
   if (user?.role !== 'admin') {
     throw serviceError('FORBIDDEN', 'Only an administrator can update signature enrollment rollout settings.', 403);
@@ -428,7 +435,7 @@ async function submitEnrollment(pool, user, input = {}) {
     await client.query('BEGIN');
 
     // Serialize concurrent enrollment/replacement requests per employee.
-    await client.query('SELECT id FROM users WHERE id = $1::uuid FOR UPDATE', [user.id]);
+    await lockSignatureEmployee(client, user.id);
 
     // Lock this employee's enrollment rows to serialize concurrent enrollment attempts.
     const existingRes = await client.query(
@@ -719,6 +726,7 @@ async function verifyEnrollment(pool, verifier, enrollmentId, input = {}) {
     }
 
     // Lock all enrollment rows for targetUserId to guarantee atomic single-active transition.
+    await lockSignatureEmployee(client, targetUserId);
     const lockedRes = await client.query(
       `SELECT *
        FROM docutracker_signature_enrollments
@@ -908,12 +916,19 @@ async function revokeEnrollment(pool, actor, enrollmentId, input = {}) {
 
     let target;
     if (enrollmentId && isUuid(enrollmentId)) {
+      const owner = await client.query(
+        'SELECT user_id FROM docutracker_signature_enrollments WHERE id = $1::uuid',
+        [enrollmentId]
+      );
+      if (!owner.rows[0]) throw serviceError('NOT_FOUND', 'Signature enrollment not found.', 404);
+      await lockSignatureEmployee(client, owner.rows[0].user_id);
       const res = await client.query(
         `SELECT * FROM docutracker_signature_enrollments WHERE id = $1::uuid FOR UPDATE`,
         [enrollmentId]
       );
       target = res.rows[0] || null;
     } else {
+      await lockSignatureEmployee(client, actor.id);
       const res = await client.query(
         `SELECT *
          FROM docutracker_signature_enrollments
@@ -1015,7 +1030,7 @@ async function revokeEnrollment(pool, actor, enrollmentId, input = {}) {
  */
 async function resolveActiveEnrollmentForSigning(client, userId) {
   const settings = await getEnrollmentSettings(client);
-  if (!settings.schema_ready || settings.enforcement_mode === 'off') {
+  if (!settings.schema_ready) {
     return {
       schema_ready: settings.schema_ready,
       enforcement_mode: settings.enforcement_mode,
@@ -1023,22 +1038,19 @@ async function resolveActiveEnrollmentForSigning(client, userId) {
       has_revoked_without_active: false,
     };
   }
+  await lockSignatureEmployee(client, userId);
   const res = await client.query(
     `SELECT e.id, e.user_id, e.version_no, e.asset_id, e.status,
             a.mime_type, a.source_type
      FROM docutracker_signature_enrollments e
-     JOIN docutracker_signature_assets a ON a.id = e.asset_id
+     JOIN docutracker_signature_assets a ON a.id = e.asset_id AND a.owner_user_id = e.user_id
      WHERE e.user_id = $1::uuid
      ORDER BY e.version_no DESC`,
     [userId]
   );
   const rows = res.rows || [];
   const active = rows.find((r) => r.status === 'active') || null;
-  // If an employee's most recent non-pending enrollment was revoked (and no active
-  // version exists), block signing even in warn mode so revoked accounts cannot
-  // bypass revocation via legacy fallback.
-  const latestDecided = rows.find((r) => r.status !== 'pending_verification') || null;
-  const hasRevokedWithoutActive = !active && latestDecided?.status === 'revoked';
+  const hasRevokedWithoutActive = !active && rows.some((row) => row.status === 'revoked');
   return {
     schema_ready: true,
     enforcement_mode: settings.enforcement_mode,

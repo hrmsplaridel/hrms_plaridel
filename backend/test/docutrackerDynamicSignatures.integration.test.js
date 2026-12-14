@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { Client, Pool } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const { prepareDisposableSigning, protectReceipt, protectTransition, protectPhysicalSignature } =
+const { prepareDisposableSigning, protectReceipt, protectTransition, protectPhysicalSignature, fixtureSigningAttempt } =
   require('./helpers/docutrackerDisposableSigning');
 const custody = protectReceipt(require('../src/services/docutrackerPhysicalCustodyService'));
 const workflow = protectTransition(require('../src/services/docutrackerWorkflowService'));
@@ -951,6 +951,18 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
 
   // ── 2. Signature policy & document format compatibility matrix ───────────
   await t.test('2. Signature policy matrix enforces format compatibility across none, in_app, physical, either, and both', async () => {
+    // The first subtest isolates M42. Current in-app fulfillment in the
+    // remaining scenarios uses the M43 event store and later field metadata.
+    await pool.query(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'migrations', 'docutracker',
+      'migrate-docutracker-signature-enrollment-v1.sql'), 'utf8'));
+    await pool.query(`ALTER TABLE docutracker_signature_fields
+      ADD COLUMN label TEXT NOT NULL DEFAULT 'Signature', ADD COLUMN position_x DOUBLE PRECISION DEFAULT .1,
+      ADD COLUMN position_y DOUBLE PRECISION DEFAULT .2, ADD COLUMN width DOUBLE PRECISION DEFAULT .2,
+      ADD COLUMN height DOUBLE PRECISION DEFAULT .1, ADD COLUMN updated_at TIMESTAMPTZ DEFAULT now(),
+      ADD COLUMN signer_position_snapshot TEXT, ADD COLUMN signer_role_snapshot TEXT,
+      ADD COLUMN oic_designation_id UUID, ADD COLUMN oic_designation_version INT;
+      ALTER TABLE docutracker_signature_assets ADD COLUMN source_type TEXT, ADD COLUMN display_name TEXT,
+      ADD COLUMN is_saved BOOLEAN, ADD COLUMN created_at TIMESTAMPTZ DEFAULT now()`);
     // 2a. policy = none: digital_only external submits & approves cleanly
     {
       const { doc } = await regExternal({ documentType: 'wf_none', format: 'digital_only', withFile: true });
@@ -1047,13 +1059,25 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
         (err) => err.code === 'VALIDATION' && /in-app/i.test(err.message)
       );
 
-      // Now record in-app signature on native document
+      // A historical field without current-occurrence evidence cannot satisfy both.
       await pool.query(
         `INSERT INTO docutracker_signature_fields (document_id, assigned_signer_id, signed_by, signed_at)
          VALUES ($1::uuid, $2::uuid, $2::uuid, now())`,
         [natId, REV1]
       );
       await seedExistingReceipt(pool, natId, REV1);
+      await assert.rejects(workflow.transitionDocument(pool, USER_REV1, natId, 'approve', {}), /in-app/i);
+      const { rows: [{ id: unsignedId }] } = await pool.query(
+        `INSERT INTO docutracker_signature_fields (document_id, assigned_signer_id, position_x)
+         VALUES ($1,$2,.6) RETURNING id`, [natId, REV1]);
+      const builder = require('../src/services/docutrackerDocumentBuilderService');
+      const specimen = { mime_type: 'image/png', source_type: 'drawn',
+        image_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' };
+      const signing = fixtureSigningAttempt(pool, USER_REV1, {
+        originalUrl: `/documents/${natId}/signature-fields/${unsignedId}/sign`, body: specimen,
+      }, () => builder.signDocumentField(pool, USER_REV1, natId, unsignedId, specimen));
+      await signing.confirm();
+      await signing.run();
 
       // Now approval succeeds!
       const approved = await workflow.transitionDocument(pool, USER_REV1, natId, 'approve', {});
@@ -1668,12 +1692,18 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
       const finalRow = (await pool.query('SELECT status, current_holder_id FROM docutracker_documents WHERE id = $1::uuid', [doc.id])).rows[0];
       const sigCount = (await pool.query('SELECT count(*)::int AS c FROM docutracker_physical_signatures WHERE document_id = $1::uuid', [doc.id])).rows[0].c;
       const appCount = (await pool.query("SELECT count(*)::int AS c FROM docutracker_document_history WHERE document_id = $1::uuid AND action = 'approved'", [doc.id])).rows[0].c;
-      assert.equal(finalRow.status, 'approved');
-      assert.equal(sigCount, 1);
-      assert.equal(appCount, 1);
-      assert.equal(signRes.status, 'fulfilled');
-      // If sign won first, reassign rejects; if reassign won first, both succeed sequentially without corruption.
-      assert.ok(reassignRes.status === 'rejected' || reassignRes.status === 'fulfilled');
+      if (signRes.status === 'fulfilled') {
+        assert.equal(finalRow.status, 'approved');
+        assert.equal(sigCount, 1);
+        assert.equal(appCount, 1);
+      } else {
+        assert.equal(reassignRes.status, 'fulfilled');
+        assert.equal(finalRow.status, 'in_review');
+        assert.equal(finalRow.current_holder_id, REV2);
+        assert.equal(sigCount, 0);
+        assert.equal(appCount, 0);
+        assert.match(signRes.reason.message, /confirmation|assigned|custody/i);
+      }
     }
 
     // 8f. Physical signing racing against custody incident reporting (original_missing)

@@ -1,6 +1,6 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-require('./helpers/isolatedSignatureDependencies');
+require('./helpers/docutrackerSigningUnitDependencies');
 
 const workflow = require('../src/services/docutrackerWorkflowService');
 const oic = require('../src/services/docutrackerOicDesignationService');
@@ -168,6 +168,11 @@ function makeWorkflowMockClient({
           (stepId ? sc.workflow_step_id === stepId : true)
         )
       );
+      return { rows: match ? [match] : [], rowCount: match ? 1 : 0 };
+    }
+    if (s.includes('clock_timestamp()') && s.includes('FROM docutracker_oic_designations')) {
+      const match = oicDesignations.find((d) => d.id === params[0] &&
+        d.status === 'approved' && !d.revoked_at && new Date(d.effective_end_at) > new Date());
       return { rows: match ? [match] : [], rowCount: match ? 1 : 0 };
     }
     // Exact step-scoped OIC lookup

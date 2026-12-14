@@ -247,6 +247,7 @@ async function bootstrapSchema(client, expectedName) {
       step_order INT NOT NULL,
       assignee_id UUID NULL REFERENCES users(id),
       occurrence_id UUID NULL,
+      status TEXT NOT NULL DEFAULT 'in_review',
       sent_time TIMESTAMPTZ NOT NULL DEFAULT now(),
       reviewed_time TIMESTAMPTZ NULL
     );
@@ -479,6 +480,9 @@ async function bootstrapSchema(client, expectedName) {
      VALUES ($1, 'purchaseRequest', 'PR-2026-002', 'Paper PR', 'in_review', $2, $3, 1, 1, gen_random_uuid(), 'external', 'physical_only', $3)`,
     [PHYS_DOC_ID, U_MANAGER, U_PRIMARY]
   );
+  await client.query(`INSERT INTO docutracker_routing_records (document_id,step_order,assignee_id,occurrence_id)
+    SELECT id,current_step,current_holder_id,current_step_occurrence_id
+    FROM docutracker_documents WHERE id=ANY($1::uuid[])`, [[WORK_DOC_ID, PHYS_DOC_ID]]);
 }
 
 test('Phase D: Migration 44 PostgreSQL integration (lifecycle, GiST overlap, OIC signing, physical custody, confidentiality)', async () => {
@@ -613,7 +617,27 @@ test('Phase D: Migration 44 PostgreSQL integration (lifecycle, GiST overlap, OIC
       /temporarily delegated/i
     );
 
-    // 6. Unenrolled alternate is BLOCKED from OIC in-app signing even in warn mode!
+    // A Migration 44 named scope cannot sign the active workflow responsibility.
+    await assert.rejects(
+      () => builder.signDocumentField(pool, alt1User, WORK_DOC_ID, SIG_FIELD_ID, {}),
+      { code: 'FORBIDDEN' }
+    );
+    await pool.query(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'migrations', 'docutracker',
+      'migrate-docutracker-oic-step-scope-v1.sql'), 'utf8'));
+    const { rows: [{ id: stepId }] } = await pool.query(`SELECT id FROM docutracker_workflow_steps
+      WHERE document_type='purchaseRequest' AND workflow_version=1 AND step_order=1`);
+    await pool.query(`INSERT INTO docutracker_workflow_step_assignees (step_id,user_id,is_primary,backup_rank,allowed_actions)
+      VALUES ($1,$2,false,1,ARRAY['approve'])`, [stepId, U_ALT_1]);
+    await assert.rejects(
+      () => builder.signDocumentField(pool, alt1User, WORK_DOC_ID, SIG_FIELD_ID, {}),
+      { code: 'FORBIDDEN' }
+    );
+    // Populate the exact verified scope in the disposable fixture.
+    await pool.query(`UPDATE docutracker_oic_designation_scopes SET scope_type='workflow_step',
+      workflow_version=1,workflow_step_id=$2,step_order_snapshot=1,
+      signatory_role='workflow_step:' || $2::uuid::text WHERE designation_id=$1`, [d1.id, stepId]);
+
+    // 6. Even with exact scope, the alternate needs their own verified specimen.
     await assert.rejects(
       () => builder.signDocumentField(pool, alt1User, WORK_DOC_ID, SIG_FIELD_ID, {}),
       /verified active personal signature/i
@@ -627,6 +651,11 @@ test('Phase D: Migration 44 PostgreSQL integration (lifecycle, GiST overlap, OIC
       [U_ALT_1, SAMPLE_PNG]
     );
     const altAssetId = altAssetRes.rows[0].id;
+    await pool.query('UPDATE docutracker_signature_assets SET image_bytes = $2 WHERE id = $1', [
+      altAssetId, require('../src/services/signatureSecurity').encryptSignature(SAMPLE_PNG, {
+        assetId: altAssetId, ownerId: U_ALT_1, mimeType: 'image/png',
+      }),
+    ]);
     const primaryAssetRes = await pool.query(
       `INSERT INTO docutracker_signature_assets (owner_user_id, label, mime_type, image_bytes)
        VALUES ($1, 'Maria Primary', 'image/png', $2) RETURNING id`,
@@ -713,11 +742,14 @@ test('Phase D: Migration 44 PostgreSQL integration (lifecycle, GiST overlap, OIC
       revocation_reason: 'Primary officer returned early',
     });
     assert.equal(revoked.status, 'revoked');
-    const afterRevoke = await oic.findActiveOicDesignationForAction(pool, {
+    const afterRevoke = await oic.findActiveOicDesignationForStep(pool, {
       alternateUserId: U_ALT_1,
-      primaryUserIds: [U_PRIMARY],
+      primaryUserId: U_PRIMARY,
       documentType: 'purchaseRequest',
+      workflowVersion: 1,
+      workflowStepId: stepId,
       action: 'sign_in_app',
+      requirePinnedStep: true,
     });
     assert.equal(afterRevoke, null);
 

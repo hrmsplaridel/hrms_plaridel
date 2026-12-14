@@ -74,6 +74,15 @@ function workflowServiceMock(overrides = {}) {
   };
 }
 
+test('PATCH signed signature position is rejected without reading or updating a document', () => {
+  const router = require('../src/routes/docutracker');
+  const handler = getRouteHandler(router, 'patch', '/documents/:id/signature-fields/:fieldId/position');
+  const response = createMockResponse();
+  handler({}, response);
+  assert.equal(response.statusCode, 409);
+  assert.match(response.payload.error, /Signed signature fields cannot be moved/);
+});
+
 test('protected audit state cannot be searched and denied history never reaches its count query', async () => {
   const id = '11111111-1111-4111-8111-111111111111';
   const document = { id, confidentiality_level: 'restricted', document_type: 'memo' };

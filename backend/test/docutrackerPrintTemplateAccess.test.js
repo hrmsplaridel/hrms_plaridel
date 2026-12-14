@@ -45,7 +45,9 @@ async function readPrintSettings({ document = {}, user = {}, permitted, render =
   clearModule(routePath);
   try {
     const router = require(routePath);
-    const endpoint = render ? '/documents/:id/render' : '/documents/:id';
+    const endpoint = render === 'supplemental'
+      ? '/documents/:id/append-supplemental'
+      : render ? '/documents/:id/render' : '/documents/:id';
     const handler = router.stack.find(entry => entry.route?.path === endpoint).route.stack.at(-1).handle;
     const res = { code: 200, status(code) { this.code = code; return this; },
       set() { return this; }, json(body) { this.body = body; return this; } };
@@ -105,13 +107,15 @@ test('a denied creator cannot retrieve settings or render a custom print', async
 });
 
 test('protected rendering requires Download after View', async () => {
-  const result = await readPrintSettings({
-    render: true,
-    document: { confidentiality_level: 'restricted' },
-    permitted: (doc, action) => doc.confidentiality_level === 'restricted' && action === 'view',
-  });
-  assert.equal(result.code, 403);
-  assert.deepEqual(result.calls, ['view', 'download']);
+  for (const render of [true, 'supplemental']) {
+    const result = await readPrintSettings({
+      render,
+      document: { confidentiality_level: 'restricted' },
+      permitted: (doc, action) => doc.confidentiality_level === 'restricted' && action === 'view',
+    });
+    assert.equal(result.code, 403);
+    assert.deepEqual(result.calls, ['view', 'download']);
+  }
 });
 
 test('legacy official Memo and Purchase Request settings are read without adopting a new snapshot', async () => {

@@ -16,6 +16,8 @@ const {
   canUserPerformDocumentAction,
 } = require('../services/docutrackerWorkflowService');
 const { printSnapshotMeta } = require('../services/docutrackerPrintSnapshot');
+const { listSupplementalSignatures } = require('../services/docutrackerDocumentBuilderService');
+const { appendSupplementalPdf } = require('../services/docutrackerSupplementalPdf');
 
 function isUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -52,6 +54,8 @@ async function loadDocumentPrintVersionRow(documentId) {
     // only the explicit print metadata. Version art joins the document snapshot.
     `SELECT d.*, d.id AS document_id,
             COALESCE(dt.display_name, d.document_type) AS document_type_name,
+            EXISTS (SELECT 1 FROM docutracker_signature_enrollment_events e
+              WHERE e.document_id = d.id AND e.metadata #> '{fulfillment,supplemental}' IS NOT NULL) AS has_supplemental,
             dt.print_template_version_id AS type_print_template_version_id,
             v.id AS version_id, v.background_pdf, v.background_name, v.print_layout
      FROM docutracker_documents d
@@ -101,6 +105,12 @@ function file(req, res, next) {
   upload.single('file')(req, res, (e) =>
     e ? res.status(400).json({ error: 'Use one file up to 5 MB' }) : next(),
   );
+}
+
+async function withSupplementalSignOff(pdf, row, user) {
+  if (row.source_module || row.registration_mode === 'external' || !BUILTIN_TYPES.has(row.document_type)) return pdf;
+  const signOffs = await listSupplementalSignatures(pool, row.document_id, user);
+  return appendSupplementalPdf(pdf, signOffs, row.document_number || row.official_document_number || row.title);
 }
 function draftFiles(req, res, next) {
   draftUpload.fields([
@@ -335,6 +345,21 @@ router.post(
   }),
 );
 
+const supplementalUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
+router.post('/documents/:id/append-supplemental', (req, res, next) => {
+  supplementalUpload.single('file')(req, res, (error) => error
+    ? res.status(400).json({ error: 'Use one PDF up to 20 MB.' }) : next());
+}, withHeavyWork(async (req, res) => {
+  try {
+    const row = await documentPrintVersion(req.params.id, req.user, { forExport: true });
+    if (!req.file) throw Object.assign(new Error('Generated PDF required'), { status: 400 });
+    const bytes = await withSupplementalSignOff(req.file.buffer, row, req.user);
+    res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store').send(bytes);
+  } catch (e) {
+    failure(res, e);
+  }
+}));
+
 router.post(
   '/preview',
   requireAdmin,
@@ -416,6 +441,7 @@ router.get('/documents/:id', async (req, res) => {
       document_type_name: row.document_type_name,
       version_id: row.version_id || null,
       has_custom_print: !!row.print_layout,
+      has_supplemental: row.has_supplemental === true,
       has_background: !!row.background_pdf,
       background_name: row.background_name || null,
       print_layout: row.print_layout || null,
@@ -450,11 +476,12 @@ router.post(
           { status: 409 },
         );
       }
-      const bytes = await mergeLocatorBackground(
+      const original = await mergeLocatorBackground(
         row.background_pdf,
         req.file.buffer,
         row.print_layout,
       );
+      const bytes = await withSupplementalSignOff(original, row, req.user);
       res
         .set('Content-Type', 'application/pdf')
         .set('Cache-Control', 'no-store')

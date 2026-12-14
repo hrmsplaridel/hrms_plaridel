@@ -579,5 +579,75 @@ test('Migration 43: Verified Personal Signature Enrollment & Server-Controlled S
       }),
       (err) => err.code === 'CONFLICT' && /revoked/i.test(err.message)
     );
+    const retry = await enrollment.submitEnrollment(pool, USER_A, {
+      image_base64: SAMPLE_PNG_2.toString('base64'), mime_type: 'image/png', source_type: 'drawn',
+    });
+    await enrollment.rejectEnrollment(pool, USER_V1, retry.id, {
+      rejection_reason: 'Fixture replacement needs a clearer specimen',
+    });
+    await assert.rejects(
+      builder.signDocumentField(pool, USER_A, postRevDoc, postRevField, {
+        signature_asset_id: retry.asset_id,
+      }),
+      (err) => err.code === 'CONFLICT' && /revoked/i.test(err.message)
+    );
+  });
+
+  await t.test('signing enrollment lock serializes first activation, replacement and both revocation roles', async () => {
+    const specimen = {
+      image_base64: SAMPLE_PNG_1.toString('base64'), mime_type: 'image/png', source_type: 'drawn',
+    };
+    const verification = { verification_method: 'in_person_id' };
+    const revocation = { revocation_reason: 'Fixture signing lock verification' };
+    const competingPool = {
+      query: (...args) => pool.query(...args),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          async query(sql, params) {
+            const result = await client.query(sql, params);
+            if (sql === 'BEGIN') await client.query("SET LOCAL lock_timeout = '500ms'");
+            return result;
+          },
+          release: () => client.release(),
+        };
+      },
+    };
+    async function whileSigning(expected, mutation) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const held = await enrollment.resolveActiveEnrollmentForSigning(client, EMP_B);
+        assert.equal(held.active_enrollment?.id ?? null, expected);
+        await assert.rejects(mutation(competingPool), { code: '55P03' });
+        const stillHeld = await enrollment.resolveActiveEnrollmentForSigning(client, EMP_B);
+        assert.equal(stillHeld.active_enrollment?.id ?? null, expected);
+        await client.query('COMMIT');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+      return mutation(pool);
+    }
+    const first = await enrollment.submitEnrollment(pool, USER_B, specimen);
+    await whileSigning(null, (db) => enrollment.verifyEnrollment(db, USER_V1, first.id, verification));
+    const second = await enrollment.submitEnrollment(pool, USER_B, {
+      ...specimen, request_reason: 'Same specimen for version binding fixture',
+    });
+    await whileSigning(first.id, (db) => enrollment.verifyEnrollment(db, USER_V1, second.id, verification));
+    await whileSigning(second.id, (db) => enrollment.revokeEnrollment(db, USER_B, null, revocation));
+    const third = await enrollment.submitEnrollment(pool, USER_B, specimen);
+    await enrollment.verifyEnrollment(pool, USER_V1, third.id, verification);
+    await whileSigning(third.id, (db) => enrollment.revokeEnrollment(db, USER_V1, third.id, revocation));
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const after = await enrollment.resolveActiveEnrollmentForSigning(client, EMP_B);
+      assert.equal(after.active_enrollment, null);
+      assert.equal(after.has_revoked_without_active, true);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 });

@@ -28,11 +28,7 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
   assert.equal(identity.rows[0].db, url.pathname.slice(1));
   assert.equal(identity.rows[0].users, null, 'Use a fresh disposable database');
   const baseline = await fs.readFile(path.join(__dirname, '../scripts/init-schema.sql'), 'utf8');
-  // The fresh-install file declares this table after Migration 42 first uses it.
-  // Use its original definition at that dependency boundary in this fixture only.
-  const attachmentTable = baseline.match(/CREATE TABLE IF NOT EXISTS docutracker_document_files \([\s\S]*?\r?\n\);/)[0];
-  await pool.query(baseline.replace(/ALTER TABLE docutracker_document_files\r?\n  ADD COLUMN IF NOT EXISTS file_kind/,
-    (statement) => `${attachmentTable}\n${statement}`));
+  await pool.query(baseline);
   const migration45 = await pool.query(`SELECT 1 FROM pg_constraint
     WHERE conname = 'docutracker_oic_scopes_step_integrity'`);
   assert.equal(migration45.rowCount, 1);

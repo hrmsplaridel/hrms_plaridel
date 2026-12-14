@@ -9,7 +9,6 @@ const {
 } = require('./docutrackerSystemAccessActions');
 const { writeGovernanceAudit } = require('./docutrackerGovernanceAudit');
 const { sameEntityId } = require('../utils/sameEntityId');
-const { digest } = require('./signatureSecurity');
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -53,41 +52,6 @@ function serviceError(code, message, status) {
 
 function isUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim());
-}
-
-/**
- * Deterministic signing-authorization binding payload for DocuTracker signing
- * operations (in-app and physical, primary and delegated OIC).
- * Passed as `documentBinding` to `requireSigningAuthorization` without
- * modifying external `signatureAuthorization.js` or `signatureIntegrity.js`.
- */
-function buildDocuTrackerSigningBinding({
-  documentId,
-  contentDigest = null,
-  workflowVersion = null,
-  stepOccurrenceId = null,
-  fieldId = null,
-  enrollmentId = null,
-  enrollmentVersionNo = null,
-  oicDesignationId = null,
-  oicDesignationVersion = null,
-  intendedAction = 'sign',
-} = {}) {
-  return digest({
-    domain: 'docutracker_signing_v1',
-    document_id: documentId ? String(documentId) : null,
-    content_digest: contentDigest || null,
-    workflow_version: workflowVersion == null ? null : Number(workflowVersion),
-    step_occurrence_id: stepOccurrenceId ? String(stepOccurrenceId) : null,
-    field_id: fieldId ? String(fieldId) : null,
-    enrollment_id: enrollmentId ? String(enrollmentId) : null,
-    enrollment_version_no:
-      enrollmentVersionNo == null ? null : Number(enrollmentVersionNo),
-    oic_designation_id: oicDesignationId ? String(oicDesignationId) : null,
-    oic_designation_version:
-      oicDesignationVersion == null ? null : Number(oicDesignationVersion),
-    intended_action: String(intendedAction || 'sign'),
-  });
 }
 
 /**
@@ -2018,8 +1982,14 @@ async function findActiveOicDesignationForStep(
                AND s.document_type = $3
                ${requirePinnedStep ? `AND s.scope_type = 'workflow_step'
                  AND s.workflow_step_id = $4::uuid AND s.workflow_version = $7::int
-                 AND s.signatory_role = $6
-                 AND d.verified_at IS NOT NULL AND d.revoked_at IS NULL` : `AND (
+                 AND s.signatory_role = $6 AND s.primary_user_id = d.primary_user_id
+                 AND s.effective_range @> now()
+                 AND d.verified_by IS NOT NULL AND d.verified_at IS NOT NULL AND d.revoked_at IS NULL
+                 AND (d.memo_source = 'uploaded_file' OR EXISTS (
+                   SELECT 1 FROM docutracker_documents memo
+                   WHERE memo.id = d.memo_document_id AND memo.document_type = 'memo'
+                     AND memo.status = 'approved' AND memo.deleted_at IS NULL
+                 ))` : `AND (
                  s.workflow_step_id = $4::uuid
                  OR s.signatory_role = $6
                )
@@ -2597,7 +2567,6 @@ module.exports = {
   WORKFLOW_STEP_ROLE_PREFIX,
   workflowStepRoleKey,
   extractWorkflowStepIdFromRole,
-  buildDocuTrackerSigningBinding,
   hasOicDesignationSchema,
   hasOicStepScopeSchema,
   canManageOicDesignations,

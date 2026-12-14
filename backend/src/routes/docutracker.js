@@ -77,7 +77,6 @@ const {
   removeSavedSignatureAsset,
   signDocumentField,
   addOwnSignatureField,
-  moveSignedDocumentField,
 } = require('../services/docutrackerDocumentBuilderService');
 const {
   getLeaveSourceSignatures,
@@ -1426,22 +1425,8 @@ router.post('/documents/:id/signature-fields/own', protect, async (req, res) => 
 });
 
 /** PATCH /api/docutracker/documents/:id/signature-fields/:fieldId/position. */
-router.patch('/documents/:id/signature-fields/:fieldId/position', protect, async (req, res) => {
-  try {
-    res.json(
-      await moveSignedDocumentField(
-        pool,
-        req.user,
-        req.params.id,
-        req.params.fieldId,
-        req.body || {}
-      )
-    );
-  } catch (err) {
-    console.error('[docutracker PATCH /documents/:id/signature-fields/:fieldId/position]', err);
-    const mapped = mapWorkflowServiceError(err);
-    res.status(mapped.status).json({ error: mapped.error });
-  }
+router.patch('/documents/:id/signature-fields/:fieldId/position', protect, (_req, res) => {
+  res.status(409).json({ error: 'Signed signature fields cannot be moved. Edit unsigned fields in the document builder.' });
 });
 
 /**

@@ -334,7 +334,8 @@ test('recordPhysicalSignature enforces evidence policies, standalone recording, 
         }
         if (s.includes('FROM docutracker_routing_records')) {
           return {
-            rows: [{ id: '77777777-7777-4777-8777-777777777777', assignee_id: USER_ID, step_order: 1 }],
+            rows: [{ id: '77777777-7777-4777-8777-777777777777', assignee_id: USER_ID, step_order: 1,
+              status: 'in_review', occurrence_id: OCC_ID }],
             rowCount: 1,
           };
         }

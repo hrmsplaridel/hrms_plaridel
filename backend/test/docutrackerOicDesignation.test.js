@@ -84,33 +84,6 @@ test('computeEffectiveStatus derives scheduled, active, and expired directly fro
   );
 });
 
-test('buildDocuTrackerSigningBinding changes when OIC designation, version, occurrence, or enrollment changes', () => {
-  const base = {
-    documentId: MEMO_DOC_ID,
-    workflowVersion: 3,
-    stepOccurrenceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-    fieldId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-    enrollmentId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-    enrollmentVersionNo: 1,
-    oicDesignationId: DESIG_ID,
-    oicDesignationVersion: 1,
-    intendedAction: 'oic_sign_field',
-  };
-  const d1 = oic.buildDocuTrackerSigningBinding(base);
-  const d2 = oic.buildDocuTrackerSigningBinding({ ...base });
-  assert.equal(d1, d2);
-  assert.notEqual(d1, oic.buildDocuTrackerSigningBinding({ ...base, oicDesignationVersion: 2 }));
-  assert.notEqual(d1, oic.buildDocuTrackerSigningBinding({ ...base, enrollmentVersionNo: 2 }));
-  assert.notEqual(
-    d1,
-    oic.buildDocuTrackerSigningBinding({
-      ...base,
-      stepOccurrenceId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-    })
-  );
-  assert.notEqual(d1, oic.buildDocuTrackerSigningBinding({ ...base, oicDesignationId: null }));
-});
-
 function makeMockPool(handler) {
   const client = {
     query: (sql, params) => handler(sql, params),

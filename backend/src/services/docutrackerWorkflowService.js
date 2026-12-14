@@ -2095,8 +2095,6 @@ async function authorizeStepWorkflowAction(
         primaryUserId: user.id,
         documentType: document.document_type,
         workflowStepId: ctx.workflowStepId,
-        signatoryRole:
-          ctx.assigneeSource === 'active_mayor' ? 'memo_approved_by' : null,
         lockForShare,
       });
       if (suspended) {
@@ -2119,7 +2117,7 @@ async function authorizeStepWorkflowAction(
     if (ctx.assigneeSource === 'active_mayor') {
       const mayor = await resolveActiveMayor(client, todayInHrmsTimezone()).catch(() => null);
       if (mayor?.employee_id) {
-        let mayorOic = ctx.workflowStepId && (!exactOicOnly || document.workflow_version != null)
+        const mayorOic = ctx.workflowStepId && document.workflow_version != null
           ? await oic.findActiveOicDesignationForStep(client, {
               alternateUserId: user.id,
               primaryUserId: mayor.employee_id,
@@ -2128,19 +2126,9 @@ async function authorizeStepWorkflowAction(
               workflowStepId: ctx.workflowStepId,
               action: requiredOicAction,
               lockForShare,
-              requirePinnedStep: exactOicOnly,
+              requirePinnedStep: true,
             })
           : null;
-        if (!mayorOic && !exactOicOnly) {
-          mayorOic = await oic.findActiveOicDesignationForAction(client, {
-            alternateUserId: user.id,
-            primaryUserIds: [mayor.employee_id],
-            documentType: document.document_type,
-            signatoryRole: 'memo_approved_by',
-            action: requiredOicAction,
-            lockForShare,
-          });
-        }
         if (mayorOic) {
           return {
             allowed: true,
@@ -2228,7 +2216,7 @@ async function authorizeStepWorkflowAction(
         { ...baseMeta, is_configured_backup: true }
       );
     }
-    if (ctx.workflowStepId && (!exactOicOnly || document.workflow_version != null)) {
+    if (ctx.workflowStepId && document.workflow_version != null) {
       const designation = await oic.findActiveOicDesignationForStep(client, {
         alternateUserId: user.id,
         primaryUserId: primaryRow.user_id,
@@ -2237,7 +2225,7 @@ async function authorizeStepWorkflowAction(
         workflowStepId: ctx.workflowStepId,
         action: requiredOicAction,
         lockForShare,
-        requirePinnedStep: exactOicOnly,
+        requirePinnedStep: true,
       });
       if (designation) {
         return {
@@ -2262,33 +2250,8 @@ async function authorizeStepWorkflowAction(
     return deny(diag.code, diag.message, { ...baseMeta, is_configured_backup: true });
   }
 
-  // Non-primary, non-backup user: under Migration 45 (step-scope schema active),
-  // NEVER authorize — return a clear diagnostic if they hold an OIC for another step.
-  // On pre-Migration-45 databases only (`!hasOicStepScopeSchema`), preserve Migration 44 fallback.
+  // Report an applicable diagnostic for an alternate outside the configured backup list.
   if (primaryRow && !exactOicOnly) {
-    if (
-      assigneeAllowsAction(primaryRow, action) &&
-      !(await oic.hasOicStepScopeSchema(client))
-    ) {
-      const legacyDesignation = await oic.findActiveOicDesignationForAction(client, {
-        alternateUserId: user.id,
-        primaryUserIds: [primaryRow.user_id],
-        documentType: document.document_type,
-        action: requiredOicAction,
-        lockForShare,
-      });
-      if (legacyDesignation) {
-        return {
-          allowed: true,
-          acting_as: 'oic',
-          oic_designation: legacyDesignation,
-          ...baseMeta,
-          is_configured_backup: false,
-          block_code: null,
-          block_message: null,
-        };
-      }
-    }
     const diag = await oic.diagnoseOicBlockReason(client, {
       alternateUserId: user.id,
       primaryUserId: primaryRow.user_id,
@@ -2336,16 +2299,15 @@ async function resolveOicWorkflowAuthority(
 
 async function isAuthorizedMayorOrOic(
   client,
-  { document, userId, action = 'approve', lockForShare = false }
+  { document, userId, action = 'approve', lockForShare = false, oicDesignation }
 ) {
   const ctx = await resolveCurrentWorkflowStepContext(client, { document });
-  if (await isActiveMayor(client, userId)) {
+  if (!oicDesignation && await isActiveMayor(client, userId)) {
     const oic = require('./docutrackerOicDesignationService');
     const suspended = await oic.findPrimarySuspensionOic(client, {
       primaryUserId: userId,
       documentType: document?.document_type || 'memo',
       workflowStepId: ctx?.workflowStepId || null,
-      signatoryRole: 'memo_approved_by',
       lockForShare,
     });
     return !suspended;
@@ -2353,28 +2315,19 @@ async function isAuthorizedMayorOrOic(
   const oic = require('./docutrackerOicDesignationService');
   const mayor = await resolveActiveMayor(client, todayInHrmsTimezone()).catch(() => null);
   const mayorId = mayor?.employee_id || mayor?.id || null;
-  if (!mayorId) return false;
-  if (ctx?.workflowStepId) {
-    const stepOic = await oic.findActiveOicDesignationForStep(client, {
-      alternateUserId: userId,
-      primaryUserId: mayorId,
-      documentType: document?.document_type || 'memo',
-      workflowVersion: ctx.workflowVersion,
-      workflowStepId: ctx.workflowStepId,
-      action,
-      lockForShare,
-    });
-    if (stepOic) return true;
-  }
-  const designation = await oic.findActiveOicDesignationForAction(client, {
+  if (!mayorId || oicDesignation === null || !ctx?.enabled || !ctx.workflowStepId ||
+      document.workflow_version == null) return false;
+  const designation = await oic.findActiveOicDesignationForStep(client, {
     alternateUserId: userId,
-    primaryUserIds: [mayorId],
-    documentType: document?.document_type || 'memo',
-    signatoryRole: 'memo_approved_by',
+    primaryUserId: mayorId,
+    documentType: document.document_type,
+    workflowVersion: ctx.workflowVersion,
+    workflowStepId: ctx.workflowStepId,
     action,
     lockForShare,
+    requirePinnedStep: true,
   });
-  return Boolean(designation);
+  return Boolean(designation && (!oicDesignation || designation.id === oicDesignation.id));
 }
 
 async function canUserPerformWorkflowAction(
@@ -4420,25 +4373,32 @@ async function resolveAddOwnSignatureAuth(client, { document, user, lockForShare
   const status = normalizeStatus(document.status);
   if (TERMINAL_STATUSES.has(status)) return { allowed: false, oic_designation: null, block_code: 'blocked_by_workflow_rule' };
   if (isDraftOrWipDocument(document, status)) return { allowed: false, oic_designation: null, block_code: 'blocked_by_workflow_rule' };
-  const approveAuth = await authorizeStepWorkflowAction(client, {
-    user,
-    document,
-    action: 'approve',
-    lockForShare,
-    ignorePhysicalReceiptGate: true,
-    oicActionOverride: 'sign_in_app',
-  });
-  if (approveAuth.allowed) return approveAuth;
-  const forwardAuth = await authorizeStepWorkflowAction(client, {
-    user,
-    document,
-    action: 'forward',
-    lockForShare,
-    ignorePhysicalReceiptGate: true,
-    oicActionOverride: 'sign_in_app',
-  });
-  if (forwardAuth.allowed) return forwardAuth;
-  return approveAuth;
+  const config = await getRoutingConfig(client, document.document_type, document.workflow_version);
+  const stepContext = await resolveCurrentWorkflowStepContext(client, { document, config });
+  const mayorFinal = await isMayorFinalApproval(client, { document, config });
+  const args = { user, document, lockForShare, ignorePhysicalReceiptGate: true, config, stepContext };
+  let denied;
+  for (const action of mayorFinal ? ['approve'] : ['approve', 'forward']) {
+    const authority = await authorizeStepWorkflowAction(client, { ...args, action });
+    if (!authority.allowed) {
+      denied ||= authority;
+      continue;
+    }
+    const designation = authority.oic_designation;
+    if (designation) {
+      const signing = await authorizeStepWorkflowAction(client, { ...args, action, oicActionOverride: 'sign_in_app' });
+      if (!signing.allowed || signing.oic_designation?.id !== designation.id) continue;
+    }
+    if (mayorFinal && (!document.workflow_version || !stepContext?.workflowStepId ||
+        !(await isAuthorizedMayorOrOic(client, {
+          document, userId: user.id, lockForShare, oicDesignation: designation ?? null,
+        })))) {
+      return { allowed: false, oic_designation: null, block_code: 'mayor_final_authority_required',
+        block_message: 'Only the Mayor or an authorized Officer-in-Charge can sign for final Memorandum approval.' };
+    }
+    return authority;
+  }
+  return denied || { allowed: false, oic_designation: null, block_code: 'sign_in_app_authority_required' };
 }
 
 async function canAddOwnSignatureToDocument(client, { document, user }) {
@@ -4446,16 +4406,51 @@ async function canAddOwnSignatureToDocument(client, { document, user }) {
   return auth.allowed === true;
 }
 
-async function hasUserSignedDocument(client, { documentId, userId }) {
+async function getCurrentInAppSignature(client, { document, userId, oicDesignation }) {
+  if (!document?.current_step_occurrence_id) return null;
+  const workflowVersion = document.workflow_version ??
+    (await getRoutingConfig(client, document.document_type))?.version;
+  if (!workflowVersion) return null;
   const result = await client.query(
-    `SELECT 1 FROM docutracker_signature_fields
-     WHERE document_id = $1
-       AND signed_by = $2::uuid
-       AND signed_at IS NOT NULL
+    `SELECT f.id, f.signature_asset_id, f.signature_enrollment_id, f.signed_at,
+            f.assigned_signer_id, f.oic_designation_id, f.oic_designation_version
+     FROM docutracker_signature_enrollment_events e
+     JOIN docutracker_signature_fields f ON f.document_id = e.document_id
+       AND f.id::text = e.metadata #>> '{fulfillment,placement,field_id}'
+       AND f.signature_asset_id::text = e.metadata #>> '{fulfillment,asset,id}'
+     JOIN docutracker_workflow_steps s ON s.id::text = e.metadata #>> '{fulfillment,workflow_step_id}'
+     WHERE e.document_id = $1::uuid AND e.actor_id = $2::uuid AND f.signed_by = $2::uuid
+       AND e.event_type IN ('signing_applied', 'signing_warn_legacy')
+       AND f.signed_at IS NOT NULL AND f.locked_at IS NOT NULL
+       AND s.document_type = $3 AND s.workflow_version = $4 AND s.step_order = $5
+       AND e.metadata #>> '{fulfillment,step_occurrence_id}' = $6::text
+       AND e.metadata #>> '{fulfillment,method}' = 'in_app'
+       AND (e.metadata #> '{fulfillment,supplemental}' IS NULL OR EXISTS (
+         SELECT 1 FROM docutracker_signature_fields original
+         JOIN signature_integrity_receipts receipt
+           ON receipt.subject_key = e.metadata #>> '{fulfillment,receipt_key}'
+         JOIN signature_integrity_receipts original_receipt
+           ON original_receipt.subject_key = e.metadata #>> '{fulfillment,supplemental,original_receipt_key}'
+           AND original_receipt.sealed_manifest #>> '{payload,slot}' = original.id::text
+         WHERE original.document_id = f.document_id AND original.signed_at IS NOT NULL
+           AND original.id::text = e.metadata #>> '{fulfillment,supplemental,original_field_id}'
+           AND original.label = e.metadata #>> '{fulfillment,supplemental,responsibility}'
+           AND f.id::text = e.metadata #>> '{fulfillment,supplemental,field_id}'
+           AND receipt.sealed_manifest #>> '{payload,content_digest}' = e.metadata #>> '{fulfillment,content_digest}'
+       ))
+       AND ($7::boolean = false OR (f.oic_designation_id IS NOT DISTINCT FROM $8::uuid
+         AND f.oic_designation_version IS NOT DISTINCT FROM $9::int))
+     ORDER BY e.created_at DESC, e.id DESC
      LIMIT 1`,
-    [documentId, userId]
+    [document.id, userId, document.document_type, workflowVersion,
+      Number(document.current_step || 1), document.current_step_occurrence_id,
+      oicDesignation !== undefined, oicDesignation?.id ?? null, oicDesignation?.version_no ?? null]
   );
-  return result.rowCount > 0;
+  return result.rows[0] ?? null;
+}
+
+async function hasUserSignedDocument(client, args) {
+  return Boolean(await getCurrentInAppSignature(client, args));
 }
 
 // Document types whose final approval (issuing the document) belongs to the
@@ -4552,15 +4547,6 @@ async function describePhysicalApproval(client, user, document) {
   ) {
     mayorFinal = await isMayorFinalApproval(client, { document, config });
   }
-  const fulfillment = await evaluateStepSignatureFulfillment(client, {
-    document,
-    stepConfig: current,
-    userId: user.id,
-    isMayorFinal: mayorFinal,
-    hasInAppSignedFn: hasUserSignedDocument,
-  });
-  const signatureRequired = fulfillment.requires_signature;
-  const signatureComplete = !signatureRequired || fulfillment.satisfied;
   const stepAuth = await authorizeStepWorkflowAction(client, {
     user,
     document,
@@ -4568,6 +4554,16 @@ async function describePhysicalApproval(client, user, document) {
     ignorePhysicalReceiptGate: true,
     config,
   });
+  const fulfillment = await evaluateStepSignatureFulfillment(client, {
+    document,
+    stepConfig: current,
+    userId: user.id,
+    isMayorFinal: mayorFinal,
+    hasInAppSignedFn: hasUserSignedDocument,
+    oicDesignation: stepAuth.oic_designation ?? null,
+  });
+  const signatureRequired = fulfillment.requires_signature;
+  const signatureComplete = !signatureRequired || fulfillment.satisfied;
   const actionAllowed = stepAuth.allowed === true;
   const status = normalizeStatus(document.status);
   const statusOk = TRANSITION_ALLOWED_FROM.approve.has(status);
@@ -4703,6 +4699,7 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
           !(await isAuthorizedMayorOrOic(client, {
             document: doc,
             userId: user.id,
+            oicDesignation: activeOicDesignation,
             action: 'approve',
             lockForShare: true,
           }))
@@ -4738,15 +4735,21 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       );
     }
 
+    let signatureFulfillment = null;
     if (WORKFLOW_STEP_ACTIONS.has(action)) {
       if (STEP_SIGNATURE_GATED_ACTIONS.has(action)) {
         let fulfillment = await evaluateStepSignatureFulfillment(client, {
           document: doc,
           stepConfig: currentConfigStep,
           userId: user.id,
-          isMayorFinal: false,
+          isMayorFinal: memoFinalApproval,
           hasInAppSignedFn: hasUserSignedDocument,
+          oicDesignation: activeOicDesignation,
         });
+        if (payload.signature?.supplemental_original_field_id !== undefined &&
+            (fulfillment.satisfied || fulfillment.in_app_completed || !fulfillment.available_methods.includes('in_app'))) {
+          throw conflictError('This workflow occurrence no longer needs a supplemental sign-off. Reload the document.');
+        }
         if (fulfillment.requires_signature && !fulfillment.satisfied) {
           const signature = payload.signature;
           if (
@@ -4760,16 +4763,23 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
             const { applyTransitionSignature } = require('./docutrackerDocumentBuilderService');
             await applyTransitionSignature(client, user, doc, signature, {
               oicDesignation: activeOicDesignation,
+              step: await resolveCurrentWorkflowStepContext(client, { document: doc, config }),
+              intendedAction: `sign_and_${action}`,
+              requiresMayorSignature: memoFinalApproval,
             });
             fulfillment = await evaluateStepSignatureFulfillment(client, {
               document: doc,
               stepConfig: currentConfigStep,
               userId: user.id,
-              isMayorFinal: false,
+              isMayorFinal: memoFinalApproval,
               hasInAppSignedFn: hasUserSignedDocument,
+              oicDesignation: activeOicDesignation,
             });
           }
           if (!fulfillment.satisfied) {
+            if (memoFinalApproval && fulfillment.signature_policy === 'in_app') {
+              throw validationError('Sign the Memo before giving final approval.');
+            }
             if (fulfillment.signature_policy === 'physical') {
               throw validationError(
                 `This step requires confirming your physical signature on the original document before you ${action}.`
@@ -4804,24 +4814,46 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
             );
           }
         }
+        signatureFulfillment = fulfillment;
       }
     }
 
     if (STEP_SIGNATURE_GATED_ACTIONS.has(action)) {
       await require('./signatureIntegrity').assertNativeDocumentSignatures(client, documentId);
-      await require('./signatureAuthorization').requireSigningAuthorization(client, user.id);
-    }
-    if (memoFinalApproval) {
-      const mayorFulfillment = await evaluateStepSignatureFulfillment(client, {
-        document: doc,
-        stepConfig: currentConfigStep,
+      const { authorizeDocuTrackerSigning, signingContext } = require('./docutrackerSigningContext');
+      const inAppSignature = signatureFulfillment.in_app_completed
+        ? await getCurrentInAppSignature(client, { document: doc, userId: user.id, oicDesignation: activeOicDesignation })
+        : null;
+      const physicalSignatures = signatureFulfillment.physical_completed
+        ? (await client.query(
+          `SELECT id, signed_at FROM docutracker_physical_signatures
+           WHERE document_id = $1::uuid AND signed_by = $2::uuid AND step_occurrence_id = $3::uuid
+           ORDER BY id`,
+          [documentId, user.id, doc.current_step_occurrence_id]
+        )).rows.filter((row) => row.id !== options.newPhysicalSignature?.id)
+        : [];
+      // A joined paper-signing request rolls its new record back for the
+      // password challenge. Bind the attestation and evidence rather than its
+      // regenerated database identity and timestamp.
+      const newPhysicalSignature = joined && options.newPhysicalSignature;
+      const attestation = newPhysicalSignature ? {
+        request_fingerprint: newPhysicalSignature.request_fingerprint,
+        custody_handoff_id: newPhysicalSignature.confirmed_custody_handoff_id,
+        evidence_checksum: newPhysicalSignature.evidence_checksum,
+        oic_designation_id: newPhysicalSignature.oic_designation_id,
+        oic_designation_version: newPhysicalSignature.oic_designation_version,
+      } : null;
+      const context = await signingContext(client, {
+        document: doc, action,
         userId: user.id,
-        isMayorFinal: true,
-        hasInAppSignedFn: hasUserSignedDocument,
+        step: await resolveCurrentWorkflowStepContext(client, { document: doc, config }),
+        oic: activeOicDesignation,
+        fulfillment: {
+          ...signatureFulfillment, in_app_signature: inAppSignature,
+          physical_signatures: physicalSignatures, new_physical_attestation: attestation,
+        },
       });
-      if (!mayorFulfillment.satisfied) {
-        throw validationError('Sign the Memo before giving final approval.');
-      }
+      await authorizeDocuTrackerSigning(client, user.id, context);
     }
 
     if (action !== 'submit' && !doc.current_holder_id) {
@@ -5422,6 +5454,18 @@ async function updateDocumentMetadata(pool, user, documentId, payload = {}) {
     }
 
     const isExternal = String(doc.registration_mode || 'native').toLowerCase() === 'external';
+    if (isNativeDocuTrackerDocument(doc) && ['title', 'description'].some(
+      (field) => payload[field] !== undefined && payload[field] !== doc[field]
+    )) {
+      const signed = await client.query(
+        `SELECT 1 FROM docutracker_signature_fields
+         WHERE document_id = $1 AND signed_at IS NOT NULL LIMIT 1`,
+        [documentId]
+      );
+      if (signed.rowCount) {
+        throw conflictError('This draft has a completed signature. Its signed title and description cannot be changed.');
+      }
+    }
     if (isExternal && (payload.file_path !== undefined || payload.file_name !== undefined)) {
       throw forbiddenError(
         'Registered existing documents preserve their original reference file and cannot replace it.'

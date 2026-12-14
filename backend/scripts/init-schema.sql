@@ -3309,6 +3309,35 @@ VALUES
   ('purchaseRequest', 'Purchase Request', 'Purchase request document', 'PR', false)
 ON CONFLICT (document_type) DO NOTHING;
 
+CREATE TABLE IF NOT EXISTS docutracker_document_files (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  document_id UUID NOT NULL REFERENCES docutracker_documents(id) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  mime_type TEXT,
+  file_size BIGINT,
+  checksum TEXT,
+  version INT NOT NULL DEFAULT 1,
+  uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  is_current BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT docutracker_document_files_name_not_blank
+    CHECK (btrim(file_name) <> ''),
+  CONSTRAINT docutracker_document_files_path_not_blank
+    CHECK (btrim(file_path) <> ''),
+  CONSTRAINT docutracker_document_files_size_check
+    CHECK (file_size IS NULL OR file_size >= 0),
+  CONSTRAINT docutracker_document_files_version_check
+    CHECK (version > 0),
+  UNIQUE (document_id, file_name, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_docutracker_document_files_document
+  ON docutracker_document_files(document_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_document_files_one_current
+  ON docutracker_document_files(document_id, file_name)
+  WHERE is_current = true;
+
 -- =============================================================================
 -- DocuTracker Migration 42: Dynamic Digital, Physical, and Hybrid Signatures
 -- =============================================================================
@@ -21491,35 +21520,6 @@ ON CONFLICT (document_type) DO UPDATE SET
   source_name = EXCLUDED.source_name,
   updated_at = now()
 WHERE docutracker_letterheads.source_name = 'HR_A4.pdf';
-
-CREATE TABLE IF NOT EXISTS docutracker_document_files (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  document_id UUID NOT NULL REFERENCES docutracker_documents(id) ON DELETE CASCADE,
-  file_name TEXT NOT NULL,
-  file_path TEXT NOT NULL,
-  mime_type TEXT,
-  file_size BIGINT,
-  checksum TEXT,
-  version INT NOT NULL DEFAULT 1,
-  uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
-  is_current BOOLEAN NOT NULL DEFAULT true,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT docutracker_document_files_name_not_blank
-    CHECK (btrim(file_name) <> ''),
-  CONSTRAINT docutracker_document_files_path_not_blank
-    CHECK (btrim(file_path) <> ''),
-  CONSTRAINT docutracker_document_files_size_check
-    CHECK (file_size IS NULL OR file_size >= 0),
-  CONSTRAINT docutracker_document_files_version_check
-    CHECK (version > 0),
-  UNIQUE (document_id, file_name, version)
-);
-
-CREATE INDEX IF NOT EXISTS idx_docutracker_document_files_document
-  ON docutracker_document_files(document_id, created_at DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_document_files_one_current
-  ON docutracker_document_files(document_id, file_name)
-  WHERE is_current = true;
 
 CREATE TABLE IF NOT EXISTS docutracker_document_number_sequences (
   year INT NOT NULL,
