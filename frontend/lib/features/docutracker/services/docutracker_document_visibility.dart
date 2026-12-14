@@ -48,7 +48,8 @@ abstract final class DocuTrackerDocumentVisibility {
     List<DocumentRoutingRecord>? routingForDocument,
   }) {
     final uid = userId.trim();
-    if (uid.isEmpty) return false;
+    if (uid.isEmpty || doc.contentRedacted) return false;
+    if (doc.viewerCanView != null) return doc.viewerCanView!;
 
     // Source-only records are already relationship-filtered by the backend
     // source adapter (owner, assigned reviewer, or authorized module role).

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { mapDocumentRow, normalizeStatus } = require('./docutrackerDocumentMapper');
+const { isProtectedDocument } = require('./docutrackerConfidentiality');
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1216,8 +1217,9 @@ async function recordPhysicalSignature(
           documentId,
           doc.created_by,
           `physical_signed:${createdSig.id}`,
-          'Physical signature recorded',
-          `${signerRow.full_name || 'A reviewer'} confirmed physically signing "${doc.title}".`,
+          isProtectedDocument(doc) ? 'Document update' : 'Physical signature recorded',
+          isProtectedDocument(doc) ? 'A document requires your authorized attention.'
+            : `${signerRow.full_name || 'A reviewer'} confirmed physically signing "${doc.title}".`,
         ]
       );
     }
@@ -1254,8 +1256,14 @@ async function recordPhysicalSignature(
       }
     }
 
+    if (!transitioned && isProtectedDocument(doc) &&
+        !(await workflow.canUserPerformDocumentAction(client, { user, document: doc, action: 'view' }))) {
+      finalDocument = { id: doc.id, status: doc.status, content_redacted: true };
+    }
     const responsePayload = {
-      physical_signature: mapPhysicalSignatureRow(createdSig),
+      physical_signature: finalDocument.content_redacted
+        ? { id: createdSig.id, signed_at: createdSig.signed_at }
+        : mapPhysicalSignatureRow(createdSig),
       document: finalDocument,
       workflow_action: workflowAction,
       transitioned,
@@ -1320,35 +1328,23 @@ async function getPhysicalSignatureEvidence(pool, user, documentId, signatureId)
   );
   const doc = docRes.rows[0];
   if (!doc) throw serviceError('NOT_FOUND', 'Document not found', 404);
-  const canView = await workflow.canUserPerformDocumentAction(pool, {
+  const canReadEvidence = await workflow.canUserPerformDocumentAction(pool, {
     user,
     document: doc,
-    action: 'view',
+    action: 'download',
   });
-  if (!canView) {
-    throw serviceError('FORBIDDEN', 'You do not have access to this document.', 403);
-  }
-  if (user?.role !== 'admin') {
-    const downloadDecision = await workflow.hasPermission(pool, {
-      role: user.role,
-      userId: user.id,
-      documentType: doc.document_type,
-      action: 'download',
-    });
-    if (downloadDecision === false) {
-      throw serviceError(
-        'FORBIDDEN',
-        'You do not have permission to download supporting evidence for this document.',
-        403
-      );
-    }
+  if (!canReadEvidence) {
+    throw serviceError('FORBIDDEN', 'You do not have permission to open supporting evidence for this document.', 403);
   }
   const res = await pool.query(
-    `SELECT df.file_path, df.file_name, df.mime_type, df.checksum
+    `SELECT df.id, df.file_path, df.file_name, df.mime_type, df.file_size, df.checksum
      FROM docutracker_physical_signatures ps
      JOIN docutracker_document_files df ON df.id = ps.evidence_file_id
      WHERE ps.id = $1::uuid
        AND ps.document_id = $2::uuid
+       AND df.document_id = ps.document_id
+       AND df.uploaded_by IS NOT DISTINCT FROM ps.signed_by
+       AND df.checksum = ps.evidence_checksum
        AND df.file_kind = 'physical_signature_evidence'
      LIMIT 1`,
     [signatureId, documentId]

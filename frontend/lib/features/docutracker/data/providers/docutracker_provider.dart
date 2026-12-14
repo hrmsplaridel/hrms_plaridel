@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_transition_signature.dart';
@@ -88,6 +90,7 @@ class DocuTrackerProvider extends ChangeNotifier {
   List<DocumentPermission> _permissions = [];
   List<DocumentHistoryEntry> _documentHistory = [];
   List<DocumentNotification> _notifications = [];
+  int _notificationRequest = 0;
   String? _permissionsLoadKey;
   String? _documentHistoryLoadDocumentId;
   bool _loading = false;
@@ -172,7 +175,6 @@ class DocuTrackerProvider extends ChangeNotifier {
     _viewStates.clear();
     _transitionInFlight.clear();
     _documentActionLocks.clear();
-    _notificationService.clearCache();
     _repo.clearSessionCaches();
   }
 
@@ -371,6 +373,10 @@ class DocuTrackerProvider extends ChangeNotifier {
   void _upsertLocalDocument(DocuTrackerDocument updated) {
     final id = updated.id;
     if (id == null) return;
+    if (updated.contentRedacted) {
+      discardDocumentContent(id);
+      return;
+    }
     final idx = _documents.indexWhere((d) => d.id == id);
     if (idx >= 0) {
       _documents[idx] = updated;
@@ -378,6 +384,21 @@ class DocuTrackerProvider extends ChangeNotifier {
     }
     // Keep created/new documents near the top.
     _documents = [updated, ..._documents];
+  }
+
+  void discardDocumentContent(String documentId) {
+    _documents = _documents.where((doc) => doc.id != documentId).toList();
+    _departmentQueue = _departmentQueue
+        .where((doc) => doc.id != documentId)
+        .toList();
+    _notifications = _notifications
+        .where((notice) => notice.documentId != documentId)
+        .toList();
+    if (_documentHistoryLoadDocumentId == documentId) {
+      _documentHistory = [];
+      _documentHistoryLoadDocumentId = null;
+    }
+    notifyListeners();
   }
 
   String? _documentsLoadUserId;
@@ -920,18 +941,24 @@ class DocuTrackerProvider extends ChangeNotifier {
   /// Load notifications for user (Step 7).
   Future<void> loadNotifications({bool forceRefresh = false}) async {
     final authGeneration = _authGeneration;
+    final request = ++_notificationRequest;
+    if (forceRefresh) _notifications = [];
     try {
-      final notifications = await _notificationService.fetchMyNotifications(
-        forceRefresh: forceRefresh,
-      );
-      if (!_isCurrentAuthGeneration(authGeneration)) return;
-      // A cache hit returns the same list; skip the rebuild.
-      if (identical(notifications, _notifications)) return;
+      final notifications = await _notificationService.fetchMyNotifications();
+      if (!_isCurrentAuthGeneration(authGeneration) ||
+          request != _notificationRequest) {
+        return;
+      }
+      if (_error == null && listEquals(notifications, _notifications)) return;
       _notifications = notifications;
       _error = null;
       notifyListeners();
     } catch (e) {
-      if (!_isCurrentAuthGeneration(authGeneration)) return;
+      if (!_isCurrentAuthGeneration(authGeneration) ||
+          request != _notificationRequest) {
+        return;
+      }
+      _notifications = [];
       _error = e.toString().trim().isEmpty
           ? 'Could not load notifications.'
           : e.toString();
@@ -939,32 +966,29 @@ class DocuTrackerProvider extends ChangeNotifier {
     }
   }
 
-  /// Persists read state and updates in-memory list.
+  /// Persists read state using the latest server-authorized notification.
   Future<bool> markNotificationRead(String notificationId) async {
     final authGeneration = _authGeneration;
     final updated = await _repo.markNotificationRead(notificationId);
-    if (updated == null || !_isCurrentAuthGeneration(authGeneration)) {
-      return false;
-    }
+    if (!_isCurrentAuthGeneration(authGeneration)) return false;
+    ++_notificationRequest;
     _notifications = [
-      for (final n in _notifications)
-        if (n.id == notificationId) updated else n,
+      for (final notice in _notifications)
+        if (notice.id != notificationId)
+          notice
+        else if (updated != null)
+          updated,
     ];
-    _notificationService.clearCache();
     notifyListeners();
-    return true;
+    return updated != null;
   }
 
-  /// Marks all notifications read for the current user (server + refresh list).
   Future<bool> markAllNotificationsRead() async {
     final authGeneration = _authGeneration;
     final updated = await _repo.markAllNotificationsRead();
-    if (updated == null || !_isCurrentAuthGeneration(authGeneration)) {
-      return false;
-    }
-    _notificationService.clearCache();
+    if (!_isCurrentAuthGeneration(authGeneration)) return false;
     await loadNotifications(forceRefresh: true);
-    return _isCurrentAuthGeneration(authGeneration);
+    return updated != null && _isCurrentAuthGeneration(authGeneration);
   }
 
   /// Reassigns the current step through the existing admin recovery route,
@@ -1006,6 +1030,9 @@ class DocuTrackerProvider extends ChangeNotifier {
       final res = await _repo.getDocument(documentId);
       if (!_isCurrentAuthGeneration(authGeneration)) return;
       if (res is DocuTrackerFailure<DocuTrackerDocument>) {
+        if (const {401, 403, 404}.contains(res.statusCode)) {
+          discardDocumentContent(documentId);
+        }
         _error = res.message.isNotEmpty
             ? res.message
             : 'Could not refresh document.';
@@ -1092,6 +1119,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     String? filePath,
     String? fileName,
     required String createdBy,
+    DocumentClassification classification = DocumentClassification.internal,
   }) async {
     final authGeneration = _authGeneration;
     _loading = true;
@@ -1100,6 +1128,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     try {
       final doc = DocuTrackerDocument(
         documentType: documentType.value,
+        classification: classification,
         title: title,
         description: description,
         filePath: filePath,
@@ -1126,7 +1155,9 @@ class DocuTrackerProvider extends ChangeNotifier {
         return null;
       }
 
-      _documents = [created.value, ..._documents];
+      if (!created.value.contentRedacted) {
+        _documents = [created.value, ..._documents];
+      }
       _departmentQueueLoadedAt = null;
       _loading = false;
       notifyListeners();
@@ -1146,6 +1177,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     required String documentFormat,
     required bool registrationAcknowledged,
     required String idempotencyKey,
+    DocumentClassification classification = DocumentClassification.internal,
     String? officialDocumentNumber,
     String? description,
     String? originalDocumentDate,
@@ -1167,6 +1199,7 @@ class DocuTrackerProvider extends ChangeNotifier {
         documentFormat: documentFormat,
         registrationAcknowledged: registrationAcknowledged,
         idempotencyKey: idempotencyKey,
+        classification: classification,
         officialDocumentNumber: officialDocumentNumber,
         description: description,
         originalDocumentDate: originalDocumentDate,
@@ -1195,7 +1228,11 @@ class DocuTrackerProvider extends ChangeNotifier {
       final existingIndex = _documents.indexWhere(
         (doc) => doc.id != null && doc.id == result.value.id,
       );
-      if (existingIndex >= 0) {
+      if (result.value.contentRedacted) {
+        _documents = _documents
+            .where((doc) => doc.id != result.value.id)
+            .toList();
+      } else if (existingIndex >= 0) {
         _documents = List<DocuTrackerDocument>.from(_documents)
           ..[existingIndex] = result.value;
       } else {
@@ -1218,12 +1255,16 @@ class DocuTrackerProvider extends ChangeNotifier {
     required String documentId,
     String? title,
     String? description,
+    DocumentClassification? classification,
+    String? classificationReason,
   }) async {
     final authGeneration = _authGeneration;
     final result = await _repo.updateDocumentMetadata(
       documentId: documentId,
       title: title,
       description: description,
+      classification: classification,
+      classificationReason: classificationReason,
     );
     if (!_isCurrentAuthGeneration(authGeneration)) return null;
     switch (result) {
@@ -1918,10 +1959,16 @@ class DocuTrackerProvider extends ChangeNotifier {
     return res.value;
   }
 
-  Future<List<int>?> getAttachmentBytes(String documentId) async {
+  Future<List<int>?> getAttachmentBytes(
+    String documentId, {
+    bool download = false,
+  }) async {
     final authGeneration = _authGeneration;
     try {
-      final bytes = await _repo.getAttachmentBytes(documentId);
+      final bytes = await _repo.getAttachmentBytes(
+        documentId,
+        download: download,
+      );
       return _isCurrentAuthGeneration(authGeneration) ? bytes : null;
     } catch (e) {
       if (!_isCurrentAuthGeneration(authGeneration)) return null;
@@ -1935,7 +1982,6 @@ class DocuTrackerProvider extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _authGeneration += 1;
-    _notificationService.clearCache();
     super.dispose();
   }
 }

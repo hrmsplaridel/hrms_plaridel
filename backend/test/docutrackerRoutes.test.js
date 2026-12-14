@@ -5,6 +5,8 @@ function createMockResponse() {
   return {
     statusCode: 200,
     payload: null,
+    set() { return this; },
+    setHeader() { return this; },
     status(code) {
       this.statusCode = code;
       return this;
@@ -48,6 +50,7 @@ function workflowServiceMock(overrides = {}) {
     hasPermission: async () => null,
     canUserPerformTypeAction: async () => false,
     canUserPerformDocumentAction: async () => true,
+    canEditClassification: async () => false,
     listDocuments: async () => [],
     getDocumentBundle: async () => null,
     createDocument: async () => ({}),
@@ -65,6 +68,49 @@ function workflowServiceMock(overrides = {}) {
     ...overrides,
   };
 }
+
+test('protected audit state cannot be searched and denied history never reaches its count query', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const document = { id, confidentiality_level: 'restricted', document_type: 'memo' };
+  const audit = {
+    id: 'audit-entry', entity_type: 'document', entity_id: id, access_document: document,
+    document_type: 'memo', event_type: 'document_classification_changed',
+    reason: 'Sensitive case name', before_state: { confidentiality_level: 'confidential' },
+    after_state: { confidentiality_level: 'restricted' },
+  };
+  const restoreWorkflow = withMockedModule('../src/services/docutrackerWorkflowService',
+    workflowServiceMock({ canUserPerformDocumentAction: async () => false }));
+  const restoreDb = withMockedModule('../src/config/db', { pool: { async query(sql) {
+    if (sql.includes('FROM docutracker_governance_audit a')) return { rows: [audit], rowCount: 1 };
+    if (sql.includes('FROM docutracker_documents WHERE id')) return { rows: [document], rowCount: 1 };
+    assert.fail(`A denied request must not query history or count hidden results: ${sql}`);
+  } } });
+  const routePath = require.resolve('../src/routes/docutracker');
+  delete require.cache[routePath];
+  try {
+    const router = require(routePath);
+    const admin = { id: '33333333-3333-4333-8333-333333333333', role: 'admin' };
+    const governance = getRouteHandler(router, 'get', '/governance-audit');
+    const all = createMockResponse();
+    await governance({ query: {}, user: admin }, all);
+    assert.equal(all.statusCode, 200);
+    assert.equal(all.payload[0].entity_id, null);
+    assert.equal(all.payload[0].after_state, null);
+    assert.doesNotMatch(JSON.stringify(all.payload), /Sensitive case name|access_document/);
+    const search = createMockResponse();
+    await governance({ query: { q: 'Sensitive case name' }, user: admin }, search);
+    assert.deepEqual(search.payload, []);
+    const history = createMockResponse();
+    await getRouteHandler(router, 'get', '/documents/:id/history')(
+      { params: { id }, query: { limit: '10' }, user: admin }, history,
+    );
+    assert.equal(history.statusCode, 403);
+  } finally {
+    delete require.cache[routePath];
+    restoreDb();
+    restoreWorkflow();
+  }
+});
 
 test('GET /permission-explain returns explanation payload', async () => {
   const workflowService = {
@@ -145,6 +191,12 @@ test('GET /governance-audit preserves entries for deleted actors', async () => {
     pool: {
       query: async (sql, params) => {
         queries.push({ sql, params });
+        if (params.at(-1) === 0) {
+          return {
+            rowCount: 50,
+            rows: Array.from({ length: 50 }, (_, index) => ({ ...auditRow, id: `preceding-${index}` })),
+          };
+        }
         return { rowCount: 1, rows: [auditRow] };
       },
     },
@@ -183,15 +235,15 @@ test('GET /governance-audit preserves entries for deleted actors', async () => {
       resolved_departments: {},
     },
   ]);
-  assert.equal(queries.length, 1);
+  assert.equal(queries.length, 2);
   assert.match(queries[0].sql, /LEFT JOIN users u ON u\.id = a\.actor_id/);
   assert.match(queries[0].sql, /LEFT JOIN users t ON t\.id = a\.target_user_id/);
   assert.match(queries[0].sql, /a\.event_type = ANY\(\$2::text\[\]\)/);
-  assert.deepEqual(queries[0].params, [
+  assert.deepEqual(queries[1].params, [
     'memo',
     ['workflow_published', 'step_assignees_updated'],
     '33333333-3333-4333-8333-333333333333',
-    25,
+    50,
     50,
   ]);
 

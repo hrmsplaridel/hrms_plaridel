@@ -1,3 +1,5 @@
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_classification.dart';
 import 'dart:async';
 import 'dart:math';
 
@@ -46,6 +48,7 @@ class DocuTrackerRegistrationDraft {
     required this.documentFormat,
     required this.registrationAcknowledged,
     required this.idempotencyKey,
+    this.classification = DocumentClassification.internal,
     this.officialDocumentNumber,
     this.description,
     this.originalDocumentDate,
@@ -62,6 +65,7 @@ class DocuTrackerRegistrationDraft {
   final String documentFormat;
   final bool registrationAcknowledged;
   final String idempotencyKey;
+  final DocumentClassification classification;
   final String? officialDocumentNumber;
   final String? description;
   final String? originalDocumentDate;
@@ -127,6 +131,7 @@ Future<void> showDocuTrackerRegisterDocumentDialog(
       documentFormat: draft.documentFormat,
       registrationAcknowledged: draft.registrationAcknowledged,
       idempotencyKey: draft.idempotencyKey,
+      classification: draft.classification,
       officialDocumentNumber: draft.officialDocumentNumber,
       description: draft.description,
       originalDocumentDate: draft.originalDocumentDate,
@@ -275,6 +280,7 @@ class _DocuTrackerRegisterDocumentFormState
       DocuTrackerRegistrationFormat.physicalOnly;
   DocumentType? _selectedType;
   String _physicalCondition = 'intact';
+  DocumentClassification _classification = DocumentClassification.internal;
   bool _acknowledged = false;
 
   DocuTrackerPickedReferenceFile? _pickedFile;
@@ -543,6 +549,7 @@ class _DocuTrackerRegisterDocumentFormState
       documentFormat: _format.apiValue,
       registrationAcknowledged: _acknowledged,
       idempotencyKey: _idempotencyKey,
+      classification: _classification,
       officialDocumentNumber: _officialNumberController.text.trim().isEmpty
           ? null
           : _officialNumberController.text.trim(),
@@ -1205,6 +1212,14 @@ class _DocuTrackerRegisterDocumentFormState
                           errorText: _touchedValidation ? _titleError : null,
                         ).copyWith(counterText: ''),
                         onChanged: (_) => setState(() => _serverError = null),
+                      ),
+                      const SizedBox(height: 12),
+                      DocuTrackerClassificationSelector(
+                        value: _classification,
+                        onChanged: _submitting
+                            ? null
+                            : (level) =>
+                                  setState(() => _classification = level),
                       ),
                       const SizedBox(height: 12),
                       _responsivePair(

@@ -1,4 +1,5 @@
 import 'document_status.dart';
+import 'document_classification.dart';
 
 /// A tracked document in the DocuTracker system.
 /// Step 5: sent_time, deadline_time, reviewed_time, status.
@@ -8,6 +9,12 @@ class DocuTrackerDocument {
     this.documentNumber,
     required this.documentType,
     required this.title,
+    this.classification = DocumentClassification.internal,
+    this.viewerCanExport,
+    this.viewerCanView,
+    this.viewerCanEditClassification = false,
+    this.contentRedacted = false,
+    this.canRecover = false,
     this.description,
     this.filePath,
     this.fileName,
@@ -61,6 +68,12 @@ class DocuTrackerDocument {
   });
 
   final String? id;
+  final DocumentClassification? classification;
+  final bool? viewerCanExport;
+  final bool? viewerCanView;
+  final bool viewerCanEditClassification;
+  final bool contentRedacted;
+  final bool canRecover;
 
   /// Step 9: Unique document number (e.g. DOC-2025-0001)
   final String? documentNumber;
@@ -209,6 +222,15 @@ class DocuTrackerDocument {
       documentNumber: json['document_number']?.toString(),
       documentType: json['document_type'] as String? ?? 'memo',
       title: _displayTitleFromJson(json),
+      classification: DocumentClassification.fromJson(
+        json['confidentiality_level'],
+      ),
+      viewerCanExport: json['viewer_can_export'] as bool?,
+      viewerCanView: json['viewer_can_view'] as bool?,
+      viewerCanEditClassification:
+          json['viewer_can_edit_classification'] == true,
+      contentRedacted: json['content_redacted'] == true,
+      canRecover: json['can_recover'] == true,
       description: json['description']?.toString(),
       filePath: json['file_path']?.toString(),
       fileName: json['file_name']?.toString(),
@@ -307,6 +329,7 @@ class DocuTrackerDocument {
     if (officialDocumentNumber != null)
       'official_document_number': officialDocumentNumber,
     'document_format': documentFormat,
+    if (classification case final value?) 'confidentiality_level': value.name,
     if (originalDocumentDate != null)
       'original_document_date': originalDocumentDate,
     if (physicalPageCount != null) 'physical_page_count': physicalPageCount,
@@ -393,6 +416,12 @@ class DocuTrackerDocument {
       documentNumber: documentNumber ?? this.documentNumber,
       documentType: documentType ?? this.documentType,
       title: title ?? this.title,
+      classification: classification,
+      viewerCanExport: viewerCanExport,
+      viewerCanView: viewerCanView,
+      viewerCanEditClassification: viewerCanEditClassification,
+      contentRedacted: contentRedacted,
+      canRecover: canRecover,
       description: description ?? this.description,
       filePath: filePath ?? this.filePath,
       fileName: fileName ?? this.fileName,

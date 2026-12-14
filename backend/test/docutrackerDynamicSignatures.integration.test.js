@@ -9,9 +9,12 @@ const crypto = require('node:crypto');
 const { Client, Pool } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const custody = require('../src/services/docutrackerPhysicalCustodyService');
-const workflow = require('../src/services/docutrackerWorkflowService');
-const physSig = require('../src/services/docutrackerPhysicalSignatureService');
+const { prepareDisposableSigning, protectReceipt, protectTransition, protectPhysicalSignature } =
+  require('./helpers/docutrackerDisposableSigning');
+const custody = protectReceipt(require('../src/services/docutrackerPhysicalCustodyService'));
+const workflow = protectTransition(require('../src/services/docutrackerWorkflowService'));
+const physSig = protectPhysicalSignature(require('../src/services/docutrackerPhysicalSignatureService'));
+const { recordSignatureEvidence } = require('../src/services/signatureIntegrity');
 
 const DATABASE_NAME = /^hrms_docutracker_dynsig_[a-f0-9]{16}$/;
 
@@ -384,9 +387,20 @@ async function applyPreMigration42Schema(client, expectedName) {
       signed_by UUID,
       signed_at TIMESTAMPTZ,
       signature_asset_id UUID,
+      signer_name_snapshot TEXT,
       locked_at TIMESTAMPTZ,
       page_number INTEGER DEFAULT 1,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE docutracker_signature_assets (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      owner_user_id UUID NOT NULL REFERENCES users(id),
+      image_bytes BYTEA NOT NULL,
+      mime_type TEXT NOT NULL
+    );
+    CREATE TABLE docutracker_document_contents (
+      document_id UUID PRIMARY KEY REFERENCES docutracker_documents(id),
+      pages JSONB, page_size TEXT, margins JSONB, format_version INT, revision INT
     );
     CREATE TABLE docutracker_document_releases (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -451,6 +465,16 @@ async function seedWorkflow(client, { documentType, displayName, version = 1, re
       );
     }
   }
+}
+
+async function seedExistingReceipt(client, documentId, signerId) {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const asset = (await client.query(`INSERT INTO docutracker_signature_assets (owner_user_id,image_bytes,mime_type)
+    VALUES ($1,$2,'image/png') RETURNING id`, [signerId, png])).rows[0];
+  const field = (await client.query(`UPDATE docutracker_signature_fields SET signature_asset_id=$3
+    WHERE document_id=$1 AND signed_by=$2 RETURNING *`, [documentId, signerId, asset.id])).rows[0];
+  await recordSignatureEvidence(client, { scope: 'native_document', recordId: documentId, slot: field.id,
+    row: field, baseline: true });
 }
 
 async function seedPreMigration42Data(client, expectedName) {
@@ -588,6 +612,8 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
     try {
       await applyPreMigration42Schema(client, disposable.name);
       await seedPreMigration42Data(client, disposable.name);
+      await prepareDisposableSigning(client);
+      await seedExistingReceipt(client, PRE_M42_NATIVE_DOC, REV1);
     } finally {
       client.release();
     }
@@ -1027,6 +1053,7 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
          VALUES ($1::uuid, $2::uuid, $2::uuid, now())`,
         [natId, REV1]
       );
+      await seedExistingReceipt(pool, natId, REV1);
 
       // Now approval succeeds!
       const approved = await workflow.transitionDocument(pool, USER_REV1, natId, 'approve', {});
@@ -1779,7 +1806,7 @@ test('Phase 3: Real PostgreSQL Migration 42 & Dynamic Signature Integration Suit
         acknowledged_personal_signature: true,
         workflow_action: 'approve',
       }),
-      (err) => err.code === 'FORBIDDEN' && /Mayor/i.test(err.message)
+      (err) => err.code === 'FORBIDDEN' && /OIC designation/i.test(err.message)
     );
 
     const { doc: extMemo } = await regExternal({

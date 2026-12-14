@@ -739,6 +739,16 @@ async function getMemorandumExtraction(db, user, extractionId) {
       403
     );
   }
+  if (row.memo_source === 'docutracker_document') {
+    const context = row.designation_id ? (await db.query(
+      `SELECT memo_source, memo_document_id, status, submitted_by, primary_user_id, alternate_user_id
+       FROM docutracker_oic_designations WHERE id = $1 AND memo_document_id = $2`,
+      [row.designation_id, row.memo_document_id],
+    )).rows[0] : null;
+    if (!(await oic.canReadDesignationMemo(db, user, context || row, Boolean(context && canVerify)))) {
+      throw serviceError('FORBIDDEN', 'You are not authorized to access this confidential memorandum extraction.', 403);
+    }
+  }
   return row;
 }
 

@@ -27,6 +27,7 @@ Future<void> showDocuTrackerNotificationPanel(
   }
 
   String? documentReferenceOf(DocumentNotification notification) {
+    if (notification.documentId.isEmpty) return null;
     for (final doc in provider.documents) {
       if (doc.id == notification.documentId) {
         final number = doc.documentNumber?.trim();
@@ -59,7 +60,7 @@ Future<void> showDocuTrackerNotificationPanel(
     ),
     child: FutureBuilder<void>(
       future: refresh,
-      builder: (context, snapshot) {
+      builder: (panelContext, snapshot) {
         return Consumer<DocuTrackerProvider>(
           builder: (_, p, __) {
             // loadNotifications catches failures into [p.error] (no rethrow).
@@ -89,7 +90,7 @@ Future<void> showDocuTrackerNotificationPanel(
                   },
                   documentReferenceOf: documentReferenceOf,
                   onNotificationTap: (n) async {
-                    Navigator.of(context).pop();
+                    Navigator.of(panelContext).pop();
                     if (!context.mounted) return;
                     await navigateFromDocuTrackerNotification(
                       context,

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +15,7 @@ import 'package:provider/provider.dart';
 import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_provider.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_table.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
@@ -90,6 +92,7 @@ class _DocuTrackerDocumentBuilderScreenState
   bool _loadingDirectory = false;
   bool _exporting = false;
   bool _canEditLayout = false;
+  bool _canExport = false;
   String? _staleLockMessage;
 
   String? get _contentLockMessage =>
@@ -439,6 +442,7 @@ class _DocuTrackerDocumentBuilderScreenState
       _currentUserId = data.currentUserId;
       _memoSignatories = data.memoSignatories;
       _canEditLayout = data.canEditLayout;
+      _canExport = data.viewerCanExport;
       _canAddOwnSignature = data.canAddOwnSignature;
       _activePage = _activePage.clamp(0, _pages.length - 1);
       _loading = false;
@@ -1494,7 +1498,18 @@ class _DocuTrackerDocumentBuilderScreenState
   /// (official Memo/PR template or the Quill editor page).
   Future<Uint8List> _bytesForPrintOrExport() async {
     final document = _latestDocument ?? widget.document;
-    if (document.id != null) {
+    final id = document.id;
+    final classification = document.classification;
+    if (id != null &&
+        classification != null &&
+        classification.index >= DocumentClassification.confidential.index) {
+      final current = await _provider.fetchDocument(id);
+      if (!mounted || current?.viewerCanExport != true) {
+        if (mounted) setState(() => _canExport = false);
+        throw StateError('Current export authorization is required.');
+      }
+    }
+    if (id != null) {
       setState(() {
         _exporting = true;
         _selectedFieldId = null;
@@ -1507,7 +1522,11 @@ class _DocuTrackerDocumentBuilderScreenState
           memo: _isMemo ? _currentMemo() : null,
         );
         if (designed != null && designed.isNotEmpty) return designed;
-      } catch (_) {
+      } catch (error) {
+        if (error is DioException &&
+            const {401, 403, 404}.contains(error.response?.statusCode)) {
+          rethrow;
+        }
         if (mounted) {
           setState(
             () => _error =
@@ -1522,7 +1541,7 @@ class _DocuTrackerDocumentBuilderScreenState
   }
 
   Future<void> _printDocument() async {
-    if (_busy) return;
+    if (_busy || !_canExport) return;
     try {
       final bytes = await _bytesForPrintOrExport();
       await Printing.layoutPdf(
@@ -1540,7 +1559,7 @@ class _DocuTrackerDocumentBuilderScreenState
   }
 
   Future<void> _exportPdf() async {
-    if (_busy) return;
+    if (_busy || !_canExport) return;
     try {
       final bytes = await _bytesForPrintOrExport();
       final safeName = widget.document.title
@@ -1739,11 +1758,12 @@ class _DocuTrackerDocumentBuilderScreenState
                       isSelected: _signaturePanelOpen,
                       icon: const Icon(Icons.draw_outlined),
                     ),
-                    IconButton(
-                      tooltip: 'Print',
-                      onPressed: _busy ? null : _printDocument,
-                      icon: const Icon(Icons.print_outlined),
-                    ),
+                    if (_canExport)
+                      IconButton(
+                        tooltip: 'Print',
+                        onPressed: _busy ? null : _printDocument,
+                        icon: const Icon(Icons.print_outlined),
+                      ),
                     PopupMenuButton<String>(
                       tooltip: 'More',
                       enabled: !_busy,
@@ -1754,10 +1774,11 @@ class _DocuTrackerDocumentBuilderScreenState
                             value: 'add',
                             child: Text('Add Page'),
                           ),
-                        const PopupMenuItem(
-                          value: 'export',
-                          child: Text('Export PDF'),
-                        ),
+                        if (_canExport)
+                          const PopupMenuItem(
+                            value: 'export',
+                            child: Text('Export PDF'),
+                          ),
                         const PopupMenuItem(value: 'zoom', child: Text('Zoom')),
                       ],
                     ),

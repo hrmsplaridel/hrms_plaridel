@@ -9,6 +9,7 @@ const {
 } = require('./docutrackerWorkflowService');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
+const { isProtectedDocument } = require('./docutrackerConfidentiality');
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,11 +38,12 @@ async function listActiveDepartments(client) {
 async function getReleaseOptions(pool, user, documentId) {
   const docRes = await pool.query('SELECT * FROM docutracker_documents WHERE id = $1', [documentId]);
   const doc = docRes.rows[0];
-  if (!doc) throw serviceError('NOT_FOUND', 'Document not found');
-  if (!(await canUserPerformDocumentAction(pool, { user, document: doc, action: 'view' }))) {
+  if (!doc || doc.deleted_at) throw serviceError('NOT_FOUND', 'Document not found');
+  const canRelease = await canReleaseDocument(pool, { user, document: doc });
+  if (!(await canUserPerformDocumentAction(pool, { user, document: doc, action: 'view' })) &&
+      !(isProtectedDocument(doc) && canRelease)) {
     throw serviceError('FORBIDDEN', 'You do not have access to this document');
   }
-  const canRelease = await canReleaseDocument(pool, { user, document: doc });
   return {
     release_required: doc.release_required === true && !doc.source_module,
     released: Boolean(doc.released_at),
@@ -56,7 +58,7 @@ async function getReleaseOptions(pool, user, documentId) {
  * [documentType], excluding [excludeUserId]: the users who can open the
  * released document. One query for members, one for their user view rows.
  */
-async function listReleaseRecipients(client, { departmentId, documentType, excludeUserId }) {
+async function listReleaseRecipients(client, { departmentId, documentType, excludeUserId, protectedDocument }) {
   const membersRes = await client.query(
     `SELECT DISTINCT u.id::text AS user_id
      FROM assignments a
@@ -82,11 +84,13 @@ async function listReleaseRecipients(client, { departmentId, documentType, exclu
 
   return members
     .filter(
-      (member) =>
-        resolveUserSpecificPermissionFromRows(permRes.rows, {
+      (member) => {
+        const decision = resolveUserSpecificPermissionFromRows(permRes.rows, {
           userId: member.user_id,
           documentType,
-        }) !== false
+        });
+        return protectedDocument ? decision === true : decision !== false;
+      }
     )
     .map((member) => member.user_id);
 }
@@ -104,8 +108,9 @@ async function insertReleaseNotifications(client, { document, departmentName, re
     [
       document.id,
       `released:doc:${document.id}`,
-      'Document released to your department',
-      `${document.title} was released to ${departmentName}.`,
+      isProtectedDocument(document) ? 'Document update' : 'Document released to your department',
+      isProtectedDocument(document) ? 'A document requires your authorized attention.'
+        : `${document.title} was released to ${departmentName}.`,
       recipientIds,
     ]
   );
@@ -139,12 +144,10 @@ async function releaseDocument(pool, user, documentId, payload = {}) {
       [documentId]
     );
     const doc = docRes.rows[0];
-    if (!doc) throw serviceError('NOT_FOUND', 'Document not found');
-    if (!(await canUserPerformDocumentAction(client, { user, document: doc, action: 'view' }))) {
-      throw serviceError('FORBIDDEN', 'You do not have access to this document');
-    }
-
-    if (idempotencyKey) {
+    if (!doc || doc.deleted_at) throw serviceError('NOT_FOUND', 'Document not found');
+    const canView = await canUserPerformDocumentAction(client, { user, document: doc, action: 'view' });
+    const mayExecute = isProtectedDocument(doc) && await canReleaseDocument(client, { user, document: doc });
+    if (idempotencyKey && (canView || mayExecute || sameEntityId(doc.released_by, user.id))) {
       const previous = await client.query(
         `SELECT actor_id, response_payload
          FROM docutracker_transition_requests
@@ -156,9 +159,18 @@ async function releaseDocument(pool, user, documentId, payload = {}) {
         if (previous.rows[0].actor_id && !sameEntityId(previous.rows[0].actor_id, user.id)) {
           throw serviceError('FORBIDDEN', 'Idempotency key already used by a different actor');
         }
+        if (!canView && !sameEntityId(doc.released_by, user.id)) {
+          throw serviceError('FORBIDDEN', 'You do not have access to this document');
+        }
         await client.query('COMMIT');
-        return previous.rows[0].response_payload;
+        return canView ? previous.rows[0].response_payload : {
+          document: { id: doc.id, status: doc.status, content_redacted: true },
+          already_released: true,
+        };
       }
+    }
+    if (!canView && !mayExecute) {
+      throw serviceError('FORBIDDEN', 'You do not have access to this document');
     }
 
     if (doc.source_module || doc.release_required !== true) {
@@ -239,6 +251,7 @@ async function releaseDocument(pool, user, documentId, payload = {}) {
       departmentId: department.id,
       documentType: doc.document_type,
       excludeUserId: user.id,
+      protectedDocument: isProtectedDocument(doc),
     });
     await insertReleaseNotifications(client, {
       document: updated,
@@ -246,7 +259,12 @@ async function releaseDocument(pool, user, documentId, payload = {}) {
       recipientIds,
     });
 
-    const response = { document: mapDocumentRow(updated), already_released: false };
+    const canReadResult = !isProtectedDocument(updated) ||
+      await canUserPerformDocumentAction(client, { user, document: updated, action: 'view' });
+    const response = {
+      document: canReadResult ? mapDocumentRow(updated) : { id: updated.id, status: updated.status, content_redacted: true },
+      already_released: false,
+    };
     if (idempotencyKey) {
       await client.query(
         `INSERT INTO docutracker_transition_requests

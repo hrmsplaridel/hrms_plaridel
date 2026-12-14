@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -72,11 +73,7 @@ List<DocumentType> docuTrackerManuallyCreatableTypes(
 }
 
 class DocuTrackerRequestException implements Exception {
-  const DocuTrackerRequestException(
-    this.message, {
-    this.statusCode,
-    this.code,
-  });
+  const DocuTrackerRequestException(this.message, {this.statusCode, this.code});
 
   final String message;
   final int? statusCode;
@@ -705,6 +702,18 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
+  Future<List<DocuTrackerDocument>> listDocumentOperations() async {
+    final response = await ApiClient.instance.get<List<dynamic>>(
+      '$_base/document-operations',
+    );
+    return (response.data ?? const [])
+        .whereType<Map>()
+        .map(
+          (row) => DocuTrackerDocument.fromJson(Map<String, dynamic>.from(row)),
+        )
+        .toList();
+  }
+
   Future<DocuTrackerResult<DocuTrackerDocument>> getDocument(String id) async {
     try {
       final res = await ApiClient.instance.get<Map<String, dynamic>>(
@@ -718,7 +727,10 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         DocuTrackerDocument.fromJson(Map<String, dynamic>.from(doc)),
       );
     } catch (e) {
-      return DocuTrackerFailure(_apiErrorMessage(e));
+      return DocuTrackerFailure(
+        _apiErrorMessage(e),
+        statusCode: e is DioException ? e.response?.statusCode : null,
+      );
     }
   }
 
@@ -727,6 +739,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
       List<DocumentRoutingRecord> routing,
       bool? typeRequiresRelease,
       DocuTrackerViewerOicContext? viewerOicContext,
+      DocuTrackerDocument? document,
+      bool accessDenied,
     })
   >
   getDocumentRoutingView(String id) async {
@@ -742,6 +756,9 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
               Map<String, dynamic>.from(rawViewerOic),
             )
           : null;
+      final authorizedDocument = document is Map
+          ? DocuTrackerDocument.fromJson(Map<String, dynamic>.from(document))
+          : null;
       bool? typeRequiresRelease;
       if (document is Map && document.containsKey('type_requires_release')) {
         typeRequiresRelease = document['type_requires_release'] == true;
@@ -751,6 +768,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
           routing: const <DocumentRoutingRecord>[],
           typeRequiresRelease: typeRequiresRelease,
           viewerOicContext: viewerOicContext,
+          document: authorizedDocument,
+          accessDenied: false,
         );
       }
       return (
@@ -763,12 +782,18 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
             .toList(),
         typeRequiresRelease: typeRequiresRelease,
         viewerOicContext: viewerOicContext,
+        document: authorizedDocument,
+        accessDenied: false,
       );
-    } catch (_) {
+    } catch (error) {
       return (
         routing: const <DocumentRoutingRecord>[],
         typeRequiresRelease: null,
         viewerOicContext: null,
+        document: null,
+        accessDenied:
+            error is DioException &&
+            const {401, 403, 404}.contains(error.response?.statusCode),
       );
     }
   }
@@ -786,9 +811,15 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     required String documentId,
     String? title,
     String? description,
+    DocumentClassification? classification,
+    String? classificationReason,
   }) async {
     try {
       final data = <String, dynamic>{
+        if (classification != null)
+          'confidentiality_level': classification.name,
+        if (classificationReason != null)
+          'classification_reason': classificationReason,
         if (title != null) 'title': title,
         if (description != null) 'description': description,
       };
@@ -882,6 +913,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     required String documentFormat,
     required bool registrationAcknowledged,
     required String idempotencyKey,
+    DocumentClassification classification = DocumentClassification.internal,
     String? officialDocumentNumber,
     String? description,
     String? originalDocumentDate,
@@ -897,6 +929,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         'document_type': documentType,
         'title': title.trim(),
         'document_format': documentFormat,
+        'confidentiality_level': classification.name,
         'registration_acknowledged': registrationAcknowledged,
         'idempotency_key': idempotencyKey,
         if (officialDocumentNumber != null &&
@@ -1980,15 +2013,25 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     required String signatureId,
     bool download = false,
   }) async {
-    final res = await ApiClient.instance.get<List<int>>(
-      '$_base/documents/$documentId/physical-signatures/$signatureId/evidence',
-      queryParameters: download ? const {'download': 'true'} : null,
-      options: Options(responseType: ResponseType.bytes),
-    );
-    return (
-      bytes: res.data ?? const <int>[],
-      contentType: res.headers.value('content-type'),
-    );
+    try {
+      final res = await ApiClient.instance.get<List<int>>(
+        '$_base/documents/$documentId/physical-signatures/$signatureId/evidence',
+        queryParameters: download ? const {'download': 'true'} : null,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      return (
+        bytes: res.data ?? const <int>[],
+        contentType: res.headers.value('content-type'),
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 403) {
+        throw const DocuTrackerRequestException(
+          'You do not have permission to open this signing evidence.',
+          statusCode: 403,
+        );
+      }
+      _throwRequestError(e);
+    }
   }
 
   Future<List<Map<String, dynamic>>> listPendingPhysicalHandoffs() async {
@@ -2453,8 +2496,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
             'verification_remarks': verificationRemarks.trim(),
           if (authenticityVerificationSource != null &&
               authenticityVerificationSource.trim().isNotEmpty)
-            'authenticity_verification_source':
-                authenticityVerificationSource.trim(),
+            'authenticity_verification_source': authenticityVerificationSource
+                .trim(),
         },
       );
       return DocuTrackerOicDesignation.fromJson(
@@ -2499,16 +2542,26 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     }
   }
 
-  Future<List<int>?> getAttachmentBytes(String documentId) async {
+  Future<List<int>?> getAttachmentBytes(
+    String documentId, {
+    bool download = false,
+  }) async {
     try {
       final res = await ApiClient.instance.dio.get<List<int>>(
         '$_base/documents/$documentId/attachment',
+        queryParameters: download ? const {'download': 'true'} : null,
         options: Options(responseType: ResponseType.bytes),
       );
       return res.data;
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) return null;
-      rethrow;
+      if (e.response?.statusCode == 403) {
+        throw const DocuTrackerRequestException(
+          'You do not have permission to open this attachment.',
+          statusCode: 403,
+        );
+      }
+      _throwRequestError(e);
     }
   }
 }

@@ -78,7 +78,10 @@ async function insertNotificationIfNotRecent(client, payload, dedupeMinutes = 30
   await client.query(
     `INSERT INTO docutracker_notifications
      (document_id, user_id, type, event_key, title, body)
-     VALUES ($1, $2, $3, $4, $5, $6)
+     SELECT d.id, $2::uuid, $3::text, $4::text,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'Document update' ELSE $5 END,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'A document requires your authorized attention.' ELSE $6 END
+     FROM docutracker_documents d WHERE d.id = $1
      ON CONFLICT (document_id, user_id, type, event_key)
      WHERE event_key IS NOT NULL
      DO NOTHING`,

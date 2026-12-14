@@ -3,6 +3,7 @@ const { pool } = require('../config/db');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
 const { getEmployeeDepartmentForDate, resolveDepartmentReviewers } = require('./departmentReviewerService');
+const { isProtectedDocument } = require('./docutrackerConfidentiality');
 const {
   hasAnyExplicitPhysicalAllow,
   physicalReceiptConfigurationError,
@@ -60,6 +61,7 @@ const RECOVERY_ACTIONS = new Set([
 const UNRESOLVED_STATUSES = ['awaiting_receipt', 'missing', 'disputed'];
 const CLOSED_REDISPATCH_STATUSES = ['cancelled', 'returned_to_sender'];
 const REPLACEMENT_LINK_LOCK_KEY = 907533;
+const VERIFICATION_CONDITIONS = new Set(['intact', 'worn', 'damaged', 'incomplete', 'sealed']);
 
 function fail(status, message) {
   const error = new Error(message);
@@ -193,6 +195,21 @@ async function userMayReceive(client, user, handoff) {
   );
   if (decision === 'deny') return false;
   return userHasHandoffReceiveRelationship(client, user.id, handoff);
+}
+
+async function pendingReceiptForNotification(db, user, documentId) {
+  const result = await db.query(
+    `SELECT h.*, d.document_type FROM docutracker_physical_handoffs h
+     JOIN docutracker_documents d ON d.id = h.document_id
+     WHERE h.document_id = $1 AND h.status = 'awaiting_receipt' AND d.deleted_at IS NULL
+       AND (d.physical_receipt_gate_handoff_id IS NULL OR d.physical_receipt_gate_handoff_id = h.id)
+     ORDER BY h.dispatched_at DESC, h.id DESC`,
+    [documentId],
+  );
+  for (const handoff of result.rows) {
+    if (await userMayReceive(db, user, handoff)) return true;
+  }
+  return false;
 }
 
 async function userMayDecideException(client, user, handoff) {
@@ -408,7 +425,11 @@ async function notify(client, payload) {
   await client.query(
     `INSERT INTO docutracker_notifications
       (document_id, user_id, type, title, body, event_key)
-     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
+     SELECT d.id, $2::uuid, $3,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'Physical custody update' ELSE $4 END,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'A physical document requires your authorized attention.' ELSE $5 END,
+            $6
+     FROM docutracker_documents d WHERE d.id = $1::uuid
      ON CONFLICT (document_id, user_id, type, event_key)
        WHERE event_key IS NOT NULL
      DO NOTHING`,
@@ -476,6 +497,58 @@ function receivingHandoff(row, extras = {}) {
   };
 }
 
+async function mayReadHandoffDocument(db, user, row) {
+  const { canUserPerformDocumentAction } = require('./docutrackerWorkflowService');
+  const document = row.access_document || {
+    ...row, id: row.document_id, status: row.digital_status,
+  };
+  if (!document.id) return false;
+  return canUserPerformDocumentAction(db, { user, document, action: 'view' });
+}
+
+function receiptOnlyHandoff(row, extras = {}) {
+  return {
+    id: row.id,
+    document_id: row.document_id,
+    document_number: row.document_number ?? null,
+    official_document_number: isProtectedDocument(row) ? null : (row.official_document_number ?? null),
+    registration_mode: row.registration_mode,
+    physical_page_count: row.physical_page_count ?? null,
+    physical_condition: VERIFICATION_CONDITIONS.has(row.physical_condition) ? row.physical_condition : null,
+    status: row.status,
+    sending_department_id: row.sending_department_id ?? null,
+    sending_department_name: row.sending_department_name ?? null,
+    destination_department_id: row.destination_department_id ?? null,
+    destination_department_name: row.destination_department_name ?? null,
+    dispatched_at: row.dispatched_at ?? null,
+    expected_receipt_at: row.expected_receipt_at ?? null,
+    combined_action_available: false,
+    content_redacted: true,
+    ...extras,
+  };
+}
+
+async function visibleReceivingHandoff(db, user, row) {
+  if (await mayReadHandoffDocument(db, user, row)) {
+    return receivingHandoff(row, await receiptApprovalFields(db, user, row));
+  }
+  return receiptOnlyHandoff(row);
+}
+
+function visibleCustodyEvent(event) {
+  return {
+    id: event.id, handoff_id: event.handoff_id, event_type: event.event_type,
+    method: event.method, created_at: event.created_at,
+  };
+}
+
+function visibleException(exception) {
+  return {
+    id: exception.id, handoff_id: exception.handoff_id, problem: exception.problem,
+    status: exception.status, sender_confirmed_at: exception.sender_confirmed_at,
+  };
+}
+
 const RECEIVING_HANDOFF_SQL = `
   h.id, h.document_id, h.status, h.sending_department_id, h.destination_department_id,
   h.dispatched_at, h.expected_receipt_at, h.sending_user_id,
@@ -487,6 +560,7 @@ const RECEIVING_HANDOFF_SQL = `
   d.status AS digital_status,
   d.created_by, d.last_confirmed_physical_custodian_id, d.confidentiality_level,
   d.physical_receipt_gate_handoff_id, d.workflow_version, d.current_step, d.source_module,
+  row_to_json(d) AS access_document,
   sending_office.name AS sending_department_name,
   destination_office.name AS destination_department_name
 `;
@@ -670,10 +744,10 @@ async function loadHandoff(client, handoffId, { lock = false } = {}) {
             d.workflow_version, d.current_step, d.source_module,
             d.registration_mode, d.document_format, d.physical_page_count,
             d.physical_condition, d.physical_condition_notes, d.supporting_attachments_summary,
-            (d.file_path IS NOT NULL) AS has_reference_attachment
+            (d.file_path IS NOT NULL) AS has_reference_attachment, row_to_json(d) AS access_document
      FROM docutracker_physical_handoffs h
      JOIN docutracker_documents d ON d.id = h.document_id
-     WHERE h.id = $1::uuid
+     WHERE h.id = $1::uuid AND d.deleted_at IS NULL
      ${lock ? 'FOR UPDATE OF h' : ''}`,
     [handoffId],
   );
@@ -697,6 +771,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
     if (!(await userMayReceive(client, user, handoff))) {
       throw fail(403, 'You are not authorized to receive this physical document.');
     }
+    const mayRead = await mayReadHandoffDocument(client, user, handoff);
     const fingerprint = receiveRequestFingerprint(parsed);
     if (parsed.idempotencyKey) {
       const prior = await client.query(
@@ -708,7 +783,9 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       if (prior.rowCount) {
         const stored = replayStoredAction(prior.rows[0].response_payload, fingerprint);
         await client.query('COMMIT');
-        return stored;
+        return mayRead ? stored : receiptOnlyHandoff({ ...handoff, status: stored.status }, {
+          already_received: stored.already_received === true, also_approved: stored.also_approved === true,
+        });
       }
     }
     if (
@@ -727,7 +804,8 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       throw fail(409, 'Physical receipt was already confirmed. Final approval stays a separate workflow action.');
     }
     if (handoff.status === 'received' && sameEntityId(handoff.received_by, user.id)) {
-      const existing = receivingHandoff(handoff, { already_received: true });
+      const project = mayRead ? receivingHandoff : receiptOnlyHandoff;
+      const existing = project(handoff, { already_received: true });
       await client.query('COMMIT');
       return existing;
     }
@@ -773,6 +851,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       throw fail(409, 'This document workflow version changed. Refresh and try again.');
     }
     if (parsed.alsoApprove) {
+      if (!mayRead) throw fail(403, 'You can receive this document, but cannot access it for approval.');
       const workflow = require('./docutrackerWorkflowService');
       const approval = await workflow.describePhysicalApproval(client, user, {
         id: documentId,
@@ -840,7 +919,8 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       body: `${handoff.document_number || 'Document'} was received.`,
       eventKey: `physical_receipt_confirmed:${handoffId}`,
     });
-    const payload = receivingHandoff(
+    const project = mayRead ? receivingHandoff : receiptOnlyHandoff;
+    let payload = project(
       { ...handoff, ...updated.rows[0], status: 'received' },
       { already_received: false, also_approved: false },
     );
@@ -858,6 +938,11 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
         payload.also_approved = true;
         payload.document_status = approved?.status || null;
         payload.release_required = approved?.release_required === true;
+        if (approved?.content_redacted) {
+          payload = receiptOnlyHandoff({ ...handoff, status: 'received' }, {
+            already_received: false, also_approved: true,
+          });
+        }
       } catch (error) {
         throw workflowError(error);
       }
@@ -884,7 +969,7 @@ async function listPendingForUser(db, user) {
      FROM docutracker_physical_handoffs h
      JOIN docutracker_documents d ON d.id = h.document_id
      ${RECEIVING_OFFICE_JOINS}
-     WHERE h.status IN ('awaiting_receipt', 'missing', 'disputed')
+      WHERE h.status IN ('awaiting_receipt', 'missing', 'disputed') AND d.deleted_at IS NULL
        AND (
          EXISTS (
            SELECT 1 FROM docutracker_physical_handoff_receivers r
@@ -893,13 +978,14 @@ async function listPendingForUser(db, user) {
          OR ($2::uuid IS NOT NULL AND h.destination_department_id = $2::uuid)
        )
      ORDER BY h.expected_receipt_at NULLS LAST, h.dispatched_at DESC
-     LIMIT 50`,
+      `,
     [user.id, departmentId],
   );
   const visible = [];
   for (const row of q.rows) {
     if (await userMayReceive(db, user, row)) {
-      visible.push(receivingHandoff(row, await receiptApprovalFields(db, user, row)));
+      visible.push(await visibleReceivingHandoff(db, user, row));
+      if (visible.length === 50) break;
     }
   }
   return visible;
@@ -914,7 +1000,7 @@ async function lookupHandoff(db, user, { token, documentNumber }) {
        JOIN docutracker_physical_handoffs h ON h.id = t.handoff_id
        JOIN docutracker_documents d ON d.id = h.document_id
        ${RECEIVING_OFFICE_JOINS}
-       WHERE t.token_hash = $1 AND t.revoked_at IS NULL
+       WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND d.deleted_at IS NULL
        LIMIT 1`,
       [hashToken(token)],
     );
@@ -927,7 +1013,7 @@ async function lookupHandoff(db, user, { token, documentNumber }) {
        FROM docutracker_physical_handoffs h
        JOIN docutracker_documents d ON d.id = h.document_id
        ${RECEIVING_OFFICE_JOINS}
-       WHERE upper(d.document_number) = upper($1)
+       WHERE upper(d.document_number) = upper($1) AND d.deleted_at IS NULL
          AND h.status = 'awaiting_receipt'
        LIMIT 1`,
       [number],
@@ -942,30 +1028,21 @@ async function lookupHandoff(db, user, { token, documentNumber }) {
     )
     && await userMayReceive(db, user, row);
   if (!eligible) throw fail(404, HANDOFF_LOOKUP_MISS);
-  return receivingHandoff(row, await receiptApprovalFields(db, user, row));
+  return visibleReceivingHandoff(db, user, row);
 }
 
 async function searchPending(db, user, query) {
   const departmentId = await departmentIdFor(db, user.id);
   const params = [user.id, departmentId];
   const where = [
-    `h.status = 'awaiting_receipt'`,
+    `h.status = 'awaiting_receipt' AND d.deleted_at IS NULL`,
     `(EXISTS (
         SELECT 1 FROM docutracker_physical_handoff_receivers r
         WHERE r.handoff_id = h.id AND r.user_id = $1::uuid
       ) OR ($2::uuid IS NOT NULL AND h.destination_department_id = $2::uuid))`,
   ];
-  if (query.documentType) {
-    params.push(String(query.documentType).trim());
-    where.push(`d.document_type = $${params.length}`);
-  }
-  if (query.q && String(query.q).trim()) {
-    params.push(`%${String(query.q).trim()}%`);
-    const p = params.length;
-    where.push(
-      `(COALESCE(d.document_number, '') ILIKE $${p} OR COALESCE(d.official_document_number, '') ILIKE $${p} OR COALESCE(d.title, '') ILIKE $${p})`,
-    );
-  }
+  const type = String(query.documentType || '').trim();
+  const term = String(query.q || '').trim().toLowerCase();
   if (query.destinationDepartmentId && isUuid(query.destinationDepartmentId)) {
     params.push(query.destinationDepartmentId);
     where.push(`h.destination_department_id = $${params.length}::uuid`);
@@ -983,7 +1060,6 @@ async function searchPending(db, user, query) {
     where.push(`h.dispatched_at <= $${params.length}::timestamptz`);
   }
   const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 50);
-  params.push(limit);
   const q = await db.query(
     `SELECT ${RECEIVING_HANDOFF_SQL}
      FROM docutracker_physical_handoffs h
@@ -991,13 +1067,18 @@ async function searchPending(db, user, query) {
      ${RECEIVING_OFFICE_JOINS}
      WHERE ${where.join(' AND ')}
      ORDER BY h.dispatched_at DESC
-     LIMIT $${params.length}`,
+      `,
     params,
   );
   const visible = [];
   for (const row of q.rows) {
     if (await userMayReceive(db, user, row)) {
-      visible.push(receivingHandoff(row, await receiptApprovalFields(db, user, row)));
+      const handoff = await visibleReceivingHandoff(db, user, row);
+      if (type && handoff.document_type !== type) continue;
+      if (term && ![handoff.document_number, handoff.official_document_number, handoff.document_title]
+        .some((value) => String(value || '').toLowerCase().includes(term))) continue;
+      visible.push(handoff);
+      if (visible.length === limit) break;
     }
   }
   return visible;
@@ -1030,10 +1111,12 @@ async function decideException(db, user, exceptionId, body) {
     );
     const current = await client.query(
       `SELECT e.*, h.document_id, h.destination_department_id, h.sending_department_id,
-              h.sending_user_id, h.status AS handoff_status
+              h.sending_user_id, h.status AS handoff_status, d.document_type,
+              row_to_json(d) AS access_document
        FROM docutracker_receiving_exceptions e
        JOIN docutracker_physical_handoffs h ON h.id = e.handoff_id
-       WHERE e.id = $1::uuid
+       JOIN docutracker_documents d ON d.id = h.document_id
+       WHERE e.id = $1::uuid AND d.deleted_at IS NULL
        FOR UPDATE OF e`,
       [exceptionId],
     );
@@ -1074,8 +1157,10 @@ async function decideException(db, user, exceptionId, body) {
       body: 'The supervisor recorded a decision. Receipt still requires physical confirmation.',
       eventKey: `physical_exception_decided:${exceptionId}`,
     });
+    const result = await mayReadHandoffDocument(client, user, row)
+      ? updated.rows[0] : visibleException(updated.rows[0]);
     await client.query('COMMIT');
-    return updated.rows[0];
+    return result;
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
     throw error;
@@ -1086,9 +1171,10 @@ async function decideException(db, user, exceptionId, body) {
 
 async function listCustody(db, user, documentId) {
   const visible = await db.query(
-    `SELECT 1
+    `SELECT d.*
      FROM docutracker_documents d
      WHERE d.id = $1::uuid
+       AND d.deleted_at IS NULL
        AND (
          d.created_by = $2::uuid
          OR d.current_holder_id = $2::uuid
@@ -1111,7 +1197,13 @@ async function listCustody(db, user, documentId) {
      ORDER BY created_at ASC`,
     [documentId],
   );
-  return events.rows;
+  const document = visible.rows[0] || (await db.query(
+    'SELECT * FROM docutracker_documents WHERE id = $1 AND deleted_at IS NULL',
+    [documentId],
+  )).rows[0];
+  if (!document) throw fail(404, 'Custody history is not available.');
+  return await mayReadHandoffDocument(db, user, { access_document: document })
+    ? events.rows : events.rows.map(visibleCustodyEvent);
 }
 
 async function reissueQrLabel(db, user, handoffId) {
@@ -1182,8 +1274,10 @@ async function confirmRestrictedSender(db, user, handoffId) {
       eventType: 'sender_confirmed',
       actorId: user.id,
     });
+    const result = await mayReadHandoffDocument(client, user, handoff)
+      ? updated.rows[0] : visibleException(updated.rows[0]);
     await client.query('COMMIT');
-    return updated.rows[0];
+    return result;
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
     throw error;
@@ -1214,6 +1308,9 @@ async function reportIncident(db, user, handoffId, body) {
     const stored = await readStoredAction(client, handoffId, user.id, idempotencyKey);
     if (stored) {
       const replay = replayStoredAction(stored, fingerprint);
+      if (replay.exception && !(await mayReadHandoffDocument(client, user, handoff))) {
+        replay.exception = visibleException(replay.exception);
+      }
       await client.query('COMMIT');
       return replay;
     }
@@ -1268,7 +1365,8 @@ async function reportIncident(db, user, handoffId, body) {
       eventKey: `${noticeType}:${inserted.rows[0].id}`,
     });
     const payload = {
-      exception: inserted.rows[0],
+      exception: await mayReadHandoffDocument(client, user, handoff)
+        ? inserted.rows[0] : visibleException(inserted.rows[0]),
       handoff_status: status,
       received: false,
     };
@@ -1700,7 +1798,7 @@ async function listIncidents(db, user) {
   const departmentId = await departmentIdFor(db, user.id);
   const role = String(actor.role || '').trim().toLowerCase();
   const q = await db.query(
-    `SELECT h.*, d.document_number, d.title, d.document_type, d.status AS digital_status,
+    `SELECT h.*, d.document_number, d.title, d.document_type, d.status AS digital_status, row_to_json(d) AS access_document,
             d.physical_receipt_gate_handoff_id, e.id AS exception_id, e.problem, e.details,
             COALESCE(hist.events, '[]'::json) AS custody_events
      FROM docutracker_physical_handoffs h
@@ -1727,15 +1825,14 @@ async function listIncidents(db, user) {
          LIMIT 8
        ) ev
      ) hist ON true
-     WHERE h.status IN ('missing', 'disputed', 'cancelled', 'returned_to_sender')
+      WHERE h.status IN ('missing', 'disputed', 'cancelled', 'returned_to_sender') AND d.deleted_at IS NULL
        AND d.physical_receipt_gate_handoff_id = h.id
        AND (
          $1::text IN ('hr', 'hr_staff')
          OR ($2::uuid IS NOT NULL AND (h.destination_department_id = $2::uuid OR h.sending_department_id = $2::uuid))
          OR h.last_confirmed_custodian_id = $3::uuid
        )
-     ORDER BY h.updated_at DESC
-     LIMIT 50`,
+      ORDER BY h.updated_at DESC, h.id DESC`,
     [role, departmentId, user.id],
   );
   const incidents = [];
@@ -1744,17 +1841,18 @@ async function listIncidents(db, user) {
     const canAcknowledge = sameEntityId(row.last_confirmed_custodian_id, user.id)
       && UNRESOLVED_STATUSES.includes(row.status);
     if (!canResolve && !canAcknowledge) continue;
+    const mayRead = await mayReadHandoffDocument(db, user, row);
     const events = Array.isArray(row.custody_events) ? row.custody_events : [];
     incidents.push({
       id: row.id,
       document_id: row.document_id,
       document_number: row.document_number || null,
-      document_title: row.title || null,
-      document_type: row.document_type || null,
+      document_title: mayRead ? (row.title || null) : null,
+      document_type: mayRead ? (row.document_type || null) : null,
       status: row.status,
       exception_id: row.exception_id || null,
       problem: row.problem || null,
-      details: row.details || null,
+      details: mayRead ? (row.details || null) : null,
       sending_department_id: row.sending_department_id || null,
       destination_department_id: row.destination_department_id || null,
       dispatched_at: row.dispatched_at || null,
@@ -1762,11 +1860,12 @@ async function listIncidents(db, user) {
       custody_events: events.map((event) => ({
         event_type: event.event_type,
         created_at: event.created_at,
-        reason: event.reason,
+        reason: mayRead ? event.reason : null,
       })),
       can_resolve: canResolve,
       can_acknowledge_return: canAcknowledge,
     });
+    if (incidents.length === 50) break;
   }
   return incidents;
 }
@@ -1809,17 +1908,17 @@ async function listDepartmentCustody(db, user) {
      FROM docutracker_physical_handoffs h
      JOIN docutracker_documents d ON d.id = h.document_id
      ${RECEIVING_OFFICE_JOINS}
-     WHERE h.sending_department_id = $1::uuid
-        OR h.destination_department_id = $1::uuid
-     ORDER BY h.dispatched_at DESC NULLS LAST
-     LIMIT 50`,
+     WHERE (h.sending_department_id = $1::uuid OR h.destination_department_id = $1::uuid)
+       AND d.deleted_at IS NULL
+     ORDER BY h.dispatched_at DESC NULLS LAST, h.id DESC`,
     [departmentId],
   );
   const handoffs = [];
   for (const row of q.rows) {
     const typeDecision = await physicalDecision(db, principal, row, 'view_department_custody');
     if (typeDecision !== 'allow') continue;
-    handoffs.push(receivingHandoff(row));
+    handoffs.push(await mayReadHandoffDocument(db, user, row) ? receivingHandoff(row) : receiptOnlyHandoff(row));
+    if (handoffs.length === 50) break;
   }
   return handoffs;
 }
@@ -1877,7 +1976,7 @@ async function assertPublishablePhysicalReceipt(client, steps, documentType) {
 async function getPhysicalSummary(db, user, documentId) {
   const events = await listCustody(db, user, documentId);
   const current = await db.query(
-    `SELECT d.id AS document_id, d.status AS digital_status, d.physical_receipt_gate_handoff_id,
+    `SELECT d.id AS document_id, d.status AS digital_status, d.physical_receipt_gate_handoff_id, row_to_json(d) AS access_document,
             d.document_number, d.title, d.document_type, d.workflow_version, d.current_step,
             d.source_module, d.release_required, d.created_by,
             h.id, h.status, h.dispatched_at, h.expected_receipt_at, h.received_at,
@@ -1903,10 +2002,11 @@ async function getPhysicalSummary(db, user, documentId) {
        ORDER BY created_at DESC
        LIMIT 1
      ) e ON true
-     WHERE d.id = $1::uuid`,
+     WHERE d.id = $1::uuid AND d.deleted_at IS NULL`,
     [documentId],
   );
   const row = current.rows[0] || {};
+  const mayRead = await mayReadHandoffDocument(db, user, row);
   let qrLabelActive = false;
   let designatedReceiverNames = [];
   if (row.id) {
@@ -1918,7 +2018,8 @@ async function getPhysicalSummary(db, user, documentId) {
       [row.id],
     );
     qrLabelActive = activeLabel.rowCount > 0;
-    const receivers = await db.query(
+    if (mayRead) {
+      const receivers = await db.query(
       `SELECT u.full_name
        FROM docutracker_physical_handoff_receivers r
        JOIN users u ON u.id = r.user_id
@@ -1926,15 +2027,14 @@ async function getPhysicalSummary(db, user, documentId) {
        ORDER BY u.full_name ASC`,
       [row.id],
     );
-    designatedReceiverNames = receivers.rows
-      .map((item) => item.full_name)
-      .filter(Boolean);
+      designatedReceiverNames = receivers.rows.map((item) => item.full_name).filter(Boolean);
+    }
   }
   const gateActive = Boolean(row.physical_receipt_gate_handoff_id);
   let finalStep = false;
   let signatureRequired = false;
   let signatureComplete = false;
-  if (row.document_id) {
+  if (row.document_id && mayRead) {
     const approval = await receiptApprovalFields(db, user, row);
     finalStep = approval.final_step === true;
     signatureRequired = approval.signature_required === true;
@@ -1942,9 +2042,9 @@ async function getPhysicalSummary(db, user, documentId) {
   }
   return {
     events,
-    digital_status: row.digital_status || null,
+    digital_status: mayRead ? (row.digital_status || null) : null,
     physical_status: row.status || null,
-    last_confirmed_custodian_name: row.custodian_name || null,
+    last_confirmed_custodian_name: mayRead ? (row.custodian_name || null) : null,
     received_at: row.received_at || null,
     expected_destination_name: row.destination_name || null,
     dispatched_at: row.dispatched_at || null,
@@ -1953,20 +2053,20 @@ async function getPhysicalSummary(db, user, documentId) {
     receipt_gate_cleared: !gateActive && row.status === 'received',
     signature_required: signatureRequired,
     signature_complete: signatureComplete,
-    release_required: row.release_required === true,
+    release_required: mayRead && row.release_required === true,
     custody_message: custodyFollowUpMessage({
       gateActive,
       physicalStatus: row.status || null,
-      digitalStatus: row.digital_status || null,
+      digitalStatus: mayRead ? (row.digital_status || null) : null,
       finalStep,
-      releaseRequired: row.release_required === true,
+      releaseRequired: mayRead && row.release_required === true,
     }),
     qr_label_active: qrLabelActive,
     designated_receiver_names: designatedReceiverNames,
     incident: row.exception_id ? {
       id: row.exception_id,
       problem: row.problem,
-      details: row.details,
+      details: mayRead ? row.details : null,
       status: row.exception_status,
     } : null,
     can_resolve: row.id ? await userMayResolveIncident(db, user, row) : false,
@@ -2064,6 +2164,7 @@ module.exports = {
   openPhysicalHandoffForTransition,
   confirmPhysicalReceipt,
   listPendingForUser,
+  pendingReceiptForNotification,
   lookupHandoff,
   searchPending,
   listDepartmentCustody,

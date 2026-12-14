@@ -337,6 +337,54 @@ function makeOicRecord({
 }
 
 describe('Primary and Backup Assignee integration with mandatory step-scoped OIC', () => {
+  test('protected View follows a valid exact-step designation and does not survive expiry, revocation or progression', async () => {
+    for (const [designation, currentStep, expected] of [
+      [makeOicRecord(), 2, true],
+      [makeOicRecord({ status: 'revoked' }), 2, false],
+      [makeOicRecord({ effectiveEndAt: new Date(Date.now() - 1000).toISOString() }), 2, false],
+      [makeOicRecord({ workflowVersion: 1 }), 2, false],
+      [makeOicRecord(), 3, false],
+    ]) {
+      const { client, doc } = makeWorkflowMockClient({
+        currentStep, oicDesignations: [designation], documentOverrides: { confidentiality_level: 'restricted' },
+      });
+      const result = await workflow.canUserPerformDocumentAction(client, {
+        user: { id: BACKUP_ID, role: 'employee' }, document: doc, action: 'view',
+      });
+      assert.equal(result, expected);
+    }
+  });
+
+  test('an active scoped OIC can open document attachments unless View is explicitly denied', async () => {
+    const designation = makeOicRecord({ workflowStepId: STEP_2_ID, workflowVersion: 2 });
+    const { client, doc } = makeWorkflowMockClient({ oicDesignations: [designation] });
+    const query = client.query.bind(client);
+    let viewDenied = false;
+    let scopeReads = 0;
+    client.query = async (sql, params) => {
+      if (sql.includes('FROM docutracker_permissions') && params[0][0] === 'view') {
+        const rows = viewDenied ? [{ user_id: BACKUP_ID, document_type: doc.document_type, granted: false }] : [];
+        return { rows, rowCount: rows.length };
+      }
+      if (sql.includes('SELECT a.user_id::text AS user_id') && sql.includes('JOIN users u')) {
+        return { rows: [{ user_id: PRIMARY_ID }], rowCount: 1 };
+      }
+      if (sql.includes('FROM docutracker_routing_records rr')) return { rows: [], rowCount: 0 };
+      if (sql.includes('SELECT d.id AS designation_id')) {
+        scopeReads += 1;
+        const rows = designation.scopes.map((scope) => ({ ...scope, primary_user_id: PRIMARY_ID }));
+        return { rows, rowCount: rows.length };
+      }
+      return query(sql, params);
+    };
+    const input = { document: doc, user: { id: BACKUP_ID, role: 'employee' }, action: 'download' };
+    assert.equal(await workflow.canUserPerformDocumentAction(client, input), true);
+    assert.equal(scopeReads, 1);
+    viewDenied = true;
+    assert.equal(await workflow.canUserPerformDocumentAction(client, input), false);
+    assert.equal(scopeReads, 1);
+  });
+
   test('Primary Assignee acts normally on No Signature Required step without any OIC', async () => {
     const { client, doc } = makeWorkflowMockClient();
     for (const action of ['approve', 'forward', 'return', 'reject']) {

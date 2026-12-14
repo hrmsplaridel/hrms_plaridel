@@ -258,8 +258,10 @@ test('offsets beyond the supported range are rejected, not clamped', async () =>
   );
   assert.equal(listQueries.length, 0);
 
-  await listDocuments(pool, ENG_EMPLOYEE, { limit: 200, offset: 10_000 });
+  const result = await listDocuments(pool, ENG_EMPLOYEE, { limit: 200, offset: 10_000 });
+  assert.deepEqual(result.documents, []);
   const { sql, params } = listQueries[0];
   const [, limitIndex] = sql.match(/LIMIT \$(\d+)/);
-  assert.equal(params[Number(limitIndex) - 1], 10_200);
+  assert.equal(params[Number(limitIndex) - 1], 200);
+  assert.equal(params.at(-1), 0);
 });

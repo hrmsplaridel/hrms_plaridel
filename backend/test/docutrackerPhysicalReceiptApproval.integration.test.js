@@ -8,8 +8,9 @@ const { randomBytes } = require('node:crypto');
 const { Client, Pool } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const custody = require('../src/services/docutrackerPhysicalCustodyService');
-const workflow = require('../src/services/docutrackerWorkflowService');
+const { prepareDisposableSigning, protectReceipt, protectTransition } = require('./helpers/docutrackerDisposableSigning');
+const custody = protectReceipt(require('../src/services/docutrackerPhysicalCustodyService'));
+const workflow = protectTransition(require('../src/services/docutrackerWorkflowService'));
 
 const DATABASE_NAME = /^hrms_docutracker_recovery_[a-f0-9]{16}$/;
 const SENDER = '55555555-5555-4555-8555-555555555551';
@@ -90,6 +91,7 @@ async function applySchema(client) {
       id UUID PRIMARY KEY,
       role TEXT,
       is_active BOOLEAN DEFAULT true,
+      employment_status TEXT NOT NULL DEFAULT 'active',
       full_name TEXT,
       email TEXT
     );
@@ -120,6 +122,8 @@ async function applySchema(client) {
       reviewed_time TIMESTAMPTZ,
       deadline_time TIMESTAMPTZ,
       release_required BOOLEAN NOT NULL DEFAULT false,
+      file_path TEXT,
+      deleted_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE TABLE docutracker_notifications (
@@ -163,6 +167,7 @@ async function applySchema(client) {
       document_type TEXT NOT NULL,
       workflow_version INTEGER NOT NULL,
       step_order INTEGER NOT NULL,
+      label TEXT,
       assignee_source TEXT NOT NULL DEFAULT 'specific_users',
       enabled BOOLEAN NOT NULL DEFAULT true,
       UNIQUE (document_type, workflow_version, step_order)
@@ -175,6 +180,7 @@ async function applySchema(client) {
       backup_rank INTEGER,
       is_enabled BOOLEAN NOT NULL DEFAULT true,
       allowed_actions TEXT[] NOT NULL DEFAULT ARRAY['approve','forward','return','reject']::TEXT[],
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (step_id, user_id)
     );
     CREATE TABLE docutracker_document_history (
@@ -228,6 +234,7 @@ async function applySchema(client) {
   const dir = path.join(__dirname, '../scripts/migrations/docutracker');
   await client.query(fs.readFileSync(path.join(dir, 'migrate-docutracker-physical-custody-v1.sql'), 'utf8'));
   await client.query(fs.readFileSync(path.join(dir, 'migrate-docutracker-physical-recovery-v1.sql'), 'utf8'));
+  await client.query(fs.readFileSync(path.join(dir, 'migrate-docutracker-external-registration-v1.sql'), 'utf8'));
   await client.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_docutracker_notifications_event_key_unique
       ON docutracker_notifications (document_id, user_id, type, event_key)
@@ -470,6 +477,7 @@ test('physical receipt and approval run atomically on disposable PostgreSQL', { 
     assert.notEqual(identity.rows[0].name, 'hrms_plaridel');
     await applySchema(admin);
     await seed(admin);
+    await prepareDisposableSigning(admin);
     const approver = { id: APPROVER, role: 'employee' };
 
     const finalHandoff = await handoffId(admin, FINAL_DOC);

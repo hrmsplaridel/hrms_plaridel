@@ -34,6 +34,7 @@ async function applyMigrations(client) {
       id UUID PRIMARY KEY,
       role TEXT,
       is_active BOOLEAN DEFAULT true,
+      employment_status TEXT NOT NULL DEFAULT 'active',
       full_name TEXT,
       email TEXT
     );
@@ -58,6 +59,10 @@ async function applyMigrations(client) {
       originating_department_id UUID,
       source_module TEXT,
       current_step INTEGER,
+      workflow_version INTEGER,
+      release_required BOOLEAN NOT NULL DEFAULT false,
+      file_path TEXT,
+      deleted_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ DEFAULT now()
     );
     CREATE TABLE docutracker_notifications (
@@ -163,6 +168,7 @@ async function applyMigrations(client) {
     path.join(dir, 'migrate-docutracker-physical-access-v1.sql'),
     'utf8',
   ));
+  await client.query(fs.readFileSync(path.join(dir, 'migrate-docutracker-external-registration-v1.sql'), 'utf8'));
   const preservedPermission = await client.query(
     `SELECT action, granted FROM docutracker_permissions WHERE action = 'view'`,
   );

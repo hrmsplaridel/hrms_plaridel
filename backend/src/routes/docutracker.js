@@ -1,7 +1,5 @@
 const express = require('express');
-const crypto = require('crypto');
 const path = require('path');
-const fs = require('fs');
 const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../config/db');
@@ -20,6 +18,10 @@ const {
   listDocuments,
   listReviewedDepartments,
   canUserPerformDocumentAction,
+  canReadPersistedSourceCounterpart,
+  canEditClassification,
+  operationalDocumentMetadata,
+  canReleaseDocument,
   authorizeStepWorkflowAction,
   isDraftOrWipDocument,
   nativeDocumentContentIsLocked,
@@ -38,6 +40,19 @@ const {
   setReleasePolicy,
 } = require('../services/docutrackerReleaseService');
 const { mapDocumentRow } = require('../services/docutrackerDocumentMapper');
+const { isProtectedDocument, projectDocumentHistory } = require('../services/docutrackerConfidentiality');
+const { ATTENTION_COPY, listVisibleNotifications } = require('../services/docutrackerNotifications');
+const {
+  EXTENSIONS,
+  MAX_ATTACHMENT_BYTES,
+  storeUploadedAttachment,
+  managedAttachmentPath,
+  readManagedAttachment,
+  readStoredMemorandum,
+  cleanupUnreferencedAttachment,
+  loadCurrentAttachment,
+  hasOtherFileReferences,
+} = require('../services/docutrackerAttachmentStorage');
 const {
   ACTIVE_WORKFLOW_STATUSES_FOR_OVERDUE,
 } = require('../services/docutrackerStatusSemantics');
@@ -111,14 +126,6 @@ const router = express.Router();
 const protect = [authMiddleware];
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, '../../uploads');
-const DOCUTRACKER_ATTACHMENT_SUBDIR = 'docutracker-attachments';
-const DOCUTRACKER_ATTACHMENT_DIR = path.join(UPLOAD_DIR, DOCUTRACKER_ATTACHMENT_SUBDIR);
-if (!fs.existsSync(DOCUTRACKER_ATTACHMENT_DIR)) {
-  fs.mkdirSync(DOCUTRACKER_ATTACHMENT_DIR, { recursive: true });
-}
-
-const ALLOWED_DOCUTRACKER_ATTACHMENT_EXT = /\.(pdf|jpg|jpeg|png)$/i;
-const MAX_DOCUTRACKER_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10MB
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isUuid(value) {
@@ -136,22 +143,12 @@ function sourceOnlyDocumentResponse(res) {
   });
 }
 
-const docutrackerAttachmentStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, DOCUTRACKER_ATTACHMENT_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.pdf';
-    const safeExt = ALLOWED_DOCUTRACKER_ATTACHMENT_EXT.test(ext) ? ext : '.pdf';
-    cb(null, `dt_${uuidv4()}${safeExt}`);
-  },
-});
-
 const uploadDocutrackerAttachment = multer({
-  storage: docutrackerAttachmentStorage,
-  limits: { fileSize: MAX_DOCUTRACKER_ATTACHMENT_SIZE },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
-    const ok = ['.pdf', '.jpg', '.jpeg', '.png'].includes(ext);
-    if (!ok) cb(new Error('Allowed file types: PDF, JPG, JPEG, PNG'), false);
+    if (!EXTENSIONS.has(ext)) cb(new Error('Allowed file types: PDF, JPG, JPEG, PNG'), false);
     else cb(null, true);
   },
 });
@@ -167,13 +164,21 @@ function uploadDocutrackerAttachmentMw(req, res, next) {
       }
       return next(err);
     }
-    next();
+    if (!req.file) return next();
+    storeUploadedAttachment(UPLOAD_DIR, req.file).then((file) => {
+      req.file = file;
+      next();
+    }, (error) => {
+      if (error.code === 'VALIDATION') return res.status(400).json({ error: error.message });
+      console.error('[docutracker attachment upload]', error.code || 'storage error');
+      return res.status(500).json({ error: 'Could not store the attachment.' });
+    });
   });
 }
 
 async function loadDocumentRowForAccess(documentId) {
   if (!isUuid(documentId)) return null;
-  const r = await pool.query('SELECT * FROM docutracker_documents WHERE id = $1', [documentId]);
+  const r = await pool.query('SELECT * FROM docutracker_documents WHERE id = $1 AND deleted_at IS NULL', [documentId]);
   return r.rows[0] || null;
 }
 
@@ -198,6 +203,13 @@ async function lockDocumentForAttachmentChange(client, documentId, user) {
   );
   if (!result.rowCount) throw codedRouteError('NOT_FOUND', 'Document not found');
   const document = result.rows[0];
+  if (document.deleted_at) throw codedRouteError('NOT_FOUND', 'Document not found');
+  if (!(await canUserPerformDocumentAction(client, { user, document, action: 'view' }))) {
+    throw codedRouteError('FORBIDDEN', 'You do not have permission to change this file.');
+  }
+  if (document.registration_mode === 'external') {
+    throw codedRouteError('FORBIDDEN', 'Registered existing documents preserve their original reference file.');
+  }
   const lockMessage = nativeDocumentContentLockMessage(document);
   if (lockMessage) throw codedRouteError('FORBIDDEN', lockMessage);
   if (!(await canModifyDocumentAttachment(client, document, user))) {
@@ -206,47 +218,16 @@ async function lockDocumentForAttachmentChange(client, documentId, user) {
   return document;
 }
 
-async function canDownloadDocumentFile(client, docRow, user) {
-  if (!docRow || !user?.id) return false;
-  if (user.role === 'admin') return true;
-  if (await canUserPerformDocumentAction(client, { user, document: docRow, action: 'download' })) {
-    return true;
-  }
-  return canUserPerformDocumentAction(client, { user, document: docRow, action: 'view' });
-}
-
-let docutrackerDocumentFilesTableReady = null;
-
-async function hasDocutrackerDocumentFilesTable(client) {
-  if (docutrackerDocumentFilesTableReady !== null) return docutrackerDocumentFilesTableReady;
-  const result = await client.query(
-    `SELECT 1
-     FROM information_schema.tables
-     WHERE table_schema = 'public'
-       AND table_name = 'docutracker_document_files'
-     LIMIT 1`
-  );
-  docutrackerDocumentFilesTableReady = result.rowCount > 0;
-  return docutrackerDocumentFilesTableReady;
-}
-
 async function recordCurrentDocumentFile(client, {
   documentId,
   fileName,
   filePath,
   mimeType,
   fileSize,
+  checksum,
   uploadedBy,
 }) {
-  if (!(await hasDocutrackerDocumentFilesTable(client))) return null;
-
-  await client.query(
-    `UPDATE docutracker_document_files
-     SET is_current = false
-     WHERE document_id = $1
-       AND is_current = true`,
-    [documentId]
-  );
+  await clearCurrentDocumentFiles(client, documentId);
 
   const nextVersion = await client.query(
     `SELECT COALESCE(MAX(version), 0) + 1 AS version
@@ -256,31 +237,29 @@ async function recordCurrentDocumentFile(client, {
   );
   const version = Number(nextVersion.rows[0]?.version || 1);
 
-  const inserted = await client.query(
+  await client.query(
     `INSERT INTO docutracker_document_files
-       (document_id, file_name, file_path, mime_type, file_size, version, uploaded_by, is_current)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, true)
-     RETURNING *`,
+       (document_id, file_name, file_path, mime_type, file_size, checksum, version, uploaded_by, is_current)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)`,
     [
       documentId,
       fileName,
       filePath,
-      mimeType || null,
-      Number.isFinite(fileSize) ? fileSize : null,
+      mimeType,
+      fileSize,
+      checksum,
       version,
-      uploadedBy || null,
+      uploadedBy,
     ]
   );
-  return inserted.rows[0] || null;
 }
 
 async function clearCurrentDocumentFiles(client, documentId) {
-  if (!(await hasDocutrackerDocumentFilesTable(client))) return;
   await client.query(
     `UPDATE docutracker_document_files
      SET is_current = false
      WHERE document_id = $1
-       AND is_current = true`,
+       AND is_current = true AND file_kind = 'attachment'`,
     [documentId]
   );
 }
@@ -398,8 +377,6 @@ function normalizeDocStatus(s) {
 
 async function assertDocumentReadable(req, documentId) {
   if (!isUuid(documentId)) return false;
-  const isAdmin = req.user.role === 'admin';
-  if (isAdmin) return true;
 
   const r = await pool.query(`SELECT * FROM docutracker_documents WHERE id = $1`, [documentId]);
   const docRow = r.rows[0];
@@ -452,6 +429,7 @@ router.get('/documents', protect, async (req, res) => {
       offset: offsetVal,
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json(documents.map((row) => mapDocumentRow(row)));
   } catch (err) {
     if (err?.code === 'VALIDATION') return res.status(400).json({ error: err.message });
@@ -544,31 +522,17 @@ router.post(
   protect,
   optionalRegistrationUploadMw,
   async (req, res) => {
-    let uploadedRelPath = null;
+    const file = req.file;
+    let keepFile = false;
     try {
       const b = req.body || {};
-      let filePath = null;
-      let fileName = null;
-      let fileMimeType = null;
-      let fileSize = null;
-      let fileChecksum = null;
-
-      if (req.file) {
-        uploadedRelPath = `${DOCUTRACKER_ATTACHMENT_SUBDIR}/${req.file.filename}`;
-        filePath = uploadedRelPath;
-        fileName = req.file.originalname || req.file.filename;
-        fileMimeType = req.file.mimetype || null;
-        fileSize = req.file.size;
-        try {
-          const bytes = fs.readFileSync(req.file.path);
-          fileChecksum = crypto.createHash('sha256').update(bytes).digest('hex');
-        } catch (_) {
-          fileChecksum = null;
-        }
+      if (b.file_path != null) {
+        return res.status(400).json({ error: 'Upload the original file with the registration.' });
       }
 
       const result = await registerExternalDocument(pool, req.user, {
         document_type: b.document_type,
+        confidentiality_level: b.confidentiality_level,
         title: b.title,
         description: b.description,
         official_document_number: b.official_document_number,
@@ -580,25 +544,21 @@ router.post(
         supporting_attachments_summary: b.supporting_attachments_summary,
         registration_acknowledged: b.registration_acknowledged,
         idempotency_key: b.idempotency_key || b.registration_idempotency_key,
-        file_path: filePath,
-        file_name: fileName,
-        file_mime_type: fileMimeType,
-        file_size: fileSize,
-        file_checksum: fileChecksum,
+        file_path: file?.relPath,
+        file_name: file?.originalname,
+        file_mime_type: file?.mimetype,
+        file_size: file?.size,
+        file_checksum: file?.checksum,
       });
 
-      if (result.idempotent_replay && uploadedRelPath) {
-        unlinkUploadedDocuTrackerFile(uploadedRelPath);
-      }
-      uploadedRelPath = null;
+      keepFile = !result.idempotent_replay;
       return res.status(result.idempotent_replay ? 200 : 201).json(result.document);
     } catch (err) {
-      if (uploadedRelPath) {
-        unlinkUploadedDocuTrackerFile(uploadedRelPath);
-      }
       console.error('[docutracker POST /documents/register]', err);
       const mapped = mapWorkflowServiceError(err);
       return res.status(mapped.status).json({ error: mapped.error });
+    } finally {
+      if (!keepFile && file) await cleanupAttachment(file);
     }
   }
 );
@@ -610,8 +570,6 @@ router.post(
  *   document_type,
  *   title,
  *   description?,
- *   file_path?,
- *   file_name?,
  *   current_holder_id?,
  *   deadline_time?,
  *   // Optional link to existing module form:
@@ -627,6 +585,7 @@ router.post('/documents', protect, async (req, res) => {
     const b = req.body || {};
     const created = await createDocumentEngine(pool, req.user, {
       document_type: b.document_type,
+      confidentiality_level: b.confidentiality_level,
       title: b.title,
       description: b.description,
       file_path: b.file_path,
@@ -956,16 +915,14 @@ router.get('/oic-designations/:id/memorandum', protect, async (req, res) => {
     if (info.memo_source === 'docutracker_document') {
       return res.json(info);
     }
-    res.setHeader('Content-Type', info.mime_type || 'application/pdf');
-    res.setHeader(
-      'Content-Disposition',
-      `inline; filename="${String(info.file_name || 'oic_memorandum.pdf').replace(/"/g, '')}"`
-    );
-    return res.sendFile(path.resolve(info.file_path));
+    const file = await readStoredMemorandum(UPLOAD_DIR, info.file_path, info.sha256);
+    if (!file) return res.status(404).json({ error: 'Supporting memorandum file is unavailable.' });
+    return sendAttachmentBytes(req, res, file, info.file_name);
   } catch (err) {
     console.error('[docutracker GET /oic-designations/:id/memorandum]', err);
     const mapped = mapWorkflowServiceError(err);
-    res.status(err.status || mapped.status).json({ error: mapped.error });
+    const status = err.status || mapped.status;
+    res.status(status).json({ error: status >= 500 ? 'Could not open the supporting memorandum.' : mapped.error });
   }
 });
 
@@ -1059,6 +1016,25 @@ router.put('/signature-enrollment/settings', protect, requireAdmin, async (req, 
   }
 });
 
+// Source-owned authorization still applies in each handler.
+router.use('/sources/:sourceModule/:sourceTable/:sourceRecordId', protect, async (req, res, next) => {
+  try {
+    const { sourceModule, sourceTable, sourceRecordId } = req.params;
+    if (!(await canReadPersistedSourceCounterpart(pool, req.user, sourceModule, sourceTable, sourceRecordId))) {
+      return res.status(404).json({ error: 'Source document not found' });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
+
+async function visibleSourceSignatureRequests(user, requests) {
+  const visible = await Promise.all(requests.map(async (row) =>
+    await canReadPersistedSourceCounterpart(pool, user, row.source_module, row.source_table, row.source_record_id) ? row : null));
+  return visible.filter(Boolean);
+}
+
 /** Load a server-authorized view of an L&D or RSP source document. */
 router.get(
   '/sources/:sourceModule/:sourceTable/:sourceRecordId',
@@ -1086,7 +1062,7 @@ router.get(
 /** List RSP forms needing admin signer setup or a signature from this user. */
 router.get('/sources/rsp/signature-requests', protect, async (req, res) => {
   try {
-    res.json(await listRspSignatureRequests(pool, req.user));
+    res.json(await visibleSourceSignatureRequests(req.user, await listRspSignatureRequests(pool, req.user)));
   } catch (err) {
     console.error('[docutracker GET RSP signature requests]', err);
     const mapped = mapWorkflowServiceError(err);
@@ -1097,7 +1073,7 @@ router.get('/sources/rsp/signature-requests', protect, async (req, res) => {
 /** List L&D forms requiring signer setup or a signature from this user. */
 router.get('/sources/ld/signature-requests', protect, async (req, res) => {
   try {
-    res.json(await listLdSignatureRequests(pool, req.user));
+    res.json(await visibleSourceSignatureRequests(req.user, await listLdSignatureRequests(pool, req.user)));
   } catch (err) {
     console.error('[docutracker GET L&D signature requests]', err);
     const mapped = mapWorkflowServiceError(err);
@@ -1396,6 +1372,7 @@ router.post(
 /** GET /api/docutracker/documents/:id/builder - A4 content and signature fields. */
 router.get('/documents/:id/builder', protect, async (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store');
     res.json(await getDocumentBuilder(pool, req.user, req.params.id));
   } catch (err) {
     console.error('[docutracker GET /documents/:id/builder]', err);
@@ -1496,22 +1473,58 @@ router.get('/next-document-number', protect, async (_req, res) => {
 /**
  * GET /api/docutracker/documents-overdue (admin Ã¢â‚¬â€ escalation worker)
  */
-router.get('/documents-overdue', protect, requireAdmin, async (_req, res) => {
+router.get('/documents-overdue', protect, requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT d.*, creator.full_name AS creator_name
        FROM docutracker_documents d
        LEFT JOIN users creator ON creator.id = d.created_by
        WHERE d.deadline_time IS NOT NULL
+         AND d.deleted_at IS NULL
          AND d.deadline_time < now()
          AND d.status = ANY($1::text[])
        ORDER BY d.deadline_time ASC`,
       [ACTIVE_WORKFLOW_STATUSES_FOR_OVERDUE]
     );
-    res.json(result.rows.map(mapDocumentRow));
+    res.set('Cache-Control', 'no-store');
+    res.json(await Promise.all(result.rows.map(async (document) =>
+      await canUserPerformDocumentAction(pool, { user: req.user, document, action: 'view' })
+        ? mapDocumentRow(document) : operationalDocumentMetadata(document))));
   } catch (err) {
     console.error('[docutracker GET /documents-overdue]', err);
     res.status(500).json({ error: 'Failed to list overdue documents' });
+  }
+});
+
+// An operational queue for independently authorized actions on protected records.
+router.get('/document-operations', protect, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT d.*, dep.name AS originating_department_name
+       FROM docutracker_documents d
+       LEFT JOIN departments dep ON dep.id = d.originating_department_id
+       WHERE d.deleted_at IS NULL AND d.confidentiality_level IN ('confidential', 'restricted')
+         AND ((d.status = 'approved' AND d.source_module IS NULL
+                 AND d.release_required AND d.released_at IS NULL)
+           OR ($1::boolean AND d.current_step > 0 AND d.status = ANY($2::text[])
+             AND (d.needs_admin_intervention OR d.status IN ('escalated', 'overdue') OR d.deadline_time < now())))
+       ORDER BY d.deadline_time ASC NULLS LAST, d.id`,
+      [req.user.role === 'admin', ACTIVE_WORKFLOW_STATUSES_FOR_OVERDUE],
+    );
+    const items = [];
+    for (const document of result.rows) {
+      const canRelease = await canReleaseDocument(pool, { user: req.user, document });
+      const canRecover = req.user.role === 'admin' && document.status !== 'approved';
+      if (!canRelease && !canRecover) continue;
+      if (await canUserPerformDocumentAction(pool, { user: req.user, document, action: 'view' })) continue;
+      items.push({ ...operationalDocumentMetadata(document), viewer_can_release: canRelease, can_recover: canRecover });
+      if (items.length === 50) break;
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json(items);
+  } catch (error) {
+    console.error('[docutracker GET /document-operations]', error?.code);
+    res.status(500).json({ error: 'Failed to load document operations' });
   }
 });
 
@@ -1520,15 +1533,9 @@ router.get('/documents-overdue', protect, requireAdmin, async (_req, res) => {
  */
 router.get('/notifications', protect, async (req, res) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
-    const result = await pool.query(
-      `SELECT * FROM docutracker_notifications
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT $2`,
-      [req.user.id, limit]
-    );
-    res.json(result.rows);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    res.set('Cache-Control', 'no-store');
+    res.json(await listVisibleNotifications(pool, req.user, { limit }));
   } catch (err) {
     console.error('[docutracker GET /notifications]', err);
     res.status(500).json({ error: 'Failed to list notifications' });
@@ -1541,12 +1548,14 @@ router.get('/notifications', protect, async (req, res) => {
  */
 router.post('/notifications/mark-all-read', protect, async (req, res) => {
   try {
+    const unread = await listVisibleNotifications(pool, req.user, { onlyUnread: true, limit: Infinity });
+    if (!unread.length) return res.json({ updated: 0 });
     const result = await pool.query(
       `UPDATE docutracker_notifications
        SET read = true,
            read_at = COALESCE(read_at, now())
-       WHERE user_id = $1 AND read = false`,
-      [req.user.id]
+       WHERE user_id = $1 AND read IS NOT TRUE AND id = ANY($2::uuid[])`,
+      [req.user.id, unread.map((notice) => notice.id)],
     );
     res.json({ updated: result.rowCount });
   } catch (err) {
@@ -1565,12 +1574,18 @@ router.post('/notifications', protect, requireAdmin, async (req, res) => {
     if (!document_id || !user_id || !type) {
       return res.status(400).json({ error: 'document_id, user_id, and type are required' });
     }
+    const documentRes = await pool.query('SELECT * FROM docutracker_documents WHERE id = $1', [document_id]);
+    const document = documentRes.rows[0];
+    if (!document || !(await canUserPerformDocumentAction(pool, { user: req.user, document, action: 'view' }))) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+    const copy = isProtectedDocument(document) ? ATTENTION_COPY : { title, body };
     const result = await pool.query(
       `INSERT INTO docutracker_notifications
        (document_id, user_id, type, title, body, read)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6, false))
        RETURNING *`,
-      [document_id, user_id, type, title || null, body || null, read]
+      [document_id, user_id, type, copy.title || null, copy.body || null, read]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -1586,18 +1601,21 @@ router.post('/notifications', protect, requireAdmin, async (req, res) => {
 router.patch('/notifications/:id/read', protect, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Notification not found' });
+    const [visible] = await listVisibleNotifications(pool, req.user, { id, limit: 1 });
+    if (!visible) return res.status(404).json({ error: 'Notification not found' });
     const result = await pool.query(
       `UPDATE docutracker_notifications
        SET read = true,
            read_at = COALESCE(read_at, now())
        WHERE id = $1 AND user_id = $2
-       RETURNING *`,
+       RETURNING id, read, read_at`,
       [id, req.user.id]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Notification not found' });
     }
-    res.json(result.rows[0]);
+    res.json({ ...visible, ...result.rows[0] });
   } catch (err) {
     console.error('[docutracker PATCH /notifications/:id/read]', err);
     res.status(500).json({ error: 'Failed to update notification' });
@@ -1714,15 +1732,7 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
     if (req.query.target_role_id) {
       add('a.target_role_id = ?', String(req.query.target_role_id).trim().toLowerCase());
     }
-    if (req.query.q) {
-      const q = String(req.query.q).trim();
-      if (q) {
-        add(
-          `(COALESCE(u.full_name, '') ILIKE ? OR COALESCE(t.full_name, '') ILIKE ? OR COALESCE(a.target_role_id, '') ILIKE ? OR COALESCE(a.document_type, '') ILIKE ? OR COALESCE(a.event_type, '') ILIKE ? OR COALESCE(a.reason, '') ILIKE ? OR COALESCE(a.before_state::text, '') ILIKE ? OR COALESCE(a.after_state::text, '') ILIKE ?)`,
-          `%${q}%`
-        );
-      }
-    }
+    const search = String(req.query.q || '').trim().toLowerCase();
     if (req.query.from) {
       const fromDate = new Date(String(req.query.from));
       if (!Number.isNaN(fromDate.getTime())) {
@@ -1736,9 +1746,13 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
       }
     }
     const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    params.push(limit, offset);
-    const result = await pool.query(
-      `SELECT a.*, u.full_name AS actor_name, t.full_name AS target_user_name,
+    const rows = [];
+    const batchSize = Math.max(limit, 50);
+    let matchingCount = 0;
+    for (let candidateOffset = 0; rows.length < limit; candidateOffset += batchSize) {
+      const result = await pool.query(
+        `SELECT a.*, u.full_name AS actor_name, t.full_name AS target_user_name,
+              row_to_json(d) AS access_document,
               CASE
                 WHEN a.event_type = 'workflow_published'
                      AND a.before_state IS NULL
@@ -1754,6 +1768,8 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
                 ELSE a.before_state
               END AS effective_before_state
        FROM docutracker_governance_audit a
+       LEFT JOIN docutracker_documents d
+         ON a.entity_type = 'document' AND d.id::text = a.entity_id
        LEFT JOIN users u ON u.id = a.actor_id
        LEFT JOIN users t ON t.id = a.target_user_id
        LEFT JOIN docutracker_routing_config_versions prev_v
@@ -1764,18 +1780,31 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
         AND prev_v.document_type = a.document_type
         AND prev_v.version = a.workflow_version - 1
        ${filter}
-       ORDER BY a.created_at DESC
-       LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params
-    );
-
-    const rows = result.rows.map((row) => {
-      const { effective_before_state, ...rest } = row;
-      return {
-        ...rest,
-        before_state: effective_before_state ?? row.before_state,
-      };
-    });
+       ORDER BY a.created_at DESC, a.id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, batchSize, candidateOffset],
+      );
+      for (const entry of result.rows) {
+        const { effective_before_state, access_document, ...row } = entry;
+        row.before_state = effective_before_state ?? row.before_state;
+        if (row.entity_type === 'oic_designation' || (row.entity_type === 'document' && (
+          !access_document ||
+          !(await canUserPerformDocumentAction(pool, { user: req.user, document: access_document, action: 'view' }))
+        ))) {
+          row.reason = null;
+          row.before_state = null;
+          row.after_state = null;
+          row.entity_id = null;
+        }
+        if (search && ![row.actor_name, row.target_user_name, row.target_role_id, row.document_type,
+          row.event_type, row.reason, JSON.stringify(row.before_state), JSON.stringify(row.after_state)]
+          .some((value) => value?.toLowerCase().includes(search))) continue;
+        if (matchingCount++ < offset) continue;
+        rows.push(row);
+        if (rows.length === limit) break;
+      }
+      if (result.rows.length < batchSize) break;
+    }
 
     const { userIds, departmentIds } = collectAuditLookupIds(rows);
     const resolvedNames = {};
@@ -1804,6 +1833,7 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
       resolved_names: resolvedNames,
       resolved_departments: resolvedDepartments,
     }));
+    res.set('Cache-Control', 'no-store');
     res.json(enriched);
   } catch (err) {
     console.error('[docutracker GET /governance-audit]', err);
@@ -2151,6 +2181,7 @@ router.get('/documents/:id/history', protect, async (req, res) => {
       return res.status(403).json({ error: 'Forbidden' });
     }
     const paginate = req.query.limit !== undefined;
+    res.setHeader('Cache-Control', 'no-store');
     if (!paginate) {
       const result = await pool.query(
         `${historySelectSql}
@@ -2158,7 +2189,7 @@ router.get('/documents/:id/history', protect, async (req, res) => {
        ORDER BY h.created_at DESC`,
         [id]
       );
-      return res.json(result.rows);
+      return res.json(result.rows.map(projectDocumentHistory));
     }
 
     const limit = parseBoundedInteger(req.query.limit, { min: 1, max: 100 });
@@ -2198,7 +2229,7 @@ router.get('/documents/:id/history', protect, async (req, res) => {
       [...params, limit, offset]
     );
     return res.json({
-      items: rows.rows,
+      items: rows.rows.map(projectDocumentHistory),
       total: count.rows[0]?.total ?? 0,
       limit,
       offset,
@@ -2246,7 +2277,7 @@ router.put('/documents/:id', protect, async (req, res) => {
 router.get('/documents/:id', protect, async (req, res) => {
   const { id } = req.params;
   try {
-    if (!(await assertDocumentReadable(req, id))) {
+    if (!isUuid(id)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     const docResult = await pool.query(
@@ -2265,6 +2296,14 @@ router.get('/documents/:id', protect, async (req, res) => {
     if (!docRow) {
       return res.status(404).json({ error: 'Document not found' });
     }
+    if (!(await canUserPerformDocumentAction(pool, { user: req.user, document: docRow, action: 'view' }))) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+    const [canExport, canChangeClassification] = await Promise.all([
+      canUserPerformDocumentAction(pool, { user: req.user, document: docRow, action: 'download' }),
+      canEditClassification(pool, req.user, docRow),
+    ]);
+    res.set('Cache-Control', 'no-store');
 
     const [routingResult, historyResult] = await Promise.all([
       pool.query(
@@ -2343,7 +2382,6 @@ router.get('/documents/:id', protect, async (req, res) => {
               acting_as: 'oic',
               designation_id: d.id,
               acting_title: d.acting_title,
-              memo_number: d.memo_number,
               effective_from: d.effective_start_at || d.effective_from || null,
               effective_to: d.effective_end_at || d.effective_to || null,
               primary_user_id: d.primary_user_id,
@@ -2363,7 +2401,8 @@ router.get('/documents/:id', protect, async (req, res) => {
               acting_as: null,
               is_configured_backup: stepAuth.is_configured_backup === true,
               block_code: stepAuth.block_code,
-              block_message: stepAuth.block_message,
+              block_message: stepAuth.block_code === 'primary_suspended_by_oic'
+                ? 'Your authority for this step is temporarily delegated.' : stepAuth.block_message,
               workflow_step_id: stepAuth.workflow_step_id,
               workflow_version: stepAuth.workflow_version,
               step_order: Number(docRow.current_step || 1),
@@ -2381,9 +2420,11 @@ router.get('/documents/:id', protect, async (req, res) => {
         ...docRow,
         ...releaseFlags,
         type_requires_release: typeRequiresReleaseFlag,
+        viewer_can_export: canExport,
+        viewer_can_edit_classification: canChangeClassification,
       }),
       routing: routingResult.rows,
-      history: historyResult.rows,
+      history: historyResult.rows.map(projectDocumentHistory),
       viewer_oic_context: viewerOicContext,
     });
   } catch (err) {
@@ -3683,39 +3724,26 @@ router.post(
   optionalRegistrationUploadMw,
   async (req, res) => {
     const { id } = req.params;
-    let uploadedRelPath = null;
+    const file = req.file;
+    let keepFile = false;
     try {
-      if (isSourceOnlyDocumentId(id)) {
-        if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-        return sourceOnlyDocumentResponse(res);
-      }
-      let uploadedFile = null;
-      if (req.file) {
-        uploadedRelPath = `${DOCUTRACKER_ATTACHMENT_SUBDIR}/${req.file.filename}`;
-        uploadedFile = {
-          relPath: uploadedRelPath,
-          absPath: req.file.path,
-          fileName: req.file.originalname || req.file.filename,
-          mimeType: req.file.mimetype || null,
-          fileSize: req.file.size,
-        };
-      }
+      if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
       const result = await recordPhysicalSignature(
         pool,
         req.user,
         id,
         req.body || {},
-        uploadedFile
+        file ? {
+          relPath: file.relPath,
+          absPath: file.path,
+          fileName: file.originalname,
+          mimeType: file.mimetype,
+          fileSize: file.size,
+        } : null
       );
-      if (result.already_recorded && uploadedRelPath) {
-        unlinkUploadedDocuTrackerFile(uploadedRelPath);
-      }
-      uploadedRelPath = null;
+      keepFile = !result.already_recorded;
       return res.status(result.already_recorded ? 200 : 201).json(result);
     } catch (err) {
-      if (uploadedRelPath) {
-        unlinkUploadedDocuTrackerFile(uploadedRelPath);
-      }
       const mapped = mapWorkflowServiceError(err);
       if (
         err?.status ||
@@ -3729,6 +3757,8 @@ router.post(
       }
       console.error('[docutracker POST /documents/:id/physical-signatures]', err);
       return res.status(500).json({ error: 'Failed to record physical signature' });
+    } finally {
+      if (!keepFile && file) await cleanupAttachment(file);
     }
   }
 );
@@ -3744,24 +3774,12 @@ router.get(
     try {
       const { id, signatureId } = req.params;
       if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
-      const docRow = await loadDocumentRowForAccess(id);
-      if (!docRow) return res.status(404).json({ error: 'Document not found' });
-      if (!(await assertDocumentReadable(req, id)) || !(await canDownloadDocumentFile(pool, docRow, req.user))) {
-        return res.status(403).json({ error: 'Forbidden' });
-      }
       const evidence = await getPhysicalSignatureEvidence(pool, req.user, id, signatureId);
-      const filePath = path.join(UPLOAD_DIR, evidence.file_path);
-      const root = path.resolve(UPLOAD_DIR);
-      const resolved = path.resolve(filePath);
-      if (!resolved.startsWith(`${root}${path.sep}`) || !fs.existsSync(resolved)) {
+      const file = await readDocumentAttachment(evidence, id);
+      if (!file) {
         return res.status(404).json({ error: 'Evidence file not found' });
       }
-      const disposition =
-        String(req.query.download || '').toLowerCase() === 'true' ? 'attachment' : 'inline';
-      const safeName = String(evidence.file_name || 'evidence').replace(/["\r\n]/g, '_');
-      if (evidence.mime_type) res.setHeader('Content-Type', evidence.mime_type);
-      res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
-      return res.sendFile(resolved);
+      return sendAttachmentBytes(req, res, file, evidence.file_name);
     } catch (err) {
       const mapped = mapWorkflowServiceError(err);
       if (err?.status || err?.code === 'NOT_FOUND' || err?.code === 'FORBIDDEN') {
@@ -3779,37 +3797,16 @@ router.get(
  */
 router.post('/documents/:id/attachment', protect, uploadDocutrackerAttachmentMw, async (req, res) => {
   const { id } = req.params;
-  let uploadedRelPath = null;
+  const file = req.file;
+  let keepFile = false;
   try {
     if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
-    if (!req.file) {
+    if (!file) {
       return res.status(400).json({
         error: 'No file uploaded. Allowed: PDF, JPG, JPEG, PNG (max 10MB).',
       });
     }
-    const docRow = await loadDocumentRowForAccess(id);
-    if (!docRow) return res.status(404).json({ error: 'Document not found' });
-    if (!(await assertDocumentReadable(req, id))) {
-      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    if (String(docRow.registration_mode || 'native').toLowerCase() === 'external') {
-      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-      return res.status(403).json({
-        error: 'Registered existing documents preserve their original reference file and cannot replace it.',
-      });
-    }
-    const lockMessage = nativeDocumentContentLockMessage(docRow);
-    if (lockMessage || !(await canModifyDocumentAttachment(pool, docRow, req.user))) {
-      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-      return res.status(403).json({
-        error: lockMessage || 'You do not have permission to attach a file.',
-      });
-    }
-
-    const relPath = `${DOCUTRACKER_ATTACHMENT_SUBDIR}/${req.file.filename}`;
-    uploadedRelPath = relPath;
-    const fileName = req.file.originalname || req.file.filename;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Document not found' });
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -3819,18 +3816,19 @@ router.post('/documents/:id/attachment', protect, uploadDocutrackerAttachmentMw,
          SET file_path = $1, file_name = $2, updated_at = NOW()
          WHERE id = $3
          RETURNING *`,
-        [relPath, fileName, id]
+        [file.relPath, file.originalname, id]
       );
       await recordCurrentDocumentFile(client, {
         documentId: id,
-        fileName,
-        filePath: relPath,
-        mimeType: req.file.mimetype || null,
-        fileSize: req.file.size,
+        fileName: file.originalname,
+        filePath: file.relPath,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+        checksum: file.checksum,
         uploadedBy: req.user.id,
       });
       await client.query('COMMIT');
-      uploadedRelPath = null;
+      keepFile = true;
       return res.json(mapDocumentRow(updated.rows[0]));
     } catch (e) {
       await client.query('ROLLBACK');
@@ -3839,26 +3837,24 @@ router.post('/documents/:id/attachment', protect, uploadDocutrackerAttachmentMw,
       client.release();
     }
   } catch (err) {
-    if (uploadedRelPath) {
-      const filePath = path.join(UPLOAD_DIR, uploadedRelPath);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
     const mapped = mapWorkflowServiceError(err);
     if (err?.code === 'FORBIDDEN' || err?.code === 'NOT_FOUND' || err?.code === 'VALIDATION') {
       return res.status(mapped.status).json({ error: mapped.error });
     }
     console.error('[docutracker POST /documents/:id/attachment]', err);
     res.status(500).json({ error: 'Failed to upload attachment' });
+  } finally {
+    if (!keepFile && file) await cleanupAttachment(file);
   }
 });
 
-function unlinkUploadedDocuTrackerFile(relativePath) {
-  const rel = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!rel || rel.includes('..')) return;
-  const root = path.resolve(UPLOAD_DIR);
-  const target = path.resolve(root, rel);
-  if (target !== root && !target.startsWith(`${root}${path.sep}`)) return;
-  if (fs.existsSync(target)) fs.unlinkSync(target);
+async function cleanupAttachment(file) {
+  try {
+    await cleanupUnreferencedAttachment(pool, UPLOAD_DIR, file.relPath, file);
+  } catch (error) {
+    // If storage or the database cannot confirm cleanup is safe, keep the file.
+    console.error('[docutracker attachment cleanup]', error.code || 'cleanup unavailable');
+  }
 }
 
 /**
@@ -3870,14 +3866,8 @@ router.delete('/documents/:id', protect, async (req, res) => {
   try {
     if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
     if (!isUuid(id)) return res.status(404).json({ error: 'Document not found' });
-    const filePaths = await deleteOwnDraft(pool, req.user, id);
-    for (const filePath of filePaths) {
-      try {
-        unlinkUploadedDocuTrackerFile(filePath);
-      } catch (error) {
-        console.error('[docutracker DELETE /documents/:id] file cleanup', error);
-      }
-    }
+    const file = await deleteOwnDraft(pool, req.user, id);
+    if (file) await cleanupAttachment(file);
     return res.json({ deleted: true });
   } catch (err) {
     const mapped = mapWorkflowServiceError(err);
@@ -3948,7 +3938,7 @@ router.delete('/documents/:id/attachment', protect, async (req, res) => {
 
 /**
  * GET /api/docutracker/documents/:id/attachment
- * Download / inline view (requires view or download permission).
+ * Download and inline preview use the same document and file checks.
  */
 router.get('/documents/:id/attachment', protect, async (req, res) => {
   const { id } = req.params;
@@ -3956,38 +3946,39 @@ router.get('/documents/:id/attachment', protect, async (req, res) => {
     if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
     const docRow = await loadDocumentRowForAccess(id);
     if (!docRow) return res.status(404).json({ error: 'Document not found' });
-    if (!(await canDownloadDocumentFile(pool, docRow, req.user))) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!(await canUserPerformDocumentAction(pool, { user: req.user, document: docRow, action: 'download' }))) {
+      return res.status(403).json({ error: 'You do not have permission to open this attachment.' });
     }
-    if (!docRow.file_path) {
-      return res.status(404).json({ error: 'No attachment for this document' });
-    }
-    const filePath = path.join(UPLOAD_DIR, docRow.file_path);
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'Attachment file not found' });
-    }
-    const filename = (docRow.file_name || 'attachment').replace(/[^\w.\- ()]/g, '_').slice(0, 180);
-    const asDownload = req.query.download === '1' || req.query.download === 'true';
-    res.setHeader(
-      'Content-Disposition',
-      `${asDownload ? 'attachment' : 'inline'}; filename="${filename}"`
-    );
-    const ext = path.extname(filename).toLowerCase();
-    const mime =
-      ext === '.pdf'
-        ? 'application/pdf'
-        : ext === '.png'
-          ? 'image/png'
-          : ext === '.jpg' || ext === '.jpeg'
-            ? 'image/jpeg'
-            : 'application/octet-stream';
-    res.setHeader('Content-Type', mime);
-    return res.sendFile(path.resolve(filePath));
+    const attachment = await loadCurrentAttachment(pool, docRow);
+    const file = attachment && await readDocumentAttachment(attachment, id);
+    if (!file) return res.status(404).json({ error: 'Attachment is missing or could not be verified.' });
+    return sendAttachmentBytes(req, res, file, attachment.file_name);
   } catch (err) {
     console.error('[docutracker GET /documents/:id/attachment]', err);
     res.status(500).json({ error: 'Failed to fetch attachment' });
   }
 });
+
+async function readDocumentAttachment(attachment, documentId) {
+  if (!managedAttachmentPath(attachment.file_path) ||
+      await hasOtherFileReferences(pool, attachment.file_path, { documentId, fileId: attachment.id })) {
+    return null;
+  }
+  return readManagedAttachment(UPLOAD_DIR, attachment.file_path, {
+    size: attachment.file_size,
+    checksum: attachment.checksum,
+  });
+}
+
+function sendAttachmentBytes(req, res, file, fileName) {
+  const name = String(fileName || 'attachment').replace(/[^\w.\- ()]/g, '_').slice(0, 180);
+  const asDownload = ['1', 'true'].includes(String(req.query?.download || '').toLowerCase());
+  res.setHeader('Content-Disposition', `${asDownload ? 'attachment' : 'inline'}; filename="${name}"`);
+  res.setHeader('Content-Type', file.mimeType);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.send(file.bytes);
+}
 
 /**
  * GET /api/docutracker/print/documents/:id/background
@@ -4023,7 +4014,7 @@ router.get('/print/documents/:id/background', protect, async (req, res) => {
              ELSE dt.print_template_version_id
            END
          )
-       WHERE d.id = $1::uuid`,
+       WHERE d.id = $1::uuid AND d.deleted_at IS NULL`,
       [id],
     );
     const pdf = q.rows[0]?.background_pdf;

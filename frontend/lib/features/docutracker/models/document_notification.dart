@@ -8,6 +8,7 @@ class DocumentNotification {
     required this.type,
     this.title,
     this.body,
+    this.destination,
     this.read = false,
     this.createdAt,
   });
@@ -21,8 +22,35 @@ class DocumentNotification {
   final String type;
   final String? title;
   final String? body;
+  final String? destination;
   final bool read;
   final DateTime? createdAt;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DocumentNotification &&
+      id == other.id &&
+      documentId == other.documentId &&
+      userId == other.userId &&
+      type == other.type &&
+      title == other.title &&
+      body == other.body &&
+      destination == other.destination &&
+      read == other.read &&
+      createdAt == other.createdAt;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    documentId,
+    userId,
+    type,
+    title,
+    body,
+    destination,
+    read,
+    createdAt,
+  );
 
   static const String tableName = 'docutracker_notifications';
 
@@ -57,6 +85,7 @@ class DocumentNotification {
       type: json['type'] as String? ?? 'assigned',
       title: json['title']?.toString(),
       body: json['body']?.toString(),
+      destination: json['destination']?.toString(),
       read: json['read'] == true,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'] as String)
@@ -71,6 +100,7 @@ class DocumentNotification {
     'type': type,
     if (title != null) 'title': title,
     if (body != null) 'body': body,
+    if (destination != null) 'destination': destination,
     'read': read,
   };
 
@@ -181,6 +211,7 @@ class DocumentNotification {
       type: type ?? this.type,
       title: title ?? this.title,
       body: body ?? this.body,
+      destination: destination,
       read: read ?? this.read,
       createdAt: createdAt ?? this.createdAt,
     );

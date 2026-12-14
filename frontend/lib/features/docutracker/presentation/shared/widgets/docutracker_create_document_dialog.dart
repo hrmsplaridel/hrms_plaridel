@@ -1,3 +1,5 @@
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_classification.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:hrms_plaridel/providers/auth_provider.dart';
@@ -165,6 +167,7 @@ class _DocuTrackerCreateDocumentFlowState
   List<int>? _pickedFileBytes;
   String? _error;
   bool _creating = false;
+  DocumentClassification _classification = DocumentClassification.internal;
 
   bool get _singleType => widget.typeOptions.length == 1;
   bool get _onDetails => _type != null;
@@ -259,6 +262,7 @@ class _DocuTrackerCreateDocumentFlowState
     final created = await provider.createDocument(
       title: title,
       documentType: type,
+      classification: _classification,
       description: purpose.isEmpty ? null : purpose,
       createdBy: widget.createdBy,
     );
@@ -490,6 +494,13 @@ class _DocuTrackerCreateDocumentFlowState
           onChanged: (_) {
             if (_error != null) setState(() => _error = null);
           },
+        ),
+        const SizedBox(height: 16),
+        DocuTrackerClassificationSelector(
+          value: _classification,
+          onChanged: _creating
+              ? null
+              : (level) => setState(() => _classification = level),
         ),
         const SizedBox(height: 16),
         const _FieldLabel(label: 'Purpose', isOptional: true),

@@ -168,7 +168,7 @@ function decodeSignatureImage(imageBase64, mimeType) {
 async function getDocumentForUpdate(client, documentId, forUpdate = false) {
   if (!isUuid(documentId)) throw notFoundError('Document not found');
   const result = await client.query(
-    `SELECT * FROM docutracker_documents WHERE id = $1${forUpdate ? ' FOR UPDATE' : ''}`,
+    `SELECT * FROM docutracker_documents WHERE id = $1 AND deleted_at IS NULL${forUpdate ? ' FOR UPDATE' : ''}`,
     [documentId]
   );
   if (!result.rowCount) throw notFoundError('Document not found');
@@ -176,16 +176,7 @@ async function getDocumentForUpdate(client, documentId, forUpdate = false) {
 }
 
 async function canReadBuilder(client, document, user) {
-  if (await canUserPerformDocumentAction(client, { user, document, action: 'view' })) {
-    return true;
-  }
-  const assigned = await client.query(
-    `SELECT 1 FROM docutracker_signature_fields
-     WHERE document_id = $1 AND assigned_signer_id = $2::uuid
-     LIMIT 1`,
-    [document.id, user.id]
-  );
-  return assigned.rowCount > 0;
+  return canUserPerformDocumentAction(client, { user, document, action: 'view' });
 }
 
 async function canEditBuilder(client, document, user) {
@@ -507,6 +498,7 @@ async function serializeBuilder(client, document, user) {
     revision: Number(contentResult.rows[0]?.revision || 0),
     signature_fields: signatureFields,
     can_edit_layout: canEditLayout,
+    viewer_can_export: await canUserPerformDocumentAction(client, { user, document, action: 'download' }),
     can_add_own_signature: canAddOwnSignature,
     can_sign: signatureFields.some((field) => field.can_sign),
     memo_signatories: memoSignatories,

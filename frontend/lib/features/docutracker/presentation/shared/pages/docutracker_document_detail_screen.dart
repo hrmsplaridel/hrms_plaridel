@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_classification.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
@@ -97,6 +98,8 @@ class _DocuTrackerDocumentDetailScreenState
   bool _postingNote = false;
 
   Timer? _pollTimer;
+  DocuTrackerDocument? _authorizedDocument;
+  String? _accessError;
   List<DocumentRoutingRecord> _routingRecords = const [];
   bool _routingLoading = true;
   bool? _typeRequiresRelease;
@@ -180,6 +183,15 @@ class _DocuTrackerDocumentDetailScreenState
     await provider.refreshDocument(docId, reloadHistory: true);
     try {
       final routingView = await repo.getDocumentRoutingView(docId);
+      if (!mounted) return;
+      _authorizedDocument = routingView.document;
+      if (routingView.accessDenied) {
+        provider.discardDocumentContent(docId);
+        setState(
+          () => _accessError = 'You do not have access to this document.',
+        );
+        return;
+      }
       _routingRecords = routingView.routing;
       _typeRequiresRelease = routingView.typeRequiresRelease;
       _viewerOicContext = routingView.viewerOicContext;
@@ -200,10 +212,16 @@ class _DocuTrackerDocumentDetailScreenState
   DocuTrackerDocument _resolveDocForView(DocuTrackerProvider provider) {
     final docId = widget.document.id;
     if (docId == null) return widget.document;
+    final authorized = _authorizedDocument;
     for (final d in provider.documents) {
-      if (d.id == docId) return d;
+      if (d.id != docId) continue;
+      if (authorized == null ||
+          (authorized.updatedAt != null &&
+              d.updatedAt?.isAfter(authorized.updatedAt!) == true)) {
+        return d;
+      }
     }
-    return widget.document;
+    return authorized ?? widget.document;
   }
 
   bool _permissionsLoading = true;
@@ -664,9 +682,7 @@ class _DocuTrackerDocumentDetailScreenState
       _canForwardAction = granted(DocumentAction.forward.value);
       _canRejectAction = granted(DocumentAction.reject.value);
       _canReturnAction = granted(DocumentAction.returnDoc.value);
-      _canDownloadAttachment =
-          granted(DocumentAction.download.value) ||
-          granted(DocumentAction.view.value);
+      _canDownloadAttachment = granted(DocumentAction.download.value);
       _canModifyAttachment =
           !docuTrackerNativeContentIsLocked(doc) &&
           (isAdmin ||
@@ -706,6 +722,15 @@ class _DocuTrackerDocumentDetailScreenState
       }
 
       final routingView = await repo.getDocumentRoutingView(docId);
+      if (!mounted) return;
+      _authorizedDocument = routingView.document;
+      if (routingView.accessDenied) {
+        provider.discardDocumentContent(docId);
+        setState(
+          () => _accessError = 'You do not have access to this document.',
+        );
+        return;
+      }
       _routingRecords = routingView.routing;
       _typeRequiresRelease = routingView.typeRequiresRelease;
       _viewerOicContext = routingView.viewerOicContext;
@@ -714,7 +739,7 @@ class _DocuTrackerDocumentDetailScreenState
       if (!widget.isAdmin &&
           !(_viewerOicContext?.isActingAsOic ?? false) &&
           !DocuTrackerDocumentVisibility.isVisible(
-            doc: widget.document,
+            doc: _resolveDocForView(provider),
             userId: userId,
             routingForDocument: _routingRecords,
           )) {
@@ -763,6 +788,16 @@ class _DocuTrackerDocumentDetailScreenState
 
         await provider.refreshDocument(docId, reloadHistory: true);
         final routingView = await repo.getDocumentRoutingView(docId);
+        if (!mounted) return;
+        if (routingView.accessDenied) {
+          _pollTimer?.cancel();
+          setState(() {
+            _authorizedDocument = null;
+            _accessError = 'You no longer have access to this document.';
+          });
+          return;
+        }
+        _authorizedDocument = routingView.document ?? _authorizedDocument;
         _routingRecords = routingView.routing;
         _typeRequiresRelease = routingView.typeRequiresRelease;
         _viewerOicContext = routingView.viewerOicContext;
@@ -1176,6 +1211,12 @@ class _DocuTrackerDocumentDetailScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (_accessError case final message?) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Document')),
+        body: Center(child: Text(message)),
+      );
+    }
     final provider = context.watch<DocuTrackerProvider>();
     final auth = context.watch<AuthProvider>();
     final docId = widget.document.id;
@@ -2118,6 +2159,84 @@ class _DocuTrackerDocumentDetailScreenState
     );
   }
 
+  Future<void> _tightenClassification(DocuTrackerDocument doc) async {
+    final current = doc.classification;
+    final documentId = doc.id;
+    if (current == null ||
+        documentId == null ||
+        !doc.viewerCanEditClassification) {
+      return;
+    }
+    final provider = context.read<DocuTrackerProvider>();
+    var selected = current;
+    var reason = '';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Tighten classification'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DocuTrackerClassificationSelector(
+                  value: selected,
+                  minimum: current,
+                  onChanged: (level) => setDialogState(() => selected = level),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  maxLength: 300,
+                  decoration: const InputDecoration(labelText: 'Reason'),
+                  onChanged: (value) =>
+                      setDialogState(() => reason = value.trim()),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: selected == current || reason.isEmpty
+                  ? null
+                  : () => Navigator.pop(dialogContext, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    final updated = await provider.updateDocumentMetadata(
+      documentId: documentId,
+      classification: selected,
+      classificationReason: reason,
+    );
+    if (!mounted) return;
+    if (updated == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(provider.error ?? 'Could not change classification.'),
+        ),
+      );
+      return;
+    }
+    final view = await DocuTrackerRepository.instance.getDocumentRoutingView(
+      documentId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _authorizedDocument = view.document ?? updated;
+      if (view.accessDenied) {
+        _accessError = 'You no longer have access to this document.';
+      }
+    });
+  }
+
   Widget _buildDocumentInfoSection(DocuTrackerDocument doc) {
     return DocuTrackerDetailSectionCard(
       icon: Icons.description_outlined,
@@ -2131,6 +2250,26 @@ class _DocuTrackerDocumentDetailScreenState
             label: 'Type',
             value: documentTypeFromString(doc.documentType).displayName,
           ),
+          if (!doc.sourceOnly && doc.classification != null)
+            Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                DocuTrackerClassificationLabel(doc.classification!),
+                if (doc.viewerCanEditClassification)
+                  TextButton(
+                    onPressed: () => _tightenClassification(doc),
+                    child: const Text('Change classification'),
+                  )
+                else if (!DocuTrackerDocumentVisibility.isWorkInProgressDraft(
+                  doc,
+                ))
+                  Text(
+                    'Locked after submission',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+              ],
+            ),
           _InfoRow(
             label: 'Sender',
             value: doc.creatorName ?? doc.createdBy ?? '—',
@@ -2854,18 +2993,29 @@ class _DocuTrackerDocumentDetailScreenState
   ) async {
     final docId = doc.id;
     if (docId == null) return;
-    final bytes = await provider.getAttachmentBytes(docId);
-    if (!mounted) return;
-    if (bytes == null || bytes.isEmpty) {
+    try {
+      final bytes = await provider.getAttachmentBytes(docId, download: true);
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The attachment is missing or could not be verified.',
+            ),
+          ),
+        );
+        return;
+      }
+      final name = doc.fileName?.trim().isNotEmpty == true
+          ? doc.fileName!.trim()
+          : 'document.pdf';
+      await openDocuTrackerAttachmentBytes(bytes, name);
+    } catch (error) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No attachment to download.')),
+        SnackBar(content: Text('Could not open attachment. $error')),
       );
-      return;
     }
-    final name = doc.fileName?.trim().isNotEmpty == true
-        ? doc.fileName!.trim()
-        : 'document.pdf';
-    await openDocuTrackerAttachmentBytes(bytes, name);
   }
 
   void _showEditDraftDialog(

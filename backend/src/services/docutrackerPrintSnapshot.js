@@ -72,67 +72,6 @@ function resolvedPrintVersionId(documentRow, typeVersionId) {
   return typeVersionId || null;
 }
 
-/** Local twin of workflow isDraftOrWipDocument (avoid circular requires). */
-function isDraftOrWipPrintDocument(document) {
-  if (!document) return false;
-  const status = String(document.status || '')
-    .trim()
-    .toLowerCase();
-  if (status === 'draft') return true;
-  return (
-    status === 'pending' &&
-    !document.current_holder_id &&
-    (document.current_step == null || Number(document.current_step) <= 0) &&
-    !document.sent_time
-  );
-}
-
-/**
- * Draft/WIP rows created before a Memo/PR custom layout existed stay
- * official/unset and would keep showing the built-in sheet. When the type now
- * has a custom layout, stamp that version onto the draft so fill/print match
- * the designed form. Submitted/history docs are left frozen.
- *
- * @returns {Promise<boolean>} true when the document row was updated
- */
-async function adoptTypePrintSnapshotForDraft(db, documentRow) {
-  if (!documentRow?.id || !isDraftOrWipPrintDocument(documentRow)) {
-    return false;
-  }
-  const selection = normalizeSelection(documentRow.print_form_selection);
-  const alreadyCustom =
-    selection === 'custom' && documentRow.print_template_version_id;
-  if (alreadyCustom) return false;
-  // Only upgrade unset legacy rows or official stamps with no frozen version.
-  if (selection !== 'unset' && selection !== 'official') return false;
-  if (selection === 'official' && documentRow.print_template_version_id) {
-    return false;
-  }
-
-  const next = await snapshotFromTypeDefault(db, documentRow.document_type);
-  if (next.print_form_selection !== 'custom' || !next.print_template_version_id) {
-    return false;
-  }
-
-  await db.query(
-    `UPDATE docutracker_documents
-     SET print_form_selection = $2,
-         print_template_version_id = $3::uuid,
-         updated_at = now()
-     WHERE id = $1::uuid
-       AND status = 'pending'
-       AND current_holder_id IS NULL
-       AND (current_step IS NULL OR current_step <= 0)
-       AND sent_time IS NULL
-       AND COALESCE(print_form_selection, 'unset') IN ('unset', 'official')
-       AND print_template_version_id IS NULL`,
-    [documentRow.id, next.print_form_selection, next.print_template_version_id],
-  );
-  documentRow.print_form_selection = next.print_form_selection;
-  documentRow.print_template_version_id = next.print_template_version_id;
-  return true;
-}
-
 function printSnapshotMeta(documentRow) {
   const selection = normalizeSelection(documentRow?.print_form_selection);
   return {
@@ -147,7 +86,5 @@ module.exports = {
   normalizeSelection,
   snapshotFromTypeDefault,
   resolvedPrintVersionId,
-  isDraftOrWipPrintDocument,
-  adoptTypePrintSnapshotForDraft,
   printSnapshotMeta,
 };

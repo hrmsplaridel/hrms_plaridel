@@ -773,7 +773,7 @@ class _DocuTrackerReceivePhysicalScreenState
         ? row['document_title'].toString()
         : (row['problem'] != null
               ? _formatEnumLabel(row['problem'])
-              : 'Untitled document');
+              : 'Physical document');
     final destination = row['destination_department_name']?.toString().trim();
     final dispatched = _formatPhysicalTimestamp(row['dispatched_at']);
 
@@ -2365,7 +2365,7 @@ class PhysicalReceiptDecision extends StatelessWidget {
                 ? null
                 : (value) => onIdentityVerified!(value == true),
             label:
-                'I verified the registered reference, page count, and condition match the paper in hand',
+                'I verified that the package reference, page count, and condition match the paper in hand',
           ),
         if (combined)
           _ackBox(

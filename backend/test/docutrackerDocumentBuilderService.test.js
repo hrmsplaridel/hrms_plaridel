@@ -16,6 +16,7 @@ const {
 
 function memoSignatoryLookupRows(sql) {
   if (
+    sql.includes('FROM docutracker_permissions') ||
     sql.includes('FROM docutracker_official_signatories') ||
     sql.includes('FROM departments') ||
     sql.includes('mayor_office_staff') ||
@@ -31,6 +32,21 @@ const onePixelPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64'
 );
+
+test('an explicit employee View denial prevents assigned signers from reading builder content', async () => {
+  const user = { id: '33333333-3333-4333-8333-333333333333', role: 'employee' };
+  const document = {
+    id: '11111111-1111-4111-8111-111111111111', document_type: 'memo', status: 'in_review',
+  };
+  const pool = { async query(sql) {
+    if (sql.includes('SELECT * FROM docutracker_documents')) return { rows: [document], rowCount: 1 };
+    if (sql.includes('FROM docutracker_permissions')) {
+      return { rows: [{ user_id: user.id, document_type: 'memo', granted: false }], rowCount: 1 };
+    }
+    assert.fail(`A denied signer must not trigger builder serialization or a signer fallback: ${sql}`);
+  } };
+  await assert.rejects(getDocumentBuilder(pool, user, document.id), { code: 'FORBIDDEN' });
+});
 
 test('new builder content starts with the printable letterhead format', async () => {
   const documentId = '11111111-1111-4111-8111-111111111111';

@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hrms_plaridel/core/theme/app_theme.dart';
@@ -26,6 +27,7 @@ class _FakeCreateProvider extends DocuTrackerProvider {
     String? filePath,
     String? fileName,
     required String createdBy,
+    DocumentClassification classification = DocumentClassification.internal,
   }) async {
     createCalls += 1;
     if (delay > Duration.zero) {
@@ -36,6 +38,7 @@ class _FakeCreateProvider extends DocuTrackerProvider {
       id: 'draft-$createCalls',
       documentType: documentType.value,
       title: title,
+      classification: classification,
       description: description,
       createdBy: createdBy,
     );
@@ -303,10 +306,25 @@ void main() {
       find.byKey(const Key('docutracker-create-title')),
       'Budget memo',
     );
+    final classification = find.byType(
+      DropdownButtonFormField<DocumentClassification>,
+    );
+    await tester.ensureVisible(classification);
+    await tester.tap(classification);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confidential').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const Key('docutracker-create-submit')),
+    );
     await tester.tap(find.byKey(const Key('docutracker-create-submit')));
     await tester.pumpAndSettle();
 
     expect(provider.createCalls, 1);
+    expect(
+      result?.document.classification,
+      DocumentClassification.confidential,
+    );
     expect(result?.document.title, 'Budget memo');
     expect(result?.message, contains('Draft created'));
   });

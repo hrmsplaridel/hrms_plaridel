@@ -167,14 +167,17 @@ void main() {
     expect(api.count('/api/docutracker/documents'), 2);
   });
 
-  test('cached notifications do not notify listeners again', () async {
-    await provider.loadNotifications(forceRefresh: true);
-    var notified = 0;
-    provider.addListener(() => notified++);
-    await provider.loadNotifications();
-    expect(notified, 0);
-    expect(api.count('/api/docutracker/notifications'), 1);
-  });
+  test(
+    'notifications revalidate with the server and unchanged results do not notify listeners',
+    () async {
+      await provider.loadNotifications(forceRefresh: true);
+      var notified = 0;
+      provider.addListener(() => notified++);
+      await provider.loadNotifications();
+      expect(notified, 0);
+      expect(api.count('/api/docutracker/notifications'), 2);
+    },
+  );
 
   test('account change clears cached data and saved screen state', () async {
     await loadDocs();

@@ -5,6 +5,26 @@ The Flutter module uses the authenticated HRMS Express API under
 
 ## Documents
 
+`confidentiality_level` is accepted on native creation and JSON or multipart
+registration. Values are `public`, `internal` (default), `confidential`, and
+`restricted`. A creator with current View and Edit may tighten classification
+on a never-submitted draft through the metadata update endpoint by supplying
+the new level and `classification_reason`. Classification is locked after
+first submission. Detail responses include `viewer_can_edit_classification`
+and `viewer_can_export`; the builder also exposes `viewer_can_export`.
+
+Protected documents require a qualifying relationship and honor employee View
+denials. Results and counts include only authorized document rows.
+`GET /api/docutracker/document-operations` returns operational metadata for
+authorized release and administrative recovery when full View is absent.
+Custody responses may carry `content_redacted` and package verification
+fields. Notification responses carry an authorized destination and omit
+document identifiers when only operational access is available.
+
+Custom PDF rendering checks current View and Download. Already delivered
+content can be copied, captured, printed locally, or retained by the client.
+OIC memo inspection retains the existing `memo_viewed` audit event.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | /api/docutracker/documents | List authorized documents with optional filters |
@@ -34,6 +54,28 @@ observed by the client. Retrying the same action against the same state reuses
 the key. A return, reassignment, or other confirmed state change produces a new
 key so a later pass through the same workflow step is executed instead of
 replaying an earlier response.
+
+## Document attachments and printed forms
+
+Create a native draft first, then upload its file with `POST /documents/{id}/attachment`.
+Use a multipart upload for an external registration with an original file. The
+server records the attachment against its document and verifies that association
+before serving it. `file_path` in a document response is a managed relative
+reference. Clients use the document attachment endpoint to retrieve bytes.
+
+Inline preview, download, and physical signature evidence require document View
+access. The effective System Access Download denial blocks both modes. With no
+explicit Download rule, existing View access permits file retrieval. An absent,
+unsafe, or unverifiable file returns 404. Legacy uploads with verifiable upload
+metadata remain usable. Path-only legacy records stay stored and require a
+separately authorized compatibility review.
+
+Builder and document-specific print routes use the document View policy. Print
+settings and render requests resolve the saved snapshot without updating it.
+Legacy custom types without a snapshot still use their current type default.
+The old legacy draft adoption attempted a write that conflicts with the snapshot
+trigger. Legacy Memo and Purchase Request records without a snapshot use the
+official form. New drafts inherit the type's current layout at creation.
 
 ## Document Builder and E-Signatures
 

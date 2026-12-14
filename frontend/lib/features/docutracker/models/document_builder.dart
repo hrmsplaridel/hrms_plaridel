@@ -631,6 +631,7 @@ class DocuTrackerDocumentBuilderData {
     required this.signatureFields,
     required this.revision,
     required this.canEditLayout,
+    this.viewerCanExport = true,
     required this.canSign,
     this.canAddOwnSignature = false,
     this.formatVersion = 1,
@@ -643,6 +644,7 @@ class DocuTrackerDocumentBuilderData {
   final List<DocuTrackerSignatureField> signatureFields;
   final int revision;
   final bool canEditLayout;
+  final bool viewerCanExport;
   final bool canSign;
 
   /// Backend-granted: the active-step reviewer may place and sign a field for
@@ -677,6 +679,7 @@ class DocuTrackerDocumentBuilderData {
           : const <DocuTrackerSignatureField>[],
       revision: (json['revision'] as num?)?.toInt() ?? 0,
       canEditLayout: json['can_edit_layout'] == true,
+      viewerCanExport: json['viewer_can_export'] != false,
       canSign: json['can_sign'] == true,
       canAddOwnSignature: json['can_add_own_signature'] == true,
       formatVersion: (json['format_version'] as num?)?.toInt() ?? 1,

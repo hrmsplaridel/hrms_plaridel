@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_classification.dart';
 import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -432,7 +433,8 @@ class _DocuTrackerDocumentsScreenState
           ),
           const SizedBox(height: 20),
         ],
-        if (_myOicState != null && _myOicState!.activeAsAlternate.isNotEmpty) ...[
+        if (_myOicState != null &&
+            _myOicState!.activeAsAlternate.isNotEmpty) ...[
           Container(
             key: const ValueKey('docutracker-active-oic-banner'),
             width: double.infinity,
@@ -3046,6 +3048,8 @@ class _DocumentTableRowState extends State<_DocumentTableRow> {
                             ),
                           ),
                         ),
+                        if (!doc.sourceOnly && doc.classification != null)
+                          DocuTrackerClassificationLabel(doc.classification!),
                         Builder(
                           builder: (context) {
                             final meta = [
@@ -3605,6 +3609,10 @@ class _DocumentRowCardState extends State<_DocumentRowCard> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (!doc.sourceOnly && doc.classification != null)
+                              DocuTrackerClassificationLabel(
+                                doc.classification!,
+                              ),
                           ],
                         ),
                       ),

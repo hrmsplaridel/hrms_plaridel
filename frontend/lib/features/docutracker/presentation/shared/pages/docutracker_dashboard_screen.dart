@@ -1,4 +1,9 @@
 import 'dart:async';
+
+import 'package:hrms_plaridel/features/docutracker/data/dto/docutracker_api_result.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_admin_recovery_card.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_release_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_admin_recovery.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -53,6 +58,8 @@ class _DocuTrackerDashboardScreenState
   Timer? _pollTimer;
   bool? _canCreateDocuments;
   List<DocumentType> _creatableDocumentTypes = const [];
+  List<DocuTrackerDocument> _documentOperations = const [];
+  String? _operationsUser;
   _AdminQuickFilter _adminFilter = _AdminQuickFilter.all;
   late final Map<String, bool> _expandedSections;
   late final Map<String, Object?> _viewState;
@@ -85,6 +92,7 @@ class _DocuTrackerDashboardScreenState
         forceRefresh: forceRefresh,
       ),
       provider.loadNotifications(),
+      _loadDocumentOperations(auth.user?.id),
       if (!widget.isAdmin)
         provider.loadDepartmentQueue(forceRefresh: forceRefresh),
     ]);
@@ -109,6 +117,7 @@ class _DocuTrackerDashboardScreenState
           forceRefresh: true,
         ),
         provider.loadNotifications(),
+        _loadDocumentOperations(userId),
         if (!widget.isAdmin) provider.loadDepartmentQueue(forceRefresh: true),
       ]);
     });
@@ -150,6 +159,8 @@ class _DocuTrackerDashboardScreenState
           ),
           const SizedBox(height: 16),
         ],
+        if (_operationsUser == userId && _documentOperations.isNotEmpty)
+          _buildDocumentOperations(provider),
         if (widget.isAdmin) ...[
           _buildAdminSummaryCards(
             provider: provider,
@@ -208,6 +219,98 @@ class _DocuTrackerDashboardScreenState
           ),
       ],
     );
+  }
+
+  Future<void> _loadDocumentOperations(String? userId) async {
+    if (userId == null || userId.isEmpty) return;
+    List<DocuTrackerDocument> documents;
+    try {
+      documents = await DocuTrackerRepository.instance.listDocumentOperations();
+    } catch (_) {
+      documents = const [];
+    }
+    if (!mounted || context.read<AuthProvider>().user?.id != userId) return;
+    setState(() {
+      _operationsUser = userId;
+      _documentOperations = documents;
+    });
+  }
+
+  Widget _buildDocumentOperations(DocuTrackerProvider provider) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Document operations',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        for (final doc in _documentOperations)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(doc.documentNumber ?? 'Protected document'),
+            subtitle: Text(
+              [
+                doc.originatingDepartmentName,
+                doc.status.name,
+              ].whereType<String>().join(' ? '),
+            ),
+            trailing: doc.viewerCanRelease
+                ? TextButton(
+                    onPressed: () async {
+                      final released = await showDocuTrackerReleaseDialog(
+                        context,
+                        document: doc,
+                      );
+                      if (mounted && released != null) await _refresh();
+                    },
+                    child: const Text('Release'),
+                  )
+                : doc.canRecover
+                ? TextButton(
+                    onPressed: () => _recoverProtectedDocument(provider, doc),
+                    child: const Text('Recover assignment'),
+                  )
+                : null,
+          ),
+        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  Future<void> _recoverProtectedDocument(
+    DocuTrackerProvider provider,
+    DocuTrackerDocument doc,
+  ) async {
+    final id = doc.id;
+    if (id == null) return;
+    final recovered = await showDialog<DocuTrackerRecoveryCandidate>(
+      context: context,
+      builder: (_) => DocuTrackerAdminRecoveryDialog(
+        documentNumber: doc.documentNumber ?? 'Protected document',
+        documentTitle: 'Protected document',
+        stepLabel: '',
+        currentReviewer: '',
+        loadOptions: () async {
+          final result = await DocuTrackerRepository.instance
+              .getRecoveryCandidates(id);
+          return switch (result) {
+            DocuTrackerSuccess(:final value) =>
+              docuTrackerRecoveryOptionsFromJson(value),
+            DocuTrackerFailure(:final message) => DocuTrackerRecoveryOptions(
+              candidates: const [],
+              message: message,
+            ),
+          };
+        },
+        onSubmit: (candidate, remarks) => provider.recoverDocumentAssignment(
+          documentId: id,
+          assigneeId: candidate.userId,
+          remarks: remarks,
+        ),
+      ),
+    );
+    if (mounted && recovered != null) await _refresh();
   }
 
   Widget _buildEmployeeDashboard(DocuTrackerProvider provider, String userId) {

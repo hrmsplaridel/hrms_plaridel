@@ -32,6 +32,12 @@ function basePhysicalInput(overrides = {}) {
 
 test('validateExternalRegistrationInput enforces format-specific rules and acknowledgment', () => {
   const validPhysical = validateExternalRegistrationInput(basePhysicalInput());
+  assert.equal(validPhysical.confidentiality_level, 'internal');
+  for (const level of ['public', 'internal', 'confidential', 'restricted']) {
+    assert.equal(validateExternalRegistrationInput(basePhysicalInput({ confidentiality_level: level })).confidentiality_level, level);
+  }
+  assert.throws(() => validateExternalRegistrationInput(basePhysicalInput({ confidentiality_level: null })),
+    { code: 'VALIDATION' });
   assert.equal(validPhysical.document_format, 'physical_only');
   assert.equal(validPhysical.physical_page_count, 4);
   assert.equal(validPhysical.physical_condition, 'intact');
@@ -233,6 +239,10 @@ test('registerExternalDocument creates pending external record using server-deri
     String(q.sql).includes('INSERT INTO docutracker_documents')
   ).length;
   assert.equal(insertCountAfter, insertCountBefore);
+  await assert.rejects(
+    registerExternalDocument(mockPool, user, basePhysicalInput({ confidentiality_level: 'restricted' })),
+    { code: 'CONFLICT' },
+  );
 
   // Conflicting payload on same idempotency key throws CONFLICT
   await assert.rejects(

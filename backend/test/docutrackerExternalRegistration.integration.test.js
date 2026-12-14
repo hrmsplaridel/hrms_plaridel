@@ -8,8 +8,9 @@ const { randomBytes } = require('node:crypto');
 const { Client, Pool } = require('pg');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
-const custody = require('../src/services/docutrackerPhysicalCustodyService');
-const workflow = require('../src/services/docutrackerWorkflowService');
+const { prepareDisposableSigning, protectTransition, protectReceipt } = require('./helpers/docutrackerDisposableSigning');
+const custody = protectReceipt(require('../src/services/docutrackerPhysicalCustodyService'));
+const workflow = protectTransition(require('../src/services/docutrackerWorkflowService'));
 const builder = require('../src/services/docutrackerDocumentBuilderService');
 
 const DATABASE_NAME = /^hrms_docutracker_extreg_[a-f0-9]{16}$/;
@@ -81,6 +82,7 @@ async function applyPreMigration41Schema(client, expectedName) {
       id UUID PRIMARY KEY,
       role TEXT,
       is_active BOOLEAN DEFAULT true,
+      employment_status TEXT NOT NULL DEFAULT 'active',
       full_name TEXT,
       email TEXT
     );
@@ -227,6 +229,7 @@ async function applyPreMigration41Schema(client, expectedName) {
       document_type TEXT NOT NULL,
       workflow_version INTEGER NOT NULL,
       step_order INTEGER NOT NULL,
+      label TEXT,
       assignee_source TEXT NOT NULL DEFAULT 'specific_users',
       enabled BOOLEAN NOT NULL DEFAULT true,
       UNIQUE (document_type, workflow_version, step_order)
@@ -471,6 +474,7 @@ test('Migration 41 real PostgreSQL verification on isolated disposable database'
     try {
       await applyPreMigration41Schema(setupClient, disposable.name);
       await seedPreMigration41Data(setupClient, disposable.name);
+      await prepareDisposableSigning(setupClient);
 
       // 1. Apply Migration 41 and safely reapply (idempotent)
       const mig41Sql = fs.readFileSync(

@@ -7,6 +7,12 @@ import 'package:hrms_plaridel/features/docutracker/data/dto/docutracker_api_resu
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_notification.dart';
+import 'package:hrms_plaridel/features/docutracker/models/docutracker_oic_designation.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_oic_designations_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/pages/docutracker_signature_verification_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_dashboard_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_receive_physical_screen.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_my_signature_dialog.dart';
 
 /// Opens the document for a notification after marking it read (when [notification.id] is set).
 Future<void> navigateFromDocuTrackerNotification(
@@ -19,22 +25,60 @@ Future<void> navigateFromDocuTrackerNotification(
   final auth = context.read<AuthProvider>();
   final userId = auth.user?.id ?? '';
   final nid = notification.id;
+  var current = notification;
   if (nid != null) {
-    await provider.markNotificationRead(nid);
+    if (!await provider.markNotificationRead(nid) || !context.mounted) return;
+    final refreshed = provider.notifications.where((item) => item.id == nid);
+    if (refreshed.isEmpty) return;
+    current = refreshed.first;
   }
-  DocuTrackerDocument? doc;
-  for (final d in provider.documents) {
-    if (d.id == notification.documentId) {
-      doc = d;
-      break;
-    }
+  if (!context.mounted) return;
+  switch (current.destination) {
+    case 'physical_receipt':
+      await openDocuTrackerReceivePhysical(context);
+      return;
+    case 'oversight':
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const DocuTrackerDashboardScreen(isAdmin: true),
+        ),
+      );
+      return;
+    case 'signature_enrollment':
+      await showDocuTrackerMySignatureDialog(context);
+      return;
+    case 'signature_verification':
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const DocuTrackerSignatureVerificationScreen(),
+        ),
+      );
+      return;
+    case 'oic':
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => DocuTrackerOicDesignationsScreen(
+            loadList: ({String status = 'all', String q = ''}) async {
+              final state = await DocuTrackerRepository.instance
+                  .getMyOicState();
+              return DocuTrackerOicListResult(
+                items: [...state.asAlternate, ...state.asPrimary],
+                canManage: false,
+                canVerify: false,
+              );
+            },
+          ),
+        ),
+      );
+      return;
   }
+  if (current.documentId.isEmpty) return;
   final fetch = await DocuTrackerRepository.instance.getDocument(
-    notification.documentId,
+    current.documentId,
   );
-  if (fetch is DocuTrackerSuccess<DocuTrackerDocument>) {
-    doc = fetch.value;
-  }
+  DocuTrackerDocument? doc = fetch is DocuTrackerSuccess<DocuTrackerDocument>
+      ? fetch.value
+      : null;
   if (!isAdmin && doc != null) {
     final visible = docuTrackerDocumentsForDisplay(
       documents: [doc],

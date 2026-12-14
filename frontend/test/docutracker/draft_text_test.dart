@@ -1,3 +1,4 @@
+import 'package:hrms_plaridel/features/docutracker/models/document_classification.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +56,7 @@ class _DraftProvider extends DocuTrackerProvider {
     String? filePath,
     String? fileName,
     required String createdBy,
+    DocumentClassification classification = DocumentClassification.internal,
   }) async => DocuTrackerDocument(
     id: 'draft',
     documentType: documentType.value,

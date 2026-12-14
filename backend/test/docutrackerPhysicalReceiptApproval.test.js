@@ -199,6 +199,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
   test('combined receipt approves only inside the same transaction', async () => {
     const transitions = [];
     const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
       describePhysicalApproval: async () => ({
         final_step: true,
         can_approve: true,
@@ -284,6 +285,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
     for (const item of cases) {
       const transitions = [];
       const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
         describePhysicalApproval: async () => item.approval,
         transitionDocument: async () => {
           transitions.push('approve');
@@ -311,6 +313,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
     }
 
     const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
       describePhysicalApproval: async () => {
         throw new Error('approval must not be considered');
       },
@@ -348,6 +351,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
 
   test('failed approval or custody insert rolls the receipt back', async () => {
     const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
       describePhysicalApproval: async () => ({
         final_step: true,
         can_approve: true,
@@ -379,6 +383,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
       let approved = false;
       restore();
       const restoreEvent = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
         describePhysicalApproval: async () => ({
           final_step: true,
           can_approve: true,
@@ -414,6 +419,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
   test('retries, stale versions, and closed handoffs do not approve twice', async () => {
     const transitions = [];
     const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
       describePhysicalApproval: async () => ({
         final_step: true,
         can_approve: true,
@@ -522,6 +528,7 @@ describe('physical receipt and final approval', { concurrency: 1 }, () => {
     const shared = { status: 'awaiting_receipt', receivedBy: null };
     const transitions = [];
     const restore = withMockedModule('../src/services/docutrackerWorkflowService', {
+      canUserPerformDocumentAction: async () => true,
       describePhysicalApproval: async () => ({
         final_step: true,
         can_approve: true,

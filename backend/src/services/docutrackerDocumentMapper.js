@@ -1,4 +1,7 @@
+const { win32 } = require('path');
 const { coalesceDocumentTitle } = require('../utils/docutrackerDisplayTitle');
+const { managedAttachmentPath } = require('./docutrackerAttachmentStorage');
+const { classificationOf } = require('./docutrackerConfidentiality');
 
 function normalizeStatus(value) {
   if (!value) return 'pending';
@@ -16,6 +19,12 @@ function mapDocumentRow(row) {
     id: row.id,
     document_number: row.document_number,
     document_type: row.document_type,
+    confidentiality_level: classificationOf(row),
+    viewer_can_view: true,
+    ...(typeof row.viewer_can_export === 'boolean' ? { viewer_can_export: row.viewer_can_export } : {}),
+    ...(typeof row.viewer_can_edit_classification === 'boolean'
+      ? { viewer_can_edit_classification: row.viewer_can_edit_classification }
+      : {}),
     title: coalesceDocumentTitle(row),
     description: row.description,
     source_module: row.source_module,
@@ -25,8 +34,8 @@ function mapDocumentRow(row) {
     source_status: row.source_status ?? null,
     source_action: row.source_action ?? null,
     source_action_label: row.source_action_label ?? null,
-    file_path: row.file_path,
-    file_name: row.file_name,
+    file_path: managedAttachmentPath(row.file_path),
+    file_name: row.file_name ? win32.basename(row.file_name) : row.file_name,
     created_by: row.created_by,
     originating_department_id: row.originating_department_id ?? null,
     originating_department_name: row.originating_department_name ?? null,

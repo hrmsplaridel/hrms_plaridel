@@ -390,17 +390,40 @@ async function appendOicEvent(
   );
 }
 
-async function notifyUserSafe(client, { userId, title, message, type = 'oic_designation' }) {
+async function notifyDesignationUpdate(client, { userId, designationId, outcome }) {
   if (!isUuid(userId)) return;
-  try {
-    await client.query(
-      `INSERT INTO docutracker_notifications (user_id, title, message, type)
-       VALUES ($1::uuid, $2, $3, $4)`,
-      [userId, title, message, type]
-    );
-  } catch (_) {
-    // Notifications should not break transactional OIC governance if optional schema differs
-  }
+  await client.query(
+    `INSERT INTO docutracker_notifications (document_id, user_id, type, event_key, title, body)
+     VALUES (NULL, $1::uuid, 'oic_designation', $2, 'OIC designation update', 'Review your OIC designation status.')
+     ON CONFLICT (user_id, type, event_key)
+     WHERE document_id IS NULL AND event_key IS NOT NULL
+     DO NOTHING`,
+    [userId, `oic:${designationId}:${outcome}`],
+  );
+}
+
+async function canReadDesignationMemo(db, user, designation, canVerify = false) {
+  if (designation.memo_source !== 'docutracker_document') return true;
+  const workflow = require('./docutrackerWorkflowService');
+  const { isProtectedDocument } = require('./docutrackerConfidentiality');
+  const result = await db.query(
+    'SELECT * FROM docutracker_documents WHERE id = $1 AND deleted_at IS NULL',
+    [designation.memo_document_id],
+  );
+  const document = result.rows[0];
+  if (!document) return false;
+  if (!isProtectedDocument(document)) return true;
+  const rows = await workflow.fetchPermissionRows(db, {
+    userId: user.id, role: user.role, documentType: document.document_type, action: 'view',
+  });
+  const employeeView = workflow.resolveUserSpecificPermissionFromRows(rows, {
+    userId: user.id, documentType: document.document_type,
+  });
+  if (employeeView === false) return false;
+  if (await workflow.canUserPerformDocumentAction(db, { user, document, action: 'view' })) return true;
+  return canVerify && designation.status === 'pending_verification' &&
+    ![designation.submitted_by, designation.primary_user_id, designation.alternate_user_id]
+      .some((id) => sameEntityId(user.id, id));
 }
 
 async function hydrateDesignations(db, rows, actorUser = null, canVerify = false) {
@@ -442,7 +465,7 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
     scopesById.set(s.designation_id, list);
   }
   const now = new Date();
-  return rows.map((r) => {
+  return Promise.all(rows.map(async (r) => {
     const scopes = scopesById.get(r.id) || [];
     const effectiveStatus = computeEffectiveStatus(r, now);
     const actorId = actorUser?.id || null;
@@ -451,6 +474,7 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
       (sameEntityId(actorId, r.submitted_by) ||
         sameEntityId(actorId, r.primary_user_id) ||
         sameEntityId(actorId, r.alternate_user_id));
+    const showMemo = actorUser && await canReadDesignationMemo(db, actorUser, r, canVerify);
     return {
       id: r.id,
       designation_group_id: r.designation_group_id,
@@ -463,7 +487,7 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
       department_id: r.department_id || null,
       department_name: r.department_name || null,
       acting_title: r.acting_title,
-      reason: r.reason,
+      reason: showMemo ? r.reason : null,
       effective_start_at: r.effective_start_at,
       effective_end_at: r.effective_end_at,
       effective_timezone: r.effective_timezone || DEFAULT_TIMEZONE,
@@ -473,23 +497,23 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
       document_types: [...new Set(scopes.map((s) => s.document_type))],
       signatory_roles: [...new Set(scopes.map((s) => s.signatory_role))],
       memo_source: r.memo_source,
-      memo_number: r.memo_number,
-      memo_date: r.memo_date,
-      memo_document_id: r.memo_document_id || null,
-      memo_title_snapshot: r.memo_title_snapshot || null,
-      memo_file_name: r.memo_file_name || null,
-      memo_file_mime_type: r.memo_file_mime_type || null,
+      memo_number: showMemo ? r.memo_number : null,
+      memo_date: showMemo ? r.memo_date : null,
+      memo_document_id: showMemo ? r.memo_document_id || null : null,
+      memo_title_snapshot: showMemo ? r.memo_title_snapshot || null : null,
+      memo_file_name: showMemo ? r.memo_file_name || null : null,
+      memo_file_mime_type: showMemo ? r.memo_file_mime_type || null : null,
       memo_file_size_bytes:
-        r.memo_file_size_bytes == null ? null : Number(r.memo_file_size_bytes),
-      memo_file_sha256: r.memo_file_sha256 || null,
-      memo_extraction_id: r.memo_extraction_id || null,
+        !showMemo || r.memo_file_size_bytes == null ? null : Number(r.memo_file_size_bytes),
+      memo_file_sha256: showMemo ? r.memo_file_sha256 || null : null,
+      memo_extraction_id: showMemo ? r.memo_extraction_id || null : null,
       authenticity_verification_source: r.authenticity_verification_source || null,
       extraction_status: r.extraction_status || null,
-      extracted_fields: r.extracted_fields || null,
-      validation_findings: Array.isArray(r.validation_findings)
+      extracted_fields: showMemo ? r.extracted_fields || null : null,
+      validation_findings: showMemo && Array.isArray(r.validation_findings)
         ? r.validation_findings
         : [],
-      manual_corrections: r.manual_corrections || {},
+      manual_corrections: showMemo ? r.manual_corrections || {} : {},
       status: r.status,
       effective_status: effectiveStatus,
       submitted_by: r.submitted_by,
@@ -498,13 +522,13 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
       verified_by: r.verified_by || null,
       verified_by_name: r.verified_by_name || null,
       verified_at: r.verified_at || null,
-      verification_remarks: r.verification_remarks || null,
+      verification_remarks: showMemo ? r.verification_remarks || null : null,
       rejected_by: r.rejected_by || null,
       rejected_at: r.rejected_at || null,
-      rejection_reason: r.rejection_reason || null,
+      rejection_reason: showMemo ? r.rejection_reason || null : null,
       revoked_by: r.revoked_by || null,
       revoked_at: r.revoked_at || null,
-      revocation_reason: r.revocation_reason || null,
+      revocation_reason: showMemo ? r.revocation_reason || null : null,
       created_at: r.created_at,
       updated_at: r.updated_at,
       can_verify_this:
@@ -516,7 +540,7 @@ async function hydrateDesignations(db, rows, actorUser = null, canVerify = false
         r.status === 'approved' &&
         (effectiveStatus === 'active' || effectiveStatus === 'scheduled'),
     };
-  });
+  }));
 }
 
 const DESIGNATION_SELECT_SQL = `
@@ -607,23 +631,16 @@ async function listOicDesignations(db, user, filters = {}) {
       where.push(`d.status = $${params.length}`);
     }
   }
-  const q = String(filters.q || '').trim();
-  if (q) {
-    params.push(`%${q}%`);
-    where.push(
-      `(pu.full_name ILIKE $${params.length} OR au.full_name ILIKE $${params.length} OR d.memo_number ILIKE $${params.length} OR d.acting_title ILIKE $${params.length})`
-    );
-  }
+  const q = String(filters.q || '').trim().toLowerCase();
   const limit = Math.min(Math.max(Number(filters.limit || 50), 1), 100);
-  params.push(limit);
-
   const sql = `${DESIGNATION_SELECT_SQL}
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY d.created_at DESC
-    LIMIT $${params.length}`;
+    ORDER BY d.created_at DESC, d.id DESC`;
   const res = await db.query(sql, params);
   const items = await hydrateDesignations(db, res.rows || [], user, canVerify);
-  return { items, can_manage: canManage, can_verify: canVerify };
+  const filtered = items.filter((row) => !q || [row.primary_user_name, row.alternate_user_name, row.memo_number, row.acting_title]
+    .some((value) => String(value || '').toLowerCase().includes(q)));
+  return { items: filtered.slice(0, limit), can_manage: canManage, can_verify: canVerify };
 }
 
 async function listEligibleMemoranda(db, user, q = '') {
@@ -648,8 +665,7 @@ async function listEligibleMemoranda(db, user, q = '') {
     `SELECT d.*
      FROM docutracker_documents d
      WHERE ${where.join(' AND ')}
-     ORDER BY d.updated_at DESC
-     LIMIT 40`,
+     ORDER BY d.updated_at DESC, d.id DESC`,
     params
   );
   const visible = [];
@@ -668,6 +684,7 @@ async function listEligibleMemoranda(db, user, q = '') {
         created_at: row.created_at,
         updated_at: row.updated_at,
       });
+      if (visible.length === 40) break;
     }
   }
   return visible;
@@ -1364,15 +1381,15 @@ async function verifyOicDesignation(pool, user, designationId, input = {}) {
       reason: remarks,
     });
 
-    await notifyUserSafe(client, {
+    await notifyDesignationUpdate(client, {
       userId: row.alternate_user_id,
-      title: 'OIC designation approved',
-      message: `Your temporary OIC authority (${row.acting_title}, Memo ${row.memo_number}) has been verified.`,
+      designationId,
+      outcome: 'approved',
     });
-    await notifyUserSafe(client, {
+    await notifyDesignationUpdate(client, {
       userId: row.primary_user_id,
-      title: 'OIC designation activated for your role',
-      message: `An OIC designation (${row.acting_title}, Memo ${row.memo_number}) has been verified.`,
+      designationId,
+      outcome: 'approved',
     });
 
     const detailRes = await client.query(
@@ -1507,10 +1524,10 @@ async function revokeOicDesignation(pool, user, designationId, input = {}) {
       afterState: { status: 'revoked' },
       reason,
     });
-    await notifyUserSafe(client, {
+    await notifyDesignationUpdate(client, {
       userId: row.alternate_user_id,
-      title: 'OIC designation revoked',
-      message: `Your temporary OIC authority (${row.acting_title}, Memo ${row.memo_number}) was revoked: ${reason}`,
+      designationId,
+      outcome: 'revoked',
     });
     const detailRes = await client.query(
       `${DESIGNATION_SELECT_SQL} WHERE d.id = $1::uuid`,
@@ -1614,6 +1631,9 @@ async function getAuthorizedMemorandumDownload(db, user, designationId) {
       'You are not authorized to access this confidential OIC memorandum.',
       403
     );
+  }
+  if (!(await canReadDesignationMemo(db, user, row, canVerify))) {
+    throw serviceError('FORBIDDEN', 'You are not authorized to access this confidential OIC memorandum.', 403);
   }
 
   await appendOicEvent(db, {
@@ -1955,6 +1975,7 @@ async function findActiveOicDesignationForStep(
     workflowStepId,
     action,
     lockForShare = false,
+    requirePinnedStep = false,
   }
 ) {
   if (
@@ -1971,6 +1992,7 @@ async function findActiveOicDesignationForStep(
   const lockClause = lockForShare ? 'FOR SHARE OF d' : '';
   const stepRole = workflowStepRoleKey(workflowStepId);
   const stepScopeSchema = await hasOicStepScopeSchema(db);
+  if (requirePinnedStep && (!stepScopeSchema || workflowVersion == null)) return null;
 
   const res = stepScopeSchema
     ? await db.query(
@@ -1994,11 +2016,14 @@ async function findActiveOicDesignationForStep(
              WHERE s.designation_id = d.id
                AND s.is_approved_active = true
                AND s.document_type = $3
-               AND (
+               ${requirePinnedStep ? `AND s.scope_type = 'workflow_step'
+                 AND s.workflow_step_id = $4::uuid AND s.workflow_version = $7::int
+                 AND s.signatory_role = $6
+                 AND d.verified_at IS NOT NULL AND d.revoked_at IS NULL` : `AND (
                  s.workflow_step_id = $4::uuid
                  OR s.signatory_role = $6
                )
-               AND ($7::int IS NULL OR s.workflow_version IS NULL OR s.workflow_version = $7::int)
+               AND ($7::int IS NULL OR s.workflow_version IS NULL OR s.workflow_version = $7::int)`}
            )
          ${lockClause}`,
         [
@@ -2577,6 +2602,7 @@ module.exports = {
   hasOicStepScopeSchema,
   canManageOicDesignations,
   canVerifyOicDesignations,
+  canReadDesignationMemo,
   parseEffectiveWindow,
   computeEffectiveStatus,
   getMyOicState,

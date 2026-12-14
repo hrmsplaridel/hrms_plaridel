@@ -15,6 +15,7 @@ const {
   listDepartmentCustody,
   lookupHandoff,
   receivingHandoff,
+  searchPending,
   userMayReceive,
   userMayRedispatch,
   userMayReportIncident,
@@ -471,6 +472,32 @@ test('receiving payload includes digital_status while omitting restricted fields
   ]) {
     assert.equal(Object.hasOwn(payload, restrictedKey), false);
   }
+});
+
+test('a receiver without View can verify a restricted package but cannot search its title or official reference', async () => {
+  const employee = { id: USER, role: 'employee', is_active: true };
+  const row = handoff({
+    confidentiality_level: 'restricted', created_by: OTHER, digital_status: 'pending',
+    official_document_number: 'SECRET-OFFICIAL', physical_page_count: 5,
+    physical_condition: 'sealed', physical_condition_notes: 'private notes',
+    supporting_attachments_summary: 'private files',
+  });
+  const client = clientFor({ user: employee, designated: true, departmentId: DEPT, row });
+  const query = client.query.bind(client);
+  client.query = (sql, params) => sql.includes('SELECT') && sql.includes('ORDER BY h.dispatched_at')
+    ? { rows: [row], rowCount: 1 }
+    : query(sql, params);
+  const receipt = await lookupHandoff(client, employee, { token: 'synthetic-package-token' });
+  assert.equal(receipt.document_number, row.document_number);
+  assert.equal(receipt.physical_page_count, 5);
+  assert.equal(receipt.physical_condition, 'sealed');
+  assert.equal(receipt.combined_action_available, false);
+  assert.equal(receipt.official_document_number, null);
+  assert.equal(receipt.document_title, undefined);
+  assert.doesNotMatch(JSON.stringify(receipt), /private notes|private files/);
+  assert.deepEqual(await searchPending(client, employee, { q: row.title }), []);
+  assert.deepEqual(await searchPending(client, employee, { q: row.official_document_number }), []);
+  assert.equal((await searchPending(client, employee, { q: row.document_number }))[0].id, HANDOFF);
 });
 
 test('physical receipt publication allows designated users without a department', () => {

@@ -3,28 +3,14 @@ import 'package:hrms_plaridel/features/docutracker/models/document_notification.
 
 /// Notification helper for DocuTracker.
 ///
-/// Backend already scopes `/notifications` to the authenticated user, so this
-/// service mainly provides caching + reusable grouping/unread helpers.
+/// Fetches current server-authorized notices and groups visible entries.
 class DocuTrackerNotificationService {
   DocuTrackerNotificationService(this._repo);
 
   final DocuTrackerRepository _repo;
 
-  List<DocumentNotification>? _cachedNotifications;
-
-  /// Clears cached notifications so the next fetch hits the backend.
-  void clearCache() => _cachedNotifications = null;
-
-  Future<List<DocumentNotification>> fetchMyNotifications({
-    bool forceRefresh = false,
-  }) async {
-    if (!forceRefresh && _cachedNotifications != null) {
-      return _cachedNotifications!;
-    }
-    final list = await _repo.listMyNotifications();
-    _cachedNotifications = list;
-    return list;
-  }
+  Future<List<DocumentNotification>> fetchMyNotifications() =>
+      _repo.listMyNotifications();
 
   List<DocumentNotification> unreadOnly(
     List<DocumentNotification> notifications,

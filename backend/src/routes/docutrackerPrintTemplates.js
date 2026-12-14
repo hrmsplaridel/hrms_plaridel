@@ -15,11 +15,7 @@ const {
 const {
   canUserPerformDocumentAction,
 } = require('../services/docutrackerWorkflowService');
-const {
-  printSnapshotMeta,
-  adoptTypePrintSnapshotForDraft,
-} = require('../services/docutrackerPrintSnapshot');
-const { sameEntityId } = require('../utils/sameEntityId');
+const { printSnapshotMeta } = require('../services/docutrackerPrintSnapshot');
 
 function isUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -41,8 +37,6 @@ const DOCUMENT_PRINT_VERSION_JOIN = `
 
 async function canAccessDocumentPrint(docRow, user) {
   if (!docRow || !user?.id) return false;
-  if (user.role === 'admin') return true;
-  if (sameEntityId(docRow.created_by, user.id)) return true;
   // Type-level download permissions do not establish access to this document.
   return canUserPerformDocumentAction(pool, {
     user,
@@ -64,17 +58,17 @@ async function loadDocumentPrintVersionRow(documentId) {
      LEFT JOIN docutracker_document_types dt ON dt.document_type = d.document_type
      LEFT JOIN docutracker_print_template_versions v
        ON v.id = (${DOCUMENT_PRINT_VERSION_JOIN})
-     WHERE d.id = $1::uuid`,
+     WHERE d.id = $1::uuid AND d.deleted_at IS NULL`,
     [documentId],
   );
   return q.rows[0] || null;
 }
 
-async function documentPrintVersion(documentId, user) {
+async function documentPrintVersion(documentId, user, { forExport = false } = {}) {
   if (!isUuid(documentId)) {
     throw Object.assign(new Error('Document not found'), { status: 404 });
   }
-  let row = await loadDocumentPrintVersionRow(documentId);
+  const row = await loadDocumentPrintVersionRow(documentId);
   if (!row) {
     throw Object.assign(new Error('Document not found'), { status: 404 });
   }
@@ -83,17 +77,13 @@ async function documentPrintVersion(documentId, user) {
       status: 404,
     });
   }
-  // Drafts created before the type had a designed layout stay official/unset.
-  // Adopt the live type custom layout once so fill/print match Design layout.
-  if (!row.print_layout) {
-    const adopted = await adoptTypePrintSnapshotForDraft(pool, row);
-    if (adopted) {
-      row = await loadDocumentPrintVersionRow(documentId);
-      if (!row) {
-        throw Object.assign(new Error('Document not found'), { status: 404 });
-      }
-    }
+  if (forExport && !(await canUserPerformDocumentAction(pool, {
+    user, document: row, action: 'download',
+  }))) {
+    throw Object.assign(new Error('You do not have permission to export this document'), { status: 403 });
   }
+  // The snapshot is set at creation. Reading or rendering a legacy document
+  // uses the same lookup as fill mode without changing its official layout.
   return row;
 }
 
@@ -419,6 +409,7 @@ router.get('/documents/:id', async (req, res) => {
   try {
     const row = await documentPrintVersion(req.params.id, req.user);
     const snapshot = printSnapshotMeta(row);
+    res.set('Cache-Control', 'no-store');
     res.json({
       document_id: row.document_id,
       document_type: row.document_type,
@@ -441,7 +432,7 @@ router.post(
   file,
   withHeavyWork(async (req, res) => {
     try {
-      const row = await documentPrintVersion(req.params.id, req.user);
+      const row = await documentPrintVersion(req.params.id, req.user, { forExport: true });
       if (!row.print_layout) {
         throw Object.assign(
           new Error('This document type has no custom printed form.'),

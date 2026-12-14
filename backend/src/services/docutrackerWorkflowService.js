@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { normalizeStatus, mapDocumentRow } = require('./docutrackerDocumentMapper');
+const { loadCurrentAttachment, hasOtherFileReferences } = require('./docutrackerAttachmentStorage');
 const { sameEntityId } = require('../utils/sameEntityId');
 const { todayInHrmsTimezone } = require('../utils/dateRangeParser');
 const { resolveActiveMayor } = require('./officialSignatoryService');
@@ -14,6 +15,9 @@ const {
   resolveDepartmentReviewers,
 } = require('./departmentReviewerService');
 const { snapshotFromTypeDefault } = require('./docutrackerPrintSnapshot');
+const { LEVELS, classificationOf, isProtectedDocument, canTightenClassification, projectDocumentHistory } =
+  require('./docutrackerConfidentiality');
+const { writeGovernanceAudit } = require('./docutrackerGovernanceAudit');
 
 const DYNAMIC_DEPARTMENT_ASSIGNEE_SOURCES = new Set([
   'department_reviewers',
@@ -118,7 +122,9 @@ async function recordInitialDocumentFile(
   }
 ) {
   if (!documentId || !fileName || !filePath) return;
-  if (!(await hasDocutrackerDocumentFilesTable(client))) return;
+  if (!(await hasDocutrackerDocumentFilesTable(client))) {
+    throw Object.assign(new Error('DocuTracker attachment records are unavailable.'), { code: 'UNAVAILABLE' });
+  }
   const includeKind = await hasDynamicSignatureSchema(client);
   if (includeKind) {
     await client.query(
@@ -1143,8 +1149,30 @@ function isDepartmentQueueDocument(document, reviewedDepartmentIds) {
  * Filters document rows the same way canUserPerformDocumentAction(..., 'view') would.
  * Relationship-scoped only — role-level `view` on '*' must NOT grant org-wide list access.
  */
-async function filterDocumentsViewableByUser(pool, user, rows, { includeDepartmentQueue = false } = {}) {
-  if (!rows?.length || user?.role === 'admin') return rows || [];
+async function filterDocumentsViewableByUser(pool, user, rows, options = {}) {
+  if (!rows?.length) return [];
+  const legacyRows = rows.filter((row) => user.role !== 'admin' && !isProtectedDocument(row));
+  const legacyVisible = new Map((await filterLegacyDocumentsViewableByUser(pool, user, legacyRows, options))
+    .map((row) => [row.id, row]));
+  const sharedViewRows = legacyRows.length !== rows.length ? await fetchAllPermissionRowsForAction(pool, {
+    role: user.role, userId: user.id, action: 'view',
+  }) : [];
+  const visible = await Promise.all(rows.map(async (row) => {
+    if (row.deleted_at) return null;
+    if (user.role !== 'admin' && !isProtectedDocument(row)) return legacyVisible.get(row.id);
+    const relationship = await protectedOrAdminViewRelationship(pool, user, row, sharedViewRows);
+    if (!relationship) return null;
+    return {
+      ...row,
+      viewer_is_routing_assignee: relationship === 'workflow',
+      viewer_release_access: relationship === 'release',
+    };
+  }));
+  return visible.filter(Boolean);
+}
+
+async function filterLegacyDocumentsViewableByUser(pool, user, rows, { includeDepartmentQueue = false } = {}) {
+  if (!rows.length) return [];
   const uid = user.id;
   const ids = rows.map((r) => r.id).filter(Boolean);
   const viewPermissionRows = await fetchAllPermissionRowsForAction(pool, {
@@ -2011,6 +2039,8 @@ async function authorizeStepWorkflowAction(
     ignorePhysicalReceiptGate = false,
     oicActionOverride = null,
     config = null,
+    stepContext = null,
+    exactOicOnly = false,
   }
 ) {
   const deny = (blockCode, blockMessage, extra = {}) => ({
@@ -2039,7 +2069,7 @@ async function authorizeStepWorkflowAction(
     );
   }
 
-  const ctx = await resolveCurrentWorkflowStepContext(client, { document, config });
+  const ctx = stepContext || await resolveCurrentWorkflowStepContext(client, { document, config });
   if (!ctx || !ctx.enabled) {
     return deny('blocked_by_workflow_rule', 'Current workflow step configuration is disabled or unavailable.');
   }
@@ -2090,7 +2120,7 @@ async function authorizeStepWorkflowAction(
     if (ctx.assigneeSource === 'active_mayor') {
       const mayor = await resolveActiveMayor(client, todayInHrmsTimezone()).catch(() => null);
       if (mayor?.employee_id) {
-        let mayorOic = ctx.workflowStepId
+        let mayorOic = ctx.workflowStepId && (!exactOicOnly || document.workflow_version != null)
           ? await oic.findActiveOicDesignationForStep(client, {
               alternateUserId: user.id,
               primaryUserId: mayor.employee_id,
@@ -2099,9 +2129,10 @@ async function authorizeStepWorkflowAction(
               workflowStepId: ctx.workflowStepId,
               action: requiredOicAction,
               lockForShare,
+              requirePinnedStep: exactOicOnly,
             })
           : null;
-        if (!mayorOic) {
+        if (!mayorOic && !exactOicOnly) {
           mayorOic = await oic.findActiveOicDesignationForAction(client, {
             alternateUserId: user.id,
             primaryUserIds: [mayor.employee_id],
@@ -2198,7 +2229,7 @@ async function authorizeStepWorkflowAction(
         { ...baseMeta, is_configured_backup: true }
       );
     }
-    if (ctx.workflowStepId) {
+    if (ctx.workflowStepId && (!exactOicOnly || document.workflow_version != null)) {
       const designation = await oic.findActiveOicDesignationForStep(client, {
         alternateUserId: user.id,
         primaryUserId: primaryRow.user_id,
@@ -2207,6 +2238,7 @@ async function authorizeStepWorkflowAction(
         workflowStepId: ctx.workflowStepId,
         action: requiredOicAction,
         lockForShare,
+        requirePinnedStep: exactOicOnly,
       });
       if (designation) {
         return {
@@ -2220,6 +2252,7 @@ async function authorizeStepWorkflowAction(
         };
       }
     }
+    if (exactOicOnly) return deny('not_assigned_to_step', null, baseMeta);
     const diag = await oic.diagnoseOicBlockReason(client, {
       alternateUserId: user.id,
       primaryUserId: primaryRow.user_id,
@@ -2233,7 +2266,7 @@ async function authorizeStepWorkflowAction(
   // Non-primary, non-backup user: under Migration 45 (step-scope schema active),
   // NEVER authorize — return a clear diagnostic if they hold an OIC for another step.
   // On pre-Migration-45 databases only (`!hasOicStepScopeSchema`), preserve Migration 44 fallback.
-  if (primaryRow) {
+  if (primaryRow && !exactOicOnly) {
     if (
       assigneeAllowsAction(primaryRow, action) &&
       !(await oic.hasOicStepScopeSchema(client))
@@ -2628,12 +2661,13 @@ async function isUserAssignedToAnyStep(client, { document, userId }) {
   }
 }
 
-async function isUserAssignedSignature(client, { document, userId }) {
+async function isUserAssignedSignature(client, { document, userId, unsignedOnly = false }) {
   if (!document?.id || !userId) return false;
   try {
     const result = await client.query(
       `SELECT 1 FROM docutracker_signature_fields
        WHERE document_id = $1 AND assigned_signer_id = $2::uuid
+         ${unsignedOnly ? 'AND signed_at IS NULL AND locked_at IS NULL' : ''}
        LIMIT 1`,
       [document.id, userId]
     );
@@ -2644,7 +2678,93 @@ async function isUserAssignedSignature(client, { document, userId }) {
   }
 }
 
+async function getProtectedViewRelationship(client, user, document, employeeView) {
+  if (sameEntityId(document.created_by, user.id)) return 'creator';
+  const restricted = classificationOf(document) === 'restricted';
+  const status = normalizeStatus(document.status);
+  const active = !TERMINAL_STATUSES.has(status) && !document.released_at;
+  if ((!restricted || active) &&
+      await isUserAssignedSignature(client, { document, userId: user.id, unsignedOnly: restricted })) {
+    return 'signatory';
+  }
+  if (active && document.current_step && !isDraftOrWipDocument(document, status)) {
+    const stepContext = await resolveCurrentWorkflowStepContext(client, { document });
+    if (stepContext.enabled) {
+      // Use the action authority behind the live step. Routing snapshots include backups.
+      for (const action of WORKFLOW_STEP_ACTIONS) {
+        const authority = await authorizeStepWorkflowAction(client, {
+          user, document, action, stepContext, exactOicOnly: true, ignorePhysicalReceiptGate: true,
+        });
+        if (authority.allowed) return 'workflow';
+      }
+      const primary = stepContext.primaryRow?.user_id;
+      if (primary && document.workflow_version != null && stepContext.workflowStepId &&
+          stepContext.backupRows.some((backup) => sameEntityId(backup.user_id, user.id)) &&
+          await isUserAssignedSignature(client, { document, userId: primary, unsignedOnly: true })) {
+        const { findActiveOicDesignationForStep } = require('./docutrackerOicDesignationService');
+        if (await findActiveOicDesignationForStep(client, {
+          alternateUserId: user.id,
+          primaryUserId: primary,
+          documentType: document.document_type,
+          workflowVersion: stepContext.workflowVersion,
+          workflowStepId: stepContext.workflowStepId,
+          action: 'sign_in_app',
+          requirePinnedStep: true,
+        })) return 'workflow';
+      }
+    }
+  }
+  if (!restricted) {
+    const participation = await client.query(
+      `SELECT 1 FROM docutracker_document_history h
+       WHERE h.document_id = $1 AND h.actor_id = $2
+         AND h.action IN ('approved', 'forwarded', 'rejected', 'returned')
+         AND h.oic_designation_id IS NULL
+         AND h.on_behalf_of_user_id IS NULL
+         AND NULLIF(h.metadata->>'oic_designation_id', '') IS NULL
+       LIMIT 1`,
+      [document.id, user.id],
+    );
+    if (participation.rowCount > 0) return 'former_participant';
+  }
+  // Existing releases identify a department rather than individual recipients.
+  // A named employee View grant plus current membership establishes this relationship.
+  if (employeeView === true && isReleaseTrackedDocument(document) &&
+      document.released_at && document.released_to_department_id && !document.archived_at) {
+    const departments = await listUserDepartmentIds(client, user.id);
+    if (departments.includes(String(document.released_to_department_id))) return 'release';
+  }
+  return null;
+}
+
+async function protectedOrAdminViewRelationship(client, user, document, prefetched = null) {
+  const viewRows = prefetched || await fetchPermissionRows(client, {
+    role: user.role, userId: user.id, documentType: document.document_type, action: 'view',
+  });
+  const employeeView = resolveUserSpecificPermissionFromRows(viewRows, {
+    userId: user.id, documentType: document.document_type,
+  });
+  if (employeeView === false) return null;
+  return isProtectedDocument(document)
+    ? getProtectedViewRelationship(client, user, document, employeeView)
+    : 'administrator';
+}
+
 async function canUserPerformDocumentAction(client, { user, document, action }) {
+  if (!user?.id || !document || document.deleted_at) return false;
+  if (action === 'download') {
+    if (!(await canUserPerformDocumentAction(client, { user, document, action: 'view' }))) return false;
+    const context = permissionContext(user, document.document_type);
+    const rows = await fetchPermissionRows(client, { ...context, role: user.role, action });
+    return resolvePermissionDecisionFromRows(rows, context) !== false;
+  }
+  if (action === 'view' && (isProtectedDocument(document) || user.role === 'admin')) {
+    return Boolean(await protectedOrAdminViewRelationship(client, user, document));
+  }
+  if (isProtectedDocument(document) && (action === 'edit' || action === 'delete') &&
+      !(await canUserPerformDocumentAction(client, { user, document, action: 'view' }))) {
+    return false;
+  }
   if (action === RELEASE_ACTION) return canReleaseDocument(client, { user, document });
   if (
     (action === 'edit' || action === 'delete') &&
@@ -2795,7 +2915,7 @@ async function canUserPerformDocumentAction(client, { user, document, action }) 
     return releaseAccess.releaser || releaseAccess.recipient;
   }
 
-  // Other general type-level actions: create_draft / download use permission rows.
+  // Other general type-level actions use permission rows.
   if (GENERAL_PERMISSION_ACTIONS.has(action)) {
     return canUserPerformGeneralAction(client, {
       user,
@@ -2820,6 +2940,7 @@ async function canUserPerformTypeAction(client, { user, documentType, action }) 
 
 async function getEffectivePermissionExplanation(client, { user, action, documentType, document = null }) {
   const canonicalAction = canonicalPermissionAction(action);
+  if (document && canonicalAction === 'download') documentType = document.document_type;
   const relationship = getRelationshipFlags(document, user);
   const scopeType = document ? 'document' : 'type';
   if (
@@ -2844,7 +2965,8 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
     relationship.isAdmin &&
     !WORKFLOW_STEP_ACTIONS.has(canonicalAction) &&
     canonicalAction !== RELEASE_ACTION &&
-    !PHYSICAL_CUSTODY_ACTIONS.includes(canonicalAction)
+    !PHYSICAL_CUSTODY_ACTIONS.includes(canonicalAction) &&
+    !(document && canonicalAction === 'download')
   ) {
     return {
       scope: scopeType,
@@ -2955,6 +3077,24 @@ async function getEffectivePermissionExplanation(client, { user, action, documen
     document_type: entry.row.document_type,
     granted: entry.row.granted === true,
   }));
+
+  if (document && canonicalAction === 'download') {
+    const canView = !document.deleted_at && await canUserPerformDocumentAction(client, {
+      user, document, action: 'view',
+    });
+    const explicitDecision = ranked.length ? ranked[0].row.granted === true : null;
+    return {
+      scope: scopeType,
+      action: canonicalAction,
+      document_type: documentType,
+      explicit_matches: explicitMatches,
+      explicit_decision: explicitDecision,
+      fallback_decision: canView && explicitDecision === null,
+      final_decision: canView && explicitDecision !== false,
+      relationship,
+      reason: !canView ? 'view_blocked' : explicitDecision === null ? 'fallback_rule' : 'explicit_permission',
+    };
+  }
 
   if (canonicalAction === RELEASE_ACTION && document) {
     const explicitDecision = ranked.length ? ranked[0].row.granted === true : null;
@@ -3109,11 +3249,52 @@ async function ensureDocumentViewAccess(client, document, user) {
   });
 }
 
+async function filterUnpersistedSourceRows(db, rows) {
+  if (!rows.length) return rows;
+  const canonical = (value) => String(value || '').trim().toLowerCase();
+  const key = (sourceModule, sourceTable, sourceId) =>
+    JSON.stringify([sourceModule, sourceTable, sourceId].map(canonical));
+  const result = await db.query(
+    `SELECT s.module, s.table_name, s.record_id
+     FROM unnest($1::text[], $2::text[], $3::text[]) AS s(module, table_name, record_id)
+     WHERE EXISTS (
+       SELECT 1 FROM docutracker_documents d
+       WHERE lower(btrim(d.source_module)) = s.module
+         AND (lower(btrim(d.source_table)) = s.table_name OR (
+           NULLIF(btrim(d.source_table), '') IS NULL
+           AND d.confidentiality_level IN ('confidential', 'restricted')
+         ))
+         AND lower(btrim(d.source_record_id::text)) = s.record_id AND d.deleted_at IS NULL
+     )`,
+    [
+      rows.map((row) => canonical(row.source_module)),
+      rows.map((row) => canonical(row.source_table)),
+      rows.map((row) => canonical(row.source_record_id)),
+    ],
+  );
+  const persisted = new Set(result.rows.map((row) => key(row.module, row.table_name, row.record_id)));
+  return rows.filter((row) => !persisted.has(key(row.source_module, row.source_table, row.source_record_id)));
+}
+
+async function canReadPersistedSourceCounterpart(db, user, sourceModule, sourceTable, sourceId, action = 'view') {
+  const result = await db.query(
+    `SELECT * FROM docutracker_documents
+     WHERE lower(btrim(source_module)) = $1
+       AND (lower(btrim(source_table)) = $2 OR NULLIF(btrim(source_table), '') IS NULL)
+       AND lower(btrim(source_record_id::text)) = $3
+       AND deleted_at IS NULL AND confidentiality_level IN ('confidential', 'restricted')`,
+    [sourceModule, sourceTable, sourceId].map((value) => String(value || '').trim().toLowerCase()),
+  );
+  const allowed = await Promise.all(result.rows.map((document) =>
+    canUserPerformDocumentAction(db, { user, document, action })));
+  return allowed.every(Boolean);
+}
+
 async function listDocuments(pool, user, filters = {}) {
   if (parseLimitOffset(filters).offsetVal > MAX_LIST_OFFSET) {
     throw validationError(`offset must be at most ${MAX_LIST_OFFSET}.`);
   }
-  const where = [];
+  const where = ['d.deleted_at IS NULL'];
   const params = [];
   let i = 1;
 
@@ -3144,13 +3325,7 @@ async function listDocuments(pool, user, filters = {}) {
     where.push(`d.source_table = $${i++}`);
     params.push(filters.sourceTable);
   }
-  if (filters.q) {
-    where.push(
-      `(d.title ILIKE $${i} OR d.description ILIKE $${i} OR COALESCE(d.source_title, '') ILIKE $${i} OR COALESCE(d.document_number, '') ILIKE $${i} OR COALESCE(d.official_document_number, '') ILIKE $${i} OR COALESCE(orig_dept.name, '') ILIKE $${i})`
-    );
-    params.push(`%${filters.q}%`);
-    i += 1;
-  }
+  const search = String(filters.q || '').trim().toLowerCase();
   const departmentScope = filters.scope === 'department';
   if (departmentScope) {
     const reviewed = await listReviewedDepartments(pool, user.id);
@@ -3164,22 +3339,20 @@ async function listDocuments(pool, user, filters = {}) {
     const visibility = await buildNativeVisibilityPredicate(pool, user, i, {
       includeDepartmentQueue: departmentScope,
     });
-    where.push(visibility.sql);
+    where.push(`(${visibility.sql} OR d.confidentiality_level IN ('confidential', 'restricted'))`);
     params.push(...visibility.params);
     i += visibility.params.length;
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const { limitVal, offsetVal } = parseLimitOffset(filters);
-  // The default list merges source-backed rows and pages the merged result,
-  // so native rows are fetched from the top through the end of the page.
-  params.push(
-    departmentScope ? limitVal : offsetVal + limitVal,
-    departmentScope ? offsetVal : 0
-  );
-
-  const result = await pool.query(
-    `SELECT d.*,
+  // Scan ordered candidates in bounded batches. Only authorized rows consume page slots.
+  const pageEnd = offsetVal + limitVal;
+  const batchSize = Math.max(50, limitVal);
+  const baseRows = [];
+  for (let candidateOffset = 0; baseRows.length < pageEnd; candidateOffset += batchSize) {
+    const result = await pool.query(
+      `SELECT d.*,
             creator.full_name AS creator_name,
             holder.full_name AS assignee_name,
             orig_dept.name AS originating_department_name,
@@ -3198,19 +3371,23 @@ async function listDocuments(pool, user, filters = {}) {
      ${whereSql}
      ORDER BY d.created_at DESC, d.id DESC
      LIMIT $${i} OFFSET $${i + 1}`,
-    params
-  );
-  let baseRows = result.rows;
-  if (user.role !== 'admin') {
-    baseRows = await filterDocumentsViewableByUser(pool, user, result.rows, {
+      [...params, batchSize, candidateOffset],
+    );
+    const visible = await filterDocumentsViewableByUser(pool, user, result.rows, {
       includeDepartmentQueue: departmentScope,
     });
+    baseRows.push(...visible.filter((row) => !search || [
+      row.title, row.description, row.source_title, row.document_number,
+      row.official_document_number, row.originating_department_name,
+    ].some((value) => matchesTextFilter(value, search))));
+    if (result.rows.length < batchSize) break;
   }
 
   if (departmentScope) {
     return {
       documents: baseRows
         .filter((row) => !isDraftOrWipDocument(row))
+        .slice(offsetVal, pageEnd)
         .map(mapDocumentRow),
       source_warnings: [],
     };
@@ -3218,21 +3395,13 @@ async function listDocuments(pool, user, filters = {}) {
 
   const baseMapped = baseRows.map(mapDocumentRow);
   const { rows: sourceMapped, sourceWarnings } = await listSourceBackedDocuments(pool, user, filters);
-  const sourceKeySet = new Set(
-    baseMapped
-      .filter((row) => row.source_module && row.source_table && row.source_record_id)
-      .map((row) => `${row.source_module}:${row.source_table}:${row.source_record_id}`)
-  );
-
   const merged = [
     ...baseMapped,
-    ...sourceMapped.filter(
-      (row) => !sourceKeySet.has(`${row.source_module}:${row.source_table}:${row.source_record_id}`)
-    ),
+    ...await filterUnpersistedSourceRows(pool, sourceMapped),
   ].sort((a, b) => {
     const aTime = new Date(a.created_at || 0).getTime();
     const bTime = new Date(b.created_at || 0).getTime();
-    return bTime - aTime;
+    return bTime - aTime || String(b.id).localeCompare(String(a.id));
   });
 
   return {
@@ -3274,7 +3443,7 @@ async function getDocumentBundle(pool, id, user) {
   return {
     document: mapDocumentRow(docRow),
     routing: routingResult.rows,
-    history: historyResult.rows,
+    history: historyResult.rows.map(projectDocumentHistory),
   };
 }
 
@@ -3380,7 +3549,10 @@ async function insertNotification(client, payload) {
   await client.query(
     `INSERT INTO docutracker_notifications
      (document_id, user_id, type, event_key, title, body)
-     VALUES ($1, $2, $3, $4, $5, $6)
+     SELECT d.id, $2::uuid, $3::text, $4::text,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'Document update' ELSE $5 END,
+            CASE WHEN d.confidentiality_level IN ('confidential', 'restricted') THEN 'A document requires your authorized attention.' ELSE $6 END
+     FROM docutracker_documents d WHERE d.id = $1
      ON CONFLICT (document_id, user_id, type, event_key)
      WHERE event_key IS NOT NULL
      DO NOTHING`,
@@ -3453,8 +3625,8 @@ async function deleteOwnDraft(pool, user, documentId) {
       [documentId],
     );
     const document = locked.rows[0];
-    if (!document) throw notFoundError('Document not found');
-    if (!isNativeDocuTrackerDocument(document)) {
+    if (!document || document.deleted_at) throw notFoundError('Document not found');
+    if (!isNativeDocuTrackerDocument(document) || document.registration_mode === 'external') {
       throw validationError('Only a DocuTracker draft can be deleted here');
     }
     if (!isDraftOrWipDocument(document)) {
@@ -3468,25 +3640,16 @@ async function deleteOwnDraft(pool, user, documentId) {
     if (!allowed) {
       throw forbiddenError('You can only delete your own unsubmitted draft');
     }
-    const filePaths = [];
-    if (document.file_path) filePaths.push(document.file_path);
-    try {
-      const files = await client.query(
-        `SELECT file_path FROM docutracker_document_files WHERE document_id = $1::uuid`,
-        [documentId],
-      );
-      for (const row of files.rows) {
-        if (row.file_path) filePaths.push(row.file_path);
-      }
-    } catch (error) {
-      if (error?.code !== '42P01') throw error;
-    }
+    const file = await loadCurrentAttachment(client, document);
+    const canRemoveFile = file && !(await hasOtherFileReferences(client, file.file_path, {
+      documentId, fileId: file.id,
+    }));
     await client.query(
       `DELETE FROM docutracker_documents WHERE id = $1::uuid`,
       [documentId],
     );
     await client.query('COMMIT');
-    return filePaths;
+    return canRemoveFile ? { relPath: file.file_path, size: file.file_size, checksum: file.checksum } : null;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -3630,6 +3793,7 @@ function validateExternalRegistrationInput(input) {
 
   return {
     document_type: documentType,
+    confidentiality_level: validateClassification(b.confidentiality_level),
     title,
     description,
     official_document_number: officialDocumentNumber,
@@ -3738,20 +3902,14 @@ async function checkDuplicateOfficialNumber(
     `SELECT d.*
      FROM docutracker_documents d
      WHERE ${where.join(' AND ')}
-     ORDER BY d.created_at DESC
-     LIMIT 25`,
+     ORDER BY d.created_at DESC, d.id DESC`,
     params
   );
   const totalCount = res.rowCount || 0;
   if (totalCount === 0) {
     return { has_matches: false, match_count: 0, visible_matches: [] };
   }
-  let viewable = res.rows;
-  if (user.role !== 'admin') {
-    viewable = await filterDocumentsViewableByUser(pool, user, res.rows, {
-      includeDepartmentQueue: false,
-    });
-  }
+  const viewable = await filterDocumentsViewableByUser(pool, user, res.rows);
   return {
     has_matches: viewable.length > 0,
     match_count: viewable.length,
@@ -3776,6 +3934,38 @@ function normalizeDateString(value) {
   return s ? s.slice(0, 10) : null;
 }
 
+function validateClassification(value) {
+  if (value === undefined) return 'internal';
+  if (!LEVELS.includes(value)) {
+    throw validationError('confidentiality_level must be public, internal, confidential, or restricted');
+  }
+  return value;
+}
+
+function operationalDocumentMetadata(document) {
+  return {
+    id: document.id,
+    document_number: document.document_number ?? null,
+    status: normalizeStatus(document.status),
+    deadline_time: document.deadline_time ?? null,
+    originating_department_name: document.originating_department_name ?? null,
+    needs_admin_intervention: document.needs_admin_intervention === true,
+    content_redacted: true,
+  };
+}
+
+function needsAdministrativeOversight(document) {
+  return RECOVERABLE_WORKFLOW_STATUSES.has(normalizeStatus(document.status)) &&
+    (document.needs_admin_intervention === true ||
+      ['overdue', 'escalated'].includes(normalizeStatus(document.status)) ||
+      Boolean(document.deadline_time && new Date(document.deadline_time).getTime() < Date.now()));
+}
+
+async function documentMutationResponse(client, user, document) {
+  if (await ensureDocumentViewAccess(client, document, user)) return mapDocumentRow(document);
+  return operationalDocumentMetadata(document);
+}
+
 function externalRegistrationMatches(existingRow, normalizedInput) {
   const existingOfficial = String(existingRow.official_document_number || '').trim().toLowerCase();
   const nextOfficial = String(normalizedInput.official_document_number || '').trim().toLowerCase();
@@ -3798,6 +3988,7 @@ function externalRegistrationMatches(existingRow, normalizedInput) {
     : existingChecksum === nextChecksum;
   return (
     String(existingRow.document_type || '') === normalizedInput.document_type &&
+    classificationOf(existingRow) === normalizedInput.confidentiality_level &&
     String(existingRow.title || '').trim() === normalizedInput.title &&
     existingDesc === nextDesc &&
     String(existingRow.document_format || '') === normalizedInput.document_format &&
@@ -3842,6 +4033,9 @@ async function registerExternalDocument(pool, user, input) {
         normalized.idempotency_key
       );
       if (existingRow) {
+        if (!(await ensureDocumentViewAccess(client, existingRow, user))) {
+          throw forbiddenError('You do not have access to this document');
+        }
         if (!externalRegistrationMatches(existingRow, normalized)) {
           throw conflictError(
             'This registration request key was already used with different document details'
@@ -3897,7 +4091,7 @@ async function registerExternalDocument(pool, user, input) {
         original_document_date, physical_page_count, physical_condition,
         physical_condition_notes, supporting_attachments_summary,
         registration_acknowledged_at, registration_acknowledged_by,
-        registration_idempotency_key, last_confirmed_physical_custodian_id)
+        registration_idempotency_key, last_confirmed_physical_custodian_id, confidentiality_level)
        VALUES (NULL, $1, $2, $3,
                $4, $5, $6, $7,
                NULL, NULL,
@@ -3907,7 +4101,7 @@ async function registerExternalDocument(pool, user, input) {
                $13, $14, $15,
                $16, $17,
                NOW(), $6,
-               $18, $19::uuid)
+                $18, $19::uuid, $20)
        RETURNING *`,
       [
         normalized.document_type,
@@ -3929,6 +4123,7 @@ async function registerExternalDocument(pool, user, input) {
         normalized.supporting_attachments_summary,
         normalized.idempotency_key,
         initialCustodianId,
+        normalized.confidentiality_level,
       ]
     );
 
@@ -3980,8 +4175,9 @@ async function registerExternalDocument(pool, user, input) {
       });
     }
 
+    const response = await documentMutationResponse(client, user, doc);
     await client.query('COMMIT');
-    return { document: mapDocumentRow(doc), idempotent_replay: false };
+    return { document: response, idempotent_replay: false };
   } catch (error) {
     await client.query('ROLLBACK');
     if (
@@ -3994,8 +4190,13 @@ async function registerExternalDocument(pool, user, input) {
         user.id,
         normalized.idempotency_key
       );
-      if (winner && externalRegistrationMatches(winner, normalized)) {
-        return { document: mapDocumentRow(winner), idempotent_replay: true };
+      if (winner) {
+        if (!(await ensureDocumentViewAccess(client, winner, user))) {
+          throw forbiddenError('You do not have access to this document');
+        }
+        if (externalRegistrationMatches(winner, normalized)) {
+          return { document: mapDocumentRow(winner), idempotent_replay: true };
+        }
       }
       throw conflictError(
         'This registration request key was already used with different document details'
@@ -4008,6 +4209,10 @@ async function registerExternalDocument(pool, user, input) {
 }
 
 async function createDocument(pool, user, input) {
+  const classification = validateClassification(input.confidentiality_level);
+  if (input.file_path != null || input.file_name != null) {
+    throw validationError('Upload an attachment after creating the draft.');
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -4074,16 +4279,16 @@ async function createDocument(pool, user, input) {
       `INSERT INTO docutracker_documents
        (document_number, document_type, title, description,
         source_module, source_table, source_record_id, source_title,
-        file_path, file_name, created_by, originating_department_id,
+        created_by, originating_department_id,
         current_holder_id, current_step,
         status, sent_time, deadline_time, workflow_version,
-        print_form_selection, print_template_version_id)
+        print_form_selection, print_template_version_id, confidentiality_level)
        VALUES ($1, $2, $3, $4,
                $5, $6, $7, $8,
-               $9, $10, $11, $12,
+               $9, $10,
                NULL, NULL,
-               $13, NULL, NULL, $14,
-               $15, $16)
+               $11, NULL, NULL, $12,
+                $13, $14, $15)
        RETURNING *`,
       [
         input.document_number || null,
@@ -4094,25 +4299,17 @@ async function createDocument(pool, user, input) {
         input.source_table || null,
         input.source_record_id || null,
         input.source_title || null,
-        input.file_path || null,
-        input.file_name || null,
         user.id,
         originatingDepartmentId,
         initialStatus,
         workflowVersion,
         printSnapshot.print_form_selection,
         printSnapshot.print_template_version_id,
+        classification,
       ]
     );
 
     const doc = docRes.rows[0];
-
-    await recordInitialDocumentFile(client, {
-      documentId: doc.id,
-      fileName: input.file_name || null,
-      filePath: input.file_path || null,
-      uploadedBy: user.id,
-    });
 
     await insertHistory(client, {
       document_id: doc.id,
@@ -4123,8 +4320,9 @@ async function createDocument(pool, user, input) {
       remarks: input.description || null,
     });
 
+    const response = await documentMutationResponse(client, user, doc);
     await client.query('COMMIT');
-    return mapDocumentRow(doc);
+    return response;
   } catch (error) {
     await client.query('ROLLBACK');
     if (error?.code === '23505' && String(error?.constraint || '').includes('document_number')) {
@@ -4845,9 +5043,11 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
         : [nextHolder];
       nextStepAssignees = resolvedAssignees;
 
-      if (isSpecificUsersNext && nextStepCfg && (doc.workflow_version || config?.version)) {
-        try {
-          const oicNextRes = await client.query(
+      // A caught SQL error still aborts a PostgreSQL transaction. Check the
+      // optional step-scope schema before using it on older installations.
+      if (isSpecificUsersNext && nextStepCfg && (doc.workflow_version || config?.version) &&
+          await require('./docutrackerOicDesignationService').hasOicStepScopeSchema(client)) {
+        const oicNextRes = await client.query(
             `SELECT DISTINCT d.alternate_user_id::text AS user_id
              FROM docutracker_oic_designations d
              JOIN docutracker_oic_designation_scopes s ON s.designation_id = d.id
@@ -4862,11 +5062,8 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
                AND d.effective_start_at <= now()
                AND d.effective_end_at > now()`,
             [doc.document_type, doc.workflow_version || config?.version, nextStep]
-          );
-          nextStepActiveOicIds = (oicNextRes.rows || []).map((r) => r.user_id).filter(Boolean);
-        } catch (_) {
-          nextStepActiveOicIds = [];
-        }
+        );
+        nextStepActiveOicIds = (oicNextRes.rows || []).map((r) => r.user_id).filter(Boolean);
       }
 
       const routingSnapshotAssignees = isSpecificUsersNext
@@ -5102,8 +5299,11 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
     }
 
 
+    const response = isProtectedDocument(updated)
+      ? await documentMutationResponse(client, user, updated)
+      : mapDocumentRow(updated);
     if (!joined) await client.query('COMMIT');
-    return mapDocumentRow(updated);
+    return response;
   } catch (error) {
     if (joined) throw error;
     await client.query('ROLLBACK');
@@ -5156,6 +5356,32 @@ async function updateDocumentMetadata(pool, user, documentId, payload = {}) {
     const values = [];
     let i = 1;
 
+    if (payload.confidentiality_level !== undefined) {
+      const next = validateClassification(payload.confidentiality_level);
+      const previous = classificationOf(doc);
+      if (next !== previous) {
+        if (!(await canEditClassification(client, user, doc))) {
+          throw forbiddenError('Classification can only be tightened by the creator before first submission');
+        }
+        if (LEVELS.indexOf(next) <= LEVELS.indexOf(previous)) {
+          throw validationError('Classification cannot be downgraded');
+        }
+        const reason = normalizeOptionalText(payload.classification_reason, 300, 'Classification reason');
+        if (!reason) throw validationError('A classification change reason is required');
+        updates.push(`confidentiality_level = $${i++}`);
+        values.push(next);
+        await writeGovernanceAudit(client, {
+          actorId: user.id,
+          eventType: 'document_classification_changed',
+          entityType: 'document',
+          entityId: documentId,
+          documentType: doc.document_type,
+          beforeState: { confidentiality_level: previous },
+          afterState: { confidentiality_level: next },
+          reason,
+        });
+      }
+    }
     for (const field of allowedFields) {
       if (payload[field] !== undefined) {
         updates.push(`${field} = $${i++}`);
@@ -5187,8 +5413,9 @@ async function updateDocumentMetadata(pool, user, documentId, payload = {}) {
       remarks: payload.remarks || null,
     });
 
+    const response = await documentMutationResponse(client, user, updated);
     await client.query('COMMIT');
-    return mapDocumentRow(updated);
+    return response;
   } catch (error) {
     await client.query('ROLLBACK');
     throw wrapDatabaseError(error, 'Unable to update document due to a database error');
@@ -5199,6 +5426,17 @@ async function updateDocumentMetadata(pool, user, documentId, payload = {}) {
 
 const NO_REPLACEMENT_REVIEWER_MESSAGE =
   'No eligible replacement reviewer is configured for this step.';
+
+async function canEditClassification(client, user, document) {
+  if (!canTightenClassification(document, user) ||
+      !(await canUserPerformDocumentAction(client, { user, document, action: 'edit' }))) return false;
+  const priorSubmission = await client.query(
+    `SELECT 1 FROM docutracker_document_history
+     WHERE document_id = $1 AND action = 'submitted' LIMIT 1`,
+    [document.id],
+  );
+  return priorSubmission.rowCount === 0;
+}
 
 /**
  * Read-only eligible replacements for the document's current step.
@@ -5220,6 +5458,8 @@ async function listRecoveryCandidates(pool, user, documentId) {
       throw notFoundError('Document not found');
     }
     const doc = docRes.rows[0];
+    if (doc.deleted_at || (isProtectedDocument(doc) && !needsAdministrativeOversight(doc) &&
+        !(await ensureDocumentViewAccess(client, doc, user)))) throw notFoundError('Document not found');
     const status = normalizeStatus(doc.status);
     if (!RECOVERABLE_WORKFLOW_STATUSES.has(status)) {
       throw validationError('Only an active workflow document can be reassigned');
@@ -5336,6 +5576,8 @@ async function recoverDocumentAssignment(pool, user, documentId, payload = {}) {
     }
 
     const doc = docRes.rows[0];
+    if (doc.deleted_at || (isProtectedDocument(doc) && !needsAdministrativeOversight(doc) &&
+        !(await ensureDocumentViewAccess(client, doc, user)))) throw notFoundError('Document not found');
     const status = normalizeStatus(doc.status);
     if (!RECOVERABLE_WORKFLOW_STATUSES.has(status)) {
       throw validationError('Only an active workflow document can be reassigned');
@@ -5470,8 +5712,9 @@ async function recoverDocumentAssignment(pool, user, documentId, payload = {}) {
       body: `${doc.title || 'A document'} requires your review.`,
     });
 
+    const response = await documentMutationResponse(client, user, updated);
     await client.query('COMMIT');
-    return mapDocumentRow(updated);
+    return response;
   } catch (error) {
     await client.query('ROLLBACK');
     throw wrapDatabaseError(error, 'Unable to recover document assignment due to a database error');
@@ -5545,6 +5788,9 @@ module.exports = {
   hasUserSignedDocument,
   canUserPerformTypeAction,
   filterDocumentsViewableByUser,
+  canReadPersistedSourceCounterpart,
+  canEditClassification,
+  operationalDocumentMetadata,
   listReviewedDepartments,
   getEffectivePermissionExplanation,
   parseSteps,

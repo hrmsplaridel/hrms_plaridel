@@ -99,9 +99,13 @@ class _DocuTrackerDocumentAttachmentPanelState
       if (!mounted) return;
       setState(() => _busy = false);
       if (bytes == null || bytes.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('No attachment found.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The attachment is missing or could not be verified.',
+            ),
+          ),
+        );
         return;
       }
       await openDocuTrackerAttachmentBytes(bytes, _displayName);
