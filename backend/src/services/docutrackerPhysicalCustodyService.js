@@ -771,7 +771,6 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
     if (!(await userMayReceive(client, user, handoff))) {
       throw fail(403, 'You are not authorized to receive this physical document.');
     }
-    const mayRead = await mayReadHandoffDocument(client, user, handoff);
     const fingerprint = receiveRequestFingerprint(parsed);
     if (parsed.idempotencyKey) {
       const prior = await client.query(
@@ -782,6 +781,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       );
       if (prior.rowCount) {
         const stored = replayStoredAction(prior.rows[0].response_payload, fingerprint);
+        const mayRead = parsed.alsoApprove && await mayReadHandoffDocument(client, user, handoff);
         await client.query('COMMIT');
         return mayRead ? stored : receiptOnlyHandoff({ ...handoff, status: stored.status }, {
           already_received: stored.already_received === true, also_approved: stored.also_approved === true,
@@ -804,8 +804,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       throw fail(409, 'Physical receipt was already confirmed. Final approval stays a separate workflow action.');
     }
     if (handoff.status === 'received' && sameEntityId(handoff.received_by, user.id)) {
-      const project = mayRead ? receivingHandoff : receiptOnlyHandoff;
-      const existing = project(handoff, { already_received: true });
+      const existing = receiptOnlyHandoff(handoff, { already_received: true });
       await client.query('COMMIT');
       return existing;
     }
@@ -851,7 +850,6 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       throw fail(409, 'This document workflow version changed. Refresh and try again.');
     }
     if (parsed.alsoApprove) {
-      if (!mayRead) throw fail(403, 'You can receive this document, but cannot access it for approval.');
       const workflow = require('./docutrackerWorkflowService');
       const approval = await workflow.describePhysicalApproval(client, user, {
         id: documentId,
@@ -870,6 +868,9 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       }
       if (!approval.can_approve) {
         throw fail(403, 'You can receive this document, but you are not authorized to approve this workflow step.');
+      }
+      if (!(await mayReadHandoffDocument(client, user, handoff))) {
+        throw fail(403, 'You can receive this document, but cannot access it for approval.');
       }
     }
     const updated = await client.query(
@@ -919,7 +920,7 @@ async function confirmPhysicalReceipt(db, user, documentId, handoffId, body) {
       body: `${handoff.document_number || 'Document'} was received.`,
       eventKey: `physical_receipt_confirmed:${handoffId}`,
     });
-    const project = mayRead ? receivingHandoff : receiptOnlyHandoff;
+    const project = parsed.alsoApprove ? receivingHandoff : receiptOnlyHandoff;
     let payload = project(
       { ...handoff, ...updated.rows[0], status: 'received' },
       { already_received: false, also_approved: false },
@@ -1157,8 +1158,7 @@ async function decideException(db, user, exceptionId, body) {
       body: 'The supervisor recorded a decision. Receipt still requires physical confirmation.',
       eventKey: `physical_exception_decided:${exceptionId}`,
     });
-    const result = await mayReadHandoffDocument(client, user, row)
-      ? updated.rows[0] : visibleException(updated.rows[0]);
+    const result = visibleException(updated.rows[0]);
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -1274,8 +1274,7 @@ async function confirmRestrictedSender(db, user, handoffId) {
       eventType: 'sender_confirmed',
       actorId: user.id,
     });
-    const result = await mayReadHandoffDocument(client, user, handoff)
-      ? updated.rows[0] : visibleException(updated.rows[0]);
+    const result = visibleException(updated.rows[0]);
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -1308,7 +1307,7 @@ async function reportIncident(db, user, handoffId, body) {
     const stored = await readStoredAction(client, handoffId, user.id, idempotencyKey);
     if (stored) {
       const replay = replayStoredAction(stored, fingerprint);
-      if (replay.exception && !(await mayReadHandoffDocument(client, user, handoff))) {
+      if (replay.exception) {
         replay.exception = visibleException(replay.exception);
       }
       await client.query('COMMIT');
@@ -1365,8 +1364,7 @@ async function reportIncident(db, user, handoffId, body) {
       eventKey: `${noticeType}:${inserted.rows[0].id}`,
     });
     const payload = {
-      exception: await mayReadHandoffDocument(client, user, handoff)
-        ? inserted.rows[0] : visibleException(inserted.rows[0]),
+      exception: visibleException(inserted.rows[0]),
       handoff_status: status,
       received: false,
     };

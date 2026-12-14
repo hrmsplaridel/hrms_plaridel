@@ -230,9 +230,10 @@ test('physical recovery concurrency runs only on a disposable database', { skip:
   const url = assertDisposableUrl();
   const admin = new Client({ connectionString: url.toString() });
   await admin.connect();
-  await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   const identity = await admin.query('SELECT current_database() AS name');
   assert.match(identity.rows[0].name, /^hrms_docutracker_recovery_[a-f0-9]{16}$/);
+  assert.notEqual(identity.rows[0].name, 'hrms_plaridel');
+  await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   const pool = new Pool({
     connectionString: url.toString(),
     max: 4,
@@ -787,18 +788,20 @@ test('physical recovery concurrency runs only on a disposable database', { skip:
     );
     const receiverA = { id: USER, role: 'employee' };
     const receiverB = { id: secondReceiver, role: 'employee' };
-    const competing = await Promise.allSettled([
-      custody.confirmPhysicalReceipt(pool, receiverA, raceDoc, raceHandoff, {
+    const receiverARequest = {
         confirmedOriginalInHand: true,
         method: 'qr',
         idempotencyKey: 'two-receiver-a',
-      }),
-      custody.confirmPhysicalReceipt(pool, receiverB, raceDoc, raceHandoff, {
+    };
+    const receiverBRequest = {
         confirmedOriginalInHand: true,
         method: 'manual',
         reason: 'qr_missing',
         idempotencyKey: 'two-receiver-b',
-      }),
+    };
+    const competing = await Promise.allSettled([
+      custody.confirmPhysicalReceipt(pool, receiverA, raceDoc, raceHandoff, receiverARequest),
+      custody.confirmPhysicalReceipt(pool, receiverB, raceDoc, raceHandoff, receiverBRequest),
     ]);
     const won = competing.filter((item) => item.status === 'fulfilled');
     const lost = competing.filter((item) => item.status === 'rejected');
@@ -849,11 +852,7 @@ test('physical recovery concurrency runs only on a disposable database', { skip:
       { id: winnerId, role: 'employee' },
       raceDoc,
       raceHandoff,
-      {
-        confirmedOriginalInHand: true,
-        method: 'qr',
-        idempotencyKey: winnerId === USER ? 'two-receiver-a' : 'two-receiver-b',
-      },
+      winnerId === USER ? receiverARequest : receiverBRequest,
     );
     assert.equal(winnerRetry.already_received, false);
     assert.equal(Object.hasOwn(winnerRetry, 'received_by'), false);

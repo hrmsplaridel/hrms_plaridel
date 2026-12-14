@@ -447,6 +447,9 @@ function recoveryDb(handoff, { role = 'supervisor', departmentId = DEPT_ID, stor
       if (sql.includes('UPDATE docutracker_physical_handoffs')) return { rows: [{ status: params[1] || 'cancelled', id: HANDOFF_ID }], rowCount: 1 };
       if (sql.includes('INSERT INTO docutracker_physical_handoffs')) return { rows: [{ id: NEW_HANDOFF }], rowCount: 1 };
       if (sql.includes('INSERT INTO docutracker_receiving_exceptions')) return { rows: [{ id: EXC_ID }], rowCount: 1 };
+      if (sql.includes('UPDATE docutracker_receiving_exceptions') && sql.includes('RETURNING *')) {
+        return { rows: [{ id: EXC_ID, handoff_id: HANDOFF_ID, status: params[1] }], rowCount: 1 };
+      }
       if (sql.includes('FROM docutracker_documents WHERE id') && sql.includes('created_by')) {
         return { rows: [{ id: REPLACEMENT, created_by: USER_ID, current_holder_id: null }], rowCount: 1 };
       }

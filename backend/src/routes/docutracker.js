@@ -18,6 +18,7 @@ const {
   listDocuments,
   listReviewedDepartments,
   canUserPerformDocumentAction,
+  createDocumentViewBatch,
   canReadPersistedSourceCounterpart,
   canEditClassification,
   operationalDocumentMetadata,
@@ -1486,10 +1487,10 @@ router.get('/documents-overdue', protect, requireAdmin, async (req, res) => {
        ORDER BY d.deadline_time ASC`,
       [ACTIVE_WORKFLOW_STATUSES_FOR_OVERDUE]
     );
+    const relationships = await createDocumentViewBatch(pool, req.user)(result.rows);
     res.set('Cache-Control', 'no-store');
-    res.json(await Promise.all(result.rows.map(async (document) =>
-      await canUserPerformDocumentAction(pool, { user: req.user, document, action: 'view' })
-        ? mapDocumentRow(document) : operationalDocumentMetadata(document))));
+    res.json(result.rows.map((document) => relationships.get(document.id)
+      ? mapDocumentRow(document) : operationalDocumentMetadata(document)));
   } catch (err) {
     console.error('[docutracker GET /documents-overdue]', err);
     res.status(500).json({ error: 'Failed to list overdue documents' });
@@ -1512,11 +1513,19 @@ router.get('/document-operations', protect, async (req, res) => {
       [req.user.role === 'admin', ACTIVE_WORKFLOW_STATUSES_FOR_OVERDUE],
     );
     const items = [];
+    const relationships = await createDocumentViewBatch(pool, req.user)(result.rows);
+    const releaseByType = new Map();
     for (const document of result.rows) {
-      const canRelease = await canReleaseDocument(pool, { user: req.user, document });
+      if (relationships.get(document.id)) continue;
+      let canRelease = false;
+      if (document.status === 'approved') {
+        if (!releaseByType.has(document.document_type)) {
+          releaseByType.set(document.document_type, canReleaseDocument(pool, { user: req.user, document }));
+        }
+        canRelease = await releaseByType.get(document.document_type);
+      }
       const canRecover = req.user.role === 'admin' && document.status !== 'approved';
       if (!canRelease && !canRecover) continue;
-      if (await canUserPerformDocumentAction(pool, { user: req.user, document, action: 'view' })) continue;
       items.push({ ...operationalDocumentMetadata(document), viewer_can_release: canRelease, can_recover: canRecover });
       if (items.length === 50) break;
     }
@@ -1748,6 +1757,7 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
     const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const rows = [];
     const batchSize = Math.max(limit, 50);
+    const viewBatch = createDocumentViewBatch(pool, req.user);
     let matchingCount = 0;
     for (let candidateOffset = 0; rows.length < limit; candidateOffset += batchSize) {
       const result = await pool.query(
@@ -1784,12 +1794,13 @@ router.get('/governance-audit', protect, requireAdmin, async (req, res) => {
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, batchSize, candidateOffset],
       );
+      const relationships = await viewBatch(result.rows.map((row) => row.access_document));
       for (const entry of result.rows) {
         const { effective_before_state, access_document, ...row } = entry;
         row.before_state = effective_before_state ?? row.before_state;
         if (row.entity_type === 'oic_designation' || (row.entity_type === 'document' && (
           !access_document ||
-          !(await canUserPerformDocumentAction(pool, { user: req.user, document: access_document, action: 'view' }))
+          !relationships.get(access_document.id)
         ))) {
           row.reason = null;
           row.before_state = null;

@@ -267,7 +267,8 @@ async function bootstrapPreMigration43(client, expectedName) {
       position_title_snapshot TEXT,
       department_name_snapshot TEXT,
       effective_from DATE NOT NULL DEFAULT DATE '2020-01-01',
-      effective_to DATE
+      effective_to DATE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE TABLE signature_integrity_receipts (
       subject_key TEXT PRIMARY KEY,

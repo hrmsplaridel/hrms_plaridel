@@ -217,10 +217,10 @@ test('physical custody authorization runs on disposable PostgreSQL', { skip: !DA
   const url = assertDisposableUrl();
   const admin = new Client({ connectionString: url.toString() });
   await admin.connect();
-  await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   const identity = await admin.query('SELECT current_database() AS name');
   assert.match(identity.rows[0].name, /^hrms_docutracker_recovery_[a-f0-9]{16}$/);
   assert.notEqual(identity.rows[0].name, 'hrms_plaridel');
+  await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
   const pool = new Pool({
     connectionString: url.toString(),
     max: 4,
@@ -371,7 +371,8 @@ test('physical custody authorization runs on disposable PostgreSQL', { skip: !DA
     );
     const visible = await custody.lookupHandoff(pool, receiver, { token });
     assert.equal(visible.document_number, 'DOC-SYNTH-000001');
-    assert.equal(visible.document_title, 'Restricted original');
+    assert.equal(Object.hasOwn(visible, 'document_title'), false);
+    assert.equal(visible.content_redacted, true);
     assert.equal(Object.hasOwn(visible, 'sending_user_id'), false);
     assert.equal(Object.hasOwn(visible, 'confidentiality_level'), false);
     await admin.query('UPDATE docutracker_document_qr_tokens SET revoked_at = now() WHERE handoff_id = $1', [HANDOFF]);

@@ -1,4 +1,4 @@
-const { canUserPerformDocumentAction } = require('./docutrackerWorkflowService');
+const { canUserPerformDocumentAction, createDocumentViewBatch } = require('./docutrackerWorkflowService');
 const { isProtectedDocument } = require('./docutrackerConfidentiality');
 const { pendingReceiptForNotification } = require('./docutrackerPhysicalCustodyService');
 const { canVerifySignatureEnrollment } = require('./docutrackerSignatureEnrollmentService');
@@ -68,11 +68,14 @@ async function projectNotice(db, user, notice, decideDocument) {
 async function listVisibleNotifications(db, user, { limit = 50, onlyUnread = false, id = null } = {}) {
   const visible = [];
   const decisions = new Map();
-  const decideDocument = (document, physicalEvent) => {
+  const batch = createDocumentViewBatch(db, user);
+  const decideDocument = (relationships) => (document, physicalEvent) => {
     const key = `${document.id}:${physicalEvent}`;
     if (!decisions.has(key)) {
       decisions.set(key, (async () => {
-        if (await canUserPerformDocumentAction(db, { user, document, action: 'view' })) return 'document';
+        const mayView = relationships.has(document.id) ? Boolean(relationships.get(document.id))
+          : await canUserPerformDocumentAction(db, { user, document, action: 'view' });
+        if (mayView) return 'document';
         if (physicalEvent && await pendingReceiptForNotification(db, user, document.id)) return 'receipt';
         if (user.role === 'admin' && document.needs_admin_intervention) return 'oversight';
         return null;
@@ -91,7 +94,10 @@ async function listVisibleNotifications(db, user, { limit = 50, onlyUnread = fal
        ORDER BY n.created_at DESC, n.id DESC LIMIT $4 OFFSET $5`,
       [user.id, id, onlyUnread, batchSize, offset],
     );
-    const page = await Promise.all(result.rows.map((notice) => projectNotice(db, user, notice, decideDocument)));
+    const documents = new Map(result.rows.filter((notice) => notice.access_document)
+      .map((notice) => [notice.document_id, notice.access_document]));
+    const projection = decideDocument(await batch([...documents.values()]));
+    const page = await Promise.all(result.rows.map((notice) => projectNotice(db, user, notice, projection)));
     visible.push(...page.filter(Boolean));
     if (result.rows.length < batchSize) break;
   }

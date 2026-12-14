@@ -9,12 +9,17 @@ const signing = require('../../src/services/signatureAuthorization');
 
 const password = randomBytes(20).toString('hex');
 
-async function prepareDisposableSigning(client) {
+async function prepareDisposableSigning(client, { baselineInstalled = false } = {}) {
   const identity = (await client.query('SELECT current_database() AS name')).rows[0].name;
-  assert.match(identity, /^hrms_docutracker_(?:dynsig|external|extreg|recovery)_[a-f0-9]{16}$/);
+  assert.match(identity, /^hrms_docutracker_(?:dynsig|external|extreg|recovery|phaseb)_[a-f0-9]{16}$/);
   process.env.SIGNATURE_SECURITY_KEYS = JSON.stringify({
     active: 'fixture', keys: { fixture: randomBytes(32).toString('base64') },
   });
+  if (baselineInstalled) {
+    assert.match(identity, /^hrms_docutracker_phaseb_[a-f0-9]{16}$/);
+    await client.query('UPDATE users SET password_hash=$1', [await bcrypt.hash(password, 4)]);
+    return;
+  }
   await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_version INTEGER DEFAULT 0,
     ADD COLUMN IF NOT EXISTS password_hash TEXT`);
   await client.query('UPDATE users SET password_hash=$1', [await bcrypt.hash(password, 4)]);

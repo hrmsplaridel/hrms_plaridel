@@ -50,6 +50,11 @@ function workflowServiceMock(overrides = {}) {
     hasPermission: async () => null,
     canUserPerformTypeAction: async () => false,
     canUserPerformDocumentAction: async () => true,
+    createDocumentViewBatch: (db, user) => async (rows) => new Map(await Promise.all(
+      rows.filter(Boolean).map(async (document) => [
+        document.id, await (overrides.canUserPerformDocumentAction || (() => true))(db, { user, document, action: 'view' }),
+      ]),
+    )),
     canEditClassification: async () => false,
     listDocuments: async () => [],
     getDocumentBundle: async () => null,

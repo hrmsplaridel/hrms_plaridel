@@ -592,6 +592,21 @@ test('Phase D: Migration 44 PostgreSQL integration (lifecycle, GiST overlap, OIC
       });
     }
 
+    const notifications = async () => (await pool.query(
+      'SELECT user_id, document_id, title, body FROM docutracker_notifications WHERE event_key=$1 ORDER BY user_id',
+      [`oic:${d1.id}:approved`],
+    )).rows;
+    const approvedNotices = await notifications();
+    assert.deepEqual(approvedNotices.map((row) => row.user_id).sort(), [U_PRIMARY, U_ALT_1].sort());
+    for (const row of approvedNotices) {
+      assert.equal(row.document_id, null);
+      assert.equal(row.body, 'Review your OIC designation status.');
+    }
+    await assert.rejects(oic.verifyOicDesignation(pool, verifierUser, d1.id, {
+      authenticity_verification_source: 'approved_docutracker_record',
+    }));
+    assert.deepEqual(await notifications(), approvedNotices, 'Retry must not duplicate published notices');
+
     // 5. suspend_primary blocks Maria Santos while Juan's OIC designation is active
     await assert.rejects(
       () => builder.signDocumentField(pool, primaryUser, WORK_DOC_ID, SIG_FIELD_ID, {}),

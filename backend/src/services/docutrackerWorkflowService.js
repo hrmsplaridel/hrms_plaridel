@@ -1154,20 +1154,19 @@ async function filterDocumentsViewableByUser(pool, user, rows, options = {}) {
   const legacyRows = rows.filter((row) => user.role !== 'admin' && !isProtectedDocument(row));
   const legacyVisible = new Map((await filterLegacyDocumentsViewableByUser(pool, user, legacyRows, options))
     .map((row) => [row.id, row]));
-  const sharedViewRows = legacyRows.length !== rows.length ? await fetchAllPermissionRowsForAction(pool, {
-    role: user.role, userId: user.id, action: 'view',
-  }) : [];
-  const visible = await Promise.all(rows.map(async (row) => {
+  const batch = options.viewBatch || createDocumentViewBatch(pool, user);
+  const relationships = await batch(rows);
+  const visible = rows.map((row) => {
     if (row.deleted_at) return null;
     if (user.role !== 'admin' && !isProtectedDocument(row)) return legacyVisible.get(row.id);
-    const relationship = await protectedOrAdminViewRelationship(pool, user, row, sharedViewRows);
+    const relationship = relationships.get(row.id);
     if (!relationship) return null;
     return {
       ...row,
       viewer_is_routing_assignee: relationship === 'workflow',
       viewer_release_access: relationship === 'release',
     };
-  }));
+  });
   return visible.filter(Boolean);
 }
 
@@ -2678,31 +2677,109 @@ async function isUserAssignedSignature(client, { document, userId, unsignedOnly 
   }
 }
 
-async function getProtectedViewRelationship(client, user, document, employeeView) {
+const PROTECTED_PARTICIPATION_SQL = `
+    h.action IN ('approved', 'forwarded', 'rejected', 'returned')
+    AND h.oic_designation_id IS NULL
+    AND h.on_behalf_of_user_id IS NULL
+    AND NULLIF(h.metadata->>'oic_designation_id', '') IS NULL`;
+
+async function hasProtectedStepAuthority(client, user, document, stepContext) {
+  for (const action of WORKFLOW_STEP_ACTIONS) {
+    const authority = await authorizeStepWorkflowAction(client, {
+      user, document, action, stepContext, exactOicOnly: true, ignorePhysicalReceiptGate: true,
+    });
+    if (authority.allowed) return true;
+  }
+  return false;
+}
+
+// Shared only within one list, report or notification request. The live workflow
+// authorizer remains responsible for both single-document reads and actions.
+function createDocumentViewBatch(client, user) {
+  let viewRows;
+  let departments;
+  const stepContexts = new Map();
+  const stepAuthorities = new Map();
+  const signingAuthorities = new Map();
+  const keyFor = (document) => JSON.stringify([document.document_type, document.workflow_version, document.current_step]);
+  const cache = (map, key, loadValue) => {
+    if (!map.has(key)) map.set(key, loadValue());
+    return map.get(key);
+  };
+  const stepAuthority = async (document) => {
+    const key = keyFor(document);
+    const step = await cache(stepContexts, key, () => resolveCurrentWorkflowStepContext(client, { document }));
+    if (!step.enabled) return { step, allowed: false };
+    const authorize = () => hasProtectedStepAuthority(client, user, document, step);
+    // Department and named-role decisions can depend on the document.
+    const allowed = !step.isDynamic && step.workflowStepId && step.primaryRow && document.workflow_version != null
+      ? await cache(stepAuthorities, key, authorize)
+      : await authorize();
+    return { step, allowed };
+  };
+  return async (rows) => {
+    const documents = rows.filter((doc) => doc && !doc.deleted_at &&
+      (user.role === 'admin' || isProtectedDocument(doc)));
+    if (!documents.length) return new Map();
+    viewRows ||= fetchAllPermissionRowsForAction(client, { role: user.role, userId: user.id, action: 'view' });
+    const permissions = await viewRows;
+    const decisions = new Map(documents.map((doc) => [doc.id, resolveUserSpecificPermissionFromRows(permissions, {
+      userId: user.id, documentType: doc.document_type,
+    })]));
+    const protectedRows = documents.filter((doc) => isProtectedDocument(doc) &&
+      decisions.get(doc.id) !== false && !sameEntityId(doc.created_by, user.id));
+    const protectedIds = protectedRows.map((doc) => doc.id);
+    const confidentialIds = protectedRows.filter((doc) => classificationOf(doc) === 'confidential').map((doc) => doc.id);
+    const [signatures, history] = await Promise.all([
+      protectedIds.length ? client.query(
+        `SELECT document_id AS id, bool_or(signed_at IS NULL AND locked_at IS NULL) AS unsigned
+         FROM docutracker_signature_fields WHERE assigned_signer_id = $1 AND document_id = ANY($2::uuid[])
+         GROUP BY document_id`, [user.id, protectedIds],
+      ) : { rows: [] },
+      confidentialIds.length ? client.query(
+        `SELECT DISTINCT h.document_id AS id FROM docutracker_document_history h
+         WHERE h.actor_id = $1 AND h.document_id = ANY($2::uuid[]) AND ${PROTECTED_PARTICIPATION_SQL}`,
+        [user.id, confidentialIds],
+      ) : { rows: [] },
+    ]);
+    const signers = new Map(signatures.rows.map((row) => [row.id, row.unsigned]));
+    const participants = new Set(history.rows.map((row) => row.id));
+    const facts = {
+      signers, participants, stepAuthority,
+      signingAuthority: (document, query) => cache(signingAuthorities, keyFor(document), query),
+      departments: () => (departments ||= listUserDepartmentIds(client, user.id)),
+    };
+    return new Map(await Promise.all(documents.map(async (doc) => {
+      const granted = decisions.get(doc.id);
+      const relationship = granted === false ? null : isProtectedDocument(doc)
+        ? await getProtectedViewRelationship(client, user, doc, granted, facts)
+        : 'administrator';
+      return [doc.id, relationship];
+    })));
+  };
+}
+
+async function getProtectedViewRelationship(client, user, document, employeeView, facts = null) {
   if (sameEntityId(document.created_by, user.id)) return 'creator';
   const restricted = classificationOf(document) === 'restricted';
   const status = normalizeStatus(document.status);
   const active = !TERMINAL_STATUSES.has(status) && !document.released_at;
-  if ((!restricted || active) &&
-      await isUserAssignedSignature(client, { document, userId: user.id, unsignedOnly: restricted })) {
+  if ((!restricted || active) && (facts
+    ? (restricted ? facts.signers.get(document.id) === true : facts.signers.has(document.id))
+    : await isUserAssignedSignature(client, { document, userId: user.id, unsignedOnly: restricted }))) {
     return 'signatory';
   }
   if (active && document.current_step && !isDraftOrWipDocument(document, status)) {
-    const stepContext = await resolveCurrentWorkflowStepContext(client, { document });
+    const cached = facts && await facts.stepAuthority(document);
+    const stepContext = cached?.step || await resolveCurrentWorkflowStepContext(client, { document });
     if (stepContext.enabled) {
       // Use the action authority behind the live step. Routing snapshots include backups.
-      for (const action of WORKFLOW_STEP_ACTIONS) {
-        const authority = await authorizeStepWorkflowAction(client, {
-          user, document, action, stepContext, exactOicOnly: true, ignorePhysicalReceiptGate: true,
-        });
-        if (authority.allowed) return 'workflow';
-      }
+      if (cached ? cached.allowed : await hasProtectedStepAuthority(client, user, document, stepContext)) return 'workflow';
       const primary = stepContext.primaryRow?.user_id;
       if (primary && document.workflow_version != null && stepContext.workflowStepId &&
-          stepContext.backupRows.some((backup) => sameEntityId(backup.user_id, user.id)) &&
-          await isUserAssignedSignature(client, { document, userId: primary, unsignedOnly: true })) {
+          stepContext.backupRows.some((backup) => sameEntityId(backup.user_id, user.id))) {
         const { findActiveOicDesignationForStep } = require('./docutrackerOicDesignationService');
-        if (await findActiveOicDesignationForStep(client, {
+        const findDesignation = () => findActiveOicDesignationForStep(client, {
           alternateUserId: user.id,
           primaryUserId: primary,
           documentType: document.document_type,
@@ -2710,28 +2787,28 @@ async function getProtectedViewRelationship(client, user, document, employeeView
           workflowStepId: stepContext.workflowStepId,
           action: 'sign_in_app',
           requirePinnedStep: true,
-        })) return 'workflow';
+        });
+        const designation = await (facts ? facts.signingAuthority(document, findDesignation) : findDesignation());
+        if (designation && await isUserAssignedSignature(client, { document, userId: primary, unsignedOnly: true })) {
+          return 'workflow';
+        }
       }
     }
   }
   if (!restricted) {
-    const participation = await client.query(
+    if (facts ? facts.participants.has(document.id) : (await client.query(
       `SELECT 1 FROM docutracker_document_history h
        WHERE h.document_id = $1 AND h.actor_id = $2
-         AND h.action IN ('approved', 'forwarded', 'rejected', 'returned')
-         AND h.oic_designation_id IS NULL
-         AND h.on_behalf_of_user_id IS NULL
-         AND NULLIF(h.metadata->>'oic_designation_id', '') IS NULL
+         AND ${PROTECTED_PARTICIPATION_SQL}
        LIMIT 1`,
       [document.id, user.id],
-    );
-    if (participation.rowCount > 0) return 'former_participant';
+    )).rowCount > 0) return 'former_participant';
   }
   // Existing releases identify a department rather than individual recipients.
   // A named employee View grant plus current membership establishes this relationship.
   if (employeeView === true && isReleaseTrackedDocument(document) &&
       document.released_at && document.released_to_department_id && !document.archived_at) {
-    const departments = await listUserDepartmentIds(client, user.id);
+    const departments = await (facts ? facts.departments() : listUserDepartmentIds(client, user.id));
     if (departments.includes(String(document.released_to_department_id))) return 'release';
   }
   return null;
@@ -3350,6 +3427,7 @@ async function listDocuments(pool, user, filters = {}) {
   const pageEnd = offsetVal + limitVal;
   const batchSize = Math.max(50, limitVal);
   const baseRows = [];
+  const viewBatch = createDocumentViewBatch(pool, user);
   for (let candidateOffset = 0; baseRows.length < pageEnd; candidateOffset += batchSize) {
     const result = await pool.query(
       `SELECT d.*,
@@ -3375,6 +3453,7 @@ async function listDocuments(pool, user, filters = {}) {
     );
     const visible = await filterDocumentsViewableByUser(pool, user, result.rows, {
       includeDepartmentQueue: departmentScope,
+      viewBatch,
     });
     baseRows.push(...visible.filter((row) => !search || [
       row.title, row.description, row.source_title, row.document_number,
@@ -5788,6 +5867,7 @@ module.exports = {
   hasUserSignedDocument,
   canUserPerformTypeAction,
   filterDocumentsViewableByUser,
+  createDocumentViewBatch,
   canReadPersistedSourceCounterpart,
   canEditClassification,
   operationalDocumentMetadata,
