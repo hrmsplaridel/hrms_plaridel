@@ -150,6 +150,64 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+  testWidgets('preview shows error summary and one card per row', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    ApiClient.instance.dio.interceptors.clear();
+    addTearDown(() => ApiClient.instance.dio.interceptors.clear());
+    ApiClient.instance.dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (o, h) => h.resolve(
+          Response(
+            requestOptions: o,
+            statusCode: 200,
+            data: {
+              'valid': false,
+              'total': 2,
+              'imported': 0,
+              'rows': [
+                {
+                  'row': 2,
+                  'employee_number': '2',
+                  'employee_name': 'Maria Santos',
+                  'cutoff_date': '2026-11-30',
+                  'sick_leave_days': '10',
+                  'vacation_leave_days': '9',
+                  'qualifying_leave_days': '0',
+                  'reason': 'Leave card',
+                },
+                {
+                  'row': 3,
+                  'employee_number': 'JUAN',
+                  'error': 'Enter a valid positive employee number.',
+                },
+              ],
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: AdminLeaveOpeningImportDialog())),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('opening-import-csv')),
+      'h\na\nb',
+    );
+    await tester.pump();
+    expect(find.text('2 data rows · max 200'), findsOneWidget);
+    await tester.tap(find.text('Validate preview'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2 rows need fixes. No changes saved.'), findsOne);
+    expect(find.byKey(const ValueKey('opening-import-row-2')), findsOne);
+    expect(find.byKey(const ValueKey('opening-import-row-3')), findsOne);
+    expect(find.text('Source: Leave card'), findsOne);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('invalid preview shows row errors and keeps import disabled', (
     tester,
   ) async {
