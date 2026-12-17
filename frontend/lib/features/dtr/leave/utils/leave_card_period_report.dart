@@ -93,7 +93,34 @@ class LeaveCardPeriodReport {
     List<LeaveRequest> requests = const [],
     List<LeaveAccrualPosting> accrualPostings = const [],
     Map<String, String> balanceLedgerTypes = const {},
+    List<LeaveOpeningHistoryEntry> openingHistory = const [],
   }) {
+    // Imported paper-card lines replace the opening adjustment and anything the
+    // system recorded on or before the cutoff, which the opening superseded.
+    DateTime? historyCutoff;
+    if (openingHistory.isNotEmpty) {
+      for (final e in ledger) {
+        if (e.action != 'opening_balance') continue;
+        historyCutoff ??= DateTime.tryParse(
+          '${e.metadataJson?['cutoff_date']}',
+        );
+      }
+      historyCutoff ??= openingHistory
+          .map((h) => h.periodTo)
+          .reduce((a, b) => a.isAfter(b) ? a : b);
+      final forward = openingHistory.where((h) => h.isBalanceForward);
+      final start = forward.isEmpty
+          ? DateTime(historyCutoff.year)
+          : DateTime(
+              forward.first.periodFrom.year,
+              forward.first.periodFrom.month,
+            );
+      if (range.from.isBefore(start)) {
+        throw StateError(
+          'Paper leave card history starts ${_date(start)}. Select a later From month.',
+        );
+      }
+    }
     final requestById = {
       for (final r in requests)
         if (r.id != null) r.id!: r,
@@ -115,7 +142,8 @@ class LeaveCardPeriodReport {
       }
       final meta = e.metadataJson ?? const <String, dynamic>{};
       final cutoff = DateTime.tryParse('${meta['cutoff_date']}');
-      if (e.action == 'opening_balance' &&
+      if (historyCutoff == null &&
+          e.action == 'opening_balance' &&
           cutoff != null &&
           !range.from.isAfter(cutoff)) {
         throw StateError(
@@ -131,6 +159,17 @@ class LeaveCardPeriodReport {
         serviceValue.length == 7 ? '$serviceValue-01' : serviceValue,
       );
       final months = (num.tryParse('${meta['months_credited']}') ?? 1).toInt();
+      // Months the paper card covers come from the imported history instead.
+      if (accrual &&
+          historyCutoff != null &&
+          service != null &&
+          !DateTime(
+            service.year,
+            service.month + 1,
+            0,
+          ).isAfter(historyCutoff)) {
+        continue;
+      }
       if (accrual &&
           service != null &&
           months > 0 &&
@@ -250,6 +289,36 @@ class LeaveCardPeriodReport {
         ),
       );
     }
+    if (historyCutoff != null) {
+      final cutoff = historyCutoff;
+      movements.removeWhere((m) => !m.date.isAfter(cutoff));
+      for (final h in openingHistory) {
+        if (h.isBalanceForward) continue;
+        void add(String type, String bucket, double days, double unpaid) =>
+            movements.add(
+              _Movement(
+                date: h.periodFrom,
+                group: 'paper|${h.lineNo.toString().padLeft(6, '0')}',
+                label: '${h.particulars} · paper card',
+                type: type,
+                bucket: bucket,
+                days: days,
+                unpaid: unpaid,
+                period: '${_date(h.periodFrom)} - ${_date(h.periodTo)}',
+                recorded: h.periodTo,
+                paper: true,
+              ),
+            );
+        if (h.vlEarned > 0) add('vacationLeave', 'earned', h.vlEarned, 0);
+        if (h.vlUsed > 0 || h.vlWithoutPay > 0) {
+          add('vacationLeave', 'used', h.vlUsed, h.vlWithoutPay);
+        }
+        if (h.slEarned > 0) add('sickLeave', 'earned', h.slEarned, 0);
+        if (h.slUsed > 0 || h.slWithoutPay > 0) {
+          add('sickLeave', 'used', h.slUsed, h.slWithoutPay);
+        }
+      }
+    }
     var vacation = vacationRemainingDays, sick = sickRemainingDays;
     for (final m in movements) {
       if (!m.date.isBefore(range.from)) {
@@ -333,7 +402,7 @@ class LeaveCardPeriodReport {
           slWithPay: amount('sickLeave', 'used'),
           slBalance: leaveCardNumber(sick),
           slWithoutPay: sUnpaid == 0 ? '' : leaveCardNumber(sUnpaid),
-          dateTakenOnApplication: _date(first.recorded),
+          dateTakenOnApplication: first.paper ? '' : _date(first.recorded),
         ),
       );
     }
@@ -368,7 +437,9 @@ class _Movement {
     required this.period,
     required this.recorded,
     this.unpaid = 0,
+    this.paper = false,
   });
+  final bool paper;
   final DateTime date, recorded;
   final String group, label, type, bucket, period;
   final double days, unpaid;

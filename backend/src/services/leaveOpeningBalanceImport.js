@@ -5,12 +5,12 @@ const MAX_ROWS=200,MAX_BYTES=262144;
 function fail(message,statusCode=400,extra={}){throw Object.assign(new Error(message),{statusCode,...extra});}
 // Strict comma-separated UTF-8 input. Quoted commas, newlines and doubled quotes
 // are supported; malformed quotes or a shifted column must never guess balances.
-function parseOpeningBalanceCsv(csv){
+function parseCsvRecords(csv,{columns,maxRows,limitMessage}){
  if(typeof csv!=='string'||Buffer.byteLength(csv,'utf8')>MAX_BYTES||csv.includes('\0'))fail('Use a UTF-8 CSV file no larger than 256 KB.');
  csv=csv.replace(/^\uFEFF/,'');
  const records=[];let record=[],cell='',quoted=false,closed=false;
  function pushCell(){record.push(cell.trim());cell='';closed=false;}
- function pushRecord(){pushCell();if(record.some(v=>v!==''))records.push(record);record=[];if(records.length>MAX_ROWS+1)fail(`Import at most ${MAX_ROWS} employees at a time.`);}
+ function pushRecord(){pushCell();if(record.some(v=>v!==''))records.push(record);record=[];if(records.length>maxRows+1)fail(limitMessage);}
  for(let i=0;i<csv.length;i++){
   const c=csv[i];
   if(quoted){
@@ -25,13 +25,16 @@ function parseOpeningBalanceCsv(csv){
  }
  if(quoted)fail('A quoted CSV field is not closed.');
  if(cell!==''||record.length||closed)pushRecord();
- if(records.length<2)fail('Include the header and at least one employee row.');
+ if(records.length<2)fail('Include the header and at least one data row.');
  const headers=records.shift();
- if(headers.length!==COLUMNS.length||new Set(headers).size!==headers.length||COLUMNS.some(k=>!headers.includes(k)))fail(`CSV columns must be: ${COLUMNS.join(',')}.`);
+ if(headers.length!==columns.length||new Set(headers).size!==headers.length||columns.some(k=>!headers.includes(k)))fail(`CSV columns must be: ${columns.join(',')}.`);
  return records.map((values,i)=>{
   if(values.length!==headers.length)fail(`Row ${i+2} has ${values.length} fields; expected ${headers.length}.`);
   return {...Object.fromEntries(headers.map((key,j)=>[key,values[j]])),row:i+2};
  });
+}
+function parseOpeningBalanceCsv(csv){
+ return parseCsvRecords(csv,{columns:COLUMNS,maxRows:MAX_ROWS,limitMessage:`Import at most ${MAX_ROWS} employees at a time.`});
 }
 async function runOpeningBalanceImport(pool,{actor,csv,commit=false,confirmed=false},options={}){
  if(!actor?.id||!['hr','admin'].includes(actor.role))fail('HR or administrator access is required.',403);
@@ -82,4 +85,4 @@ async function runOpeningBalanceImport(pool,{actor,csv,commit=false,confirmed=fa
  }catch(error){if(transaction)await client.query('ROLLBACK');throw error;}
  finally{client.release();}
 }
-module.exports={COLUMNS,MAX_ROWS,MAX_BYTES,parseOpeningBalanceCsv,runOpeningBalanceImport};
+module.exports={COLUMNS,MAX_ROWS,MAX_BYTES,parseCsvRecords,parseOpeningBalanceCsv,runOpeningBalanceImport};

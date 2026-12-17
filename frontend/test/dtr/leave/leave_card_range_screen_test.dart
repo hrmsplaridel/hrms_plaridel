@@ -15,6 +15,7 @@ import 'package:hrms_plaridel/features/dtr/leave/utils/employee_leave_card_view_
 class _Repository extends MockLeaveRepository {
   int ledgerCalls = 0;
   bool failHistory = false;
+  List<LeaveOpeningHistoryEntry> paperHistory = const [];
   final offsets = <int>[];
   @override
   Future<LeaveRequestPage> listReviewRequestsPage({
@@ -70,6 +71,7 @@ class _Repository extends MockLeaveRepository {
       summaryUsed: 0,
       summaryPending: 0,
       summaryAdjusted: 0,
+      openingHistory: query.offset == 0 ? paperHistory : const [],
     );
   }
 }
@@ -227,4 +229,66 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'all records starts at the paper leave card when history exists',
+    (tester) async {
+      final repository = _Repository()
+        ..paperHistory = [
+          LeaveOpeningHistoryEntry.fromJson({
+            'line_no': 1,
+            'entry_type': 'balance_forward',
+            'period_from': '2026-01-01',
+            'period_to': '2026-01-01',
+            'particulars': 'Balance forward',
+            'vl_earned': 10,
+            'sl_earned': 10,
+          }),
+          LeaveOpeningHistoryEntry.fromJson({
+            'line_no': 2,
+            'entry_type': 'entry',
+            'period_from': '2026-03-09',
+            'period_to': '2026-03-11',
+            'particulars': 'Vacation leave',
+            'vl_used': 3,
+          }),
+        ];
+      final provider = LeaveProvider(repository: repository);
+      addTearDown(provider.dispose);
+      LeaveTypeDefinitionCache.instance.invalidate();
+      ApiClient.instance.dio.interceptors.clear();
+      addTearDown(() => ApiClient.instance.dio.interceptors.clear());
+      ApiClient.instance.dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (o, h) => h.resolve(
+            Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: o.path.contains('/types')
+                  ? <dynamic>[]
+                  : {
+                      'current_department_name': 'HR',
+                      'date_hired': '2020-01-01',
+                    },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        ChangeNotifierProvider<LeaveProvider>.value(
+          value: provider,
+          child: const MaterialApp(
+            home: EmployeeLeaveCardViewScreen(
+              userId: 'employee',
+              employeeName: 'Test Employee',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Vacation leave · paper card'), findsWidgets);
+      expect(find.textContaining('Balance brought forward'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

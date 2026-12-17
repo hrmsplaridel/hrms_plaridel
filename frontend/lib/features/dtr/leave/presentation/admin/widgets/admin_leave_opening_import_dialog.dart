@@ -8,8 +8,15 @@ import 'package:hrms_plaridel/core/api/client.dart';
 import 'package:hrms_plaridel/core/api/user_facing_api_error.dart';
 import 'package:hrms_plaridel/features/dtr/reports/data/dtr_share.dart';
 
-const openingBalanceImportHeader =
-    'employee_number,cutoff_date,sick_leave_days,vacation_leave_days,qualifying_leave_days,reason';
+import 'package:hrms_plaridel/features/dtr/leave/utils/leave_card_import_workbook.dart';
+
+export 'package:hrms_plaridel/features/dtr/leave/utils/leave_card_import_workbook.dart'
+    show paperCardImportHeader;
+
+const _paperCardExample =
+    '24,2026-01-01,2026-01-01,Balance forward,,,,40.500,,,,50.000,\n'
+    '24,2026-01-01,2026-01-31,Monthly earning,1.250,,,41.750,1.250,,,51.250,\n'
+    '24,2026-03-09,2026-03-11,Vacation leave,,3.000,,38.750,,,,51.250,3';
 
 class AdminLeaveOpeningImportDialog extends StatefulWidget {
   const AdminLeaveOpeningImportDialog({super.key, this.onSavingChanged});
@@ -20,7 +27,8 @@ class AdminLeaveOpeningImportDialog extends StatefulWidget {
 
 class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
   final _csv = TextEditingController();
-  List<Map<String, dynamic>> _rows = [];
+  List<Map<String, dynamic>> _employees = [];
+  List<Map<String, dynamic>> _lineErrors = [];
   bool _busy = false, _valid = false, _confirmed = false;
   String? _error;
   @override
@@ -30,7 +38,8 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
   }
 
   void _changed() => setState(() {
-    _rows = [];
+    _employees = [];
+    _lineErrors = [];
     _valid = false;
     _confirmed = false;
     _error = null;
@@ -47,24 +56,25 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['csv'],
+        allowedExtensions: const ['csv', 'xlsx'],
         withData: true,
       );
       if (!mounted || result == null) return;
       final file = result.files.single;
       if (file.size > 262144 || file.bytes == null) {
         throw const FormatException(
-          'Use a UTF-8 CSV file no larger than 256 KB.',
+          'Use a CSV or Excel file no larger than 256 KB.',
         );
       }
-      final text = utf8.decode(file.bytes!);
-      _csv.text = text.replaceFirst('\uFEFF', '');
+      _csv.text = file.name.toLowerCase().endsWith('.xlsx')
+          ? leaveCardCsvFromXlsx(file.bytes!)
+          : utf8.decode(file.bytes!).replaceFirst('\uFEFF', '');
       _changed();
     } catch (error) {
       if (mounted) {
         setState(
           () => _error = error is FormatException
-              ? 'Use a valid UTF-8 CSV file no larger than 256 KB.'
+              ? error.message
               : userFacingApiError(error),
         );
       }
@@ -78,9 +88,9 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
     _setBusy(true);
     try {
       await saveOrDownloadFile(
-        Uint8List.fromList(utf8.encode('$openingBalanceImportHeader\r\n')),
-        'opening-leave-balances.csv',
-        'text/csv;charset=utf-8',
+        Uint8List.fromList(buildLeaveCardImportTemplate()),
+        'leave-card-import.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       );
     } catch (error) {
       if (mounted) {
@@ -91,8 +101,25 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
     }
   }
 
+  static List<Map<String, dynamic>> _maps(Object? value) => value is List
+      ? value.map((r) => Map<String, dynamic>.from(r as Map)).toList()
+      : <Map<String, dynamic>>[];
+
   Future<void> _request({bool commit = false}) async {
     if (_busy || (commit && (!_valid || !_confirmed))) return;
+    final header = _csv.text
+        .replaceFirst('\uFEFF', '')
+        .split(RegExp(r'\r?\n'))
+        .first
+        .trim()
+        .toLowerCase();
+    if (header != paperCardImportHeader) {
+      setState(
+        () => _error =
+            'Use the leave card template: the first row must be the column names shown above.',
+      );
+      return;
+    }
     _setBusy(true);
     setState(() => _error = null);
     try {
@@ -108,23 +135,24 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
       final data = response.data!;
       if (commit) {
         final count = (data['imported'] as num?)?.toInt() ?? 0;
+        final lines = (data['history_imported'] as num?)?.toInt() ?? 0;
         final messenger = ScaffoldMessenger.maybeOf(context);
         _setBusy(false);
         Navigator.of(context).pop(true);
         messenger?.showSnackBar(
           SnackBar(
             content: Text(
-              'Imported opening balances for $count employee${count == 1 ? '' : 's'}.',
+              'Imported $count opening balance${count == 1 ? '' : 's'} and '
+              '$lines leave card line${lines == 1 ? '' : 's'}.',
             ),
           ),
         );
         return;
       }
       setState(() {
-        _rows = (data['rows'] as List)
-            .map((r) => Map<String, dynamic>.from(r as Map))
-            .toList();
-        _valid = data['valid'] == true && _rows.isNotEmpty;
+        _employees = _maps(data['employees']);
+        _lineErrors = _maps(data['line_errors']);
+        _valid = data['valid'] == true && _employees.isNotEmpty;
         _confirmed = false;
       });
     } catch (error) {
@@ -134,11 +162,10 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
         _confirmed = false;
         _error = userFacingApiError(error);
         if (error is DioException && error.response?.data is Map) {
-          final rows = error.response!.data['rows'];
-          if (rows is List) {
-            _rows = rows
-                .map((r) => Map<String, dynamic>.from(r as Map))
-                .toList();
+          final data = error.response!.data as Map;
+          if (data['employees'] is List) _employees = _maps(data['employees']);
+          if (data['line_errors'] is List) {
+            _lineErrors = _maps(data['line_errors']);
           }
         }
       });
@@ -159,7 +186,7 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final errors = _rows.where((r) => r['error'] != null).length;
+    final errors = _employees.where((r) => r['error'] != null).length;
     return PopScope(
       canPop: !_busy,
       child: Dialog(
@@ -204,7 +231,9 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'Upload or paste a UTF-8 CSV with up to 200 employees (256 KB). Match by employee number, not biometric ID. Existing opening balances cannot be overwritten.',
+                        'Copy each employee’s paper leave card into the Excel template (or a UTF-8 CSV), one row per card line, up to 200 employees. '
+                        'The system checks every balance, and the last line becomes the opening balance. '
+                        'For an employee whose balance is already recorded, the card is added as history only.',
                         style: TextStyle(color: scheme.onSurfaceVariant),
                       ),
                       const SizedBox(height: 16),
@@ -220,7 +249,7 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                           OutlinedButton.icon(
                             onPressed: _busy ? null : _upload,
                             icon: const Icon(Icons.upload_file),
-                            label: const Text('Upload CSV'),
+                            label: const Text('Upload CSV or Excel'),
                           ),
                         ],
                       ),
@@ -241,13 +270,13 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                           height: 1.4,
                         ),
                         decoration: InputDecoration(
-                          labelText: 'CSV content',
+                          labelText: 'Leave card data (CSV)',
                           alignLabelWithHint: true,
                           hintText:
-                              '$openingBalanceImportHeader\n2,2026-11-30,10.000,9.250,0,Leave card',
+                              '$paperCardImportHeader\n$_paperCardExample',
                           border: const OutlineInputBorder(),
                           counterText: '',
-                          helperText: '$_dataRows data rows · max 200',
+                          helperText: '$_dataRows card lines · max 3000',
                         ),
                       ),
                       if (_error != null) ...[
@@ -259,7 +288,7 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                           _error!,
                         ),
                       ],
-                      if (_rows.isNotEmpty) ...[
+                      if (_employees.isNotEmpty) ...[
                         const SizedBox(height: 16),
                         _banner(
                           _valid
@@ -272,11 +301,21 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                               ? Icons.check_circle_outline
                               : Icons.warning_amber_rounded,
                           _valid
-                              ? '${_rows.length} employees ready to import. No changes saved yet.'
-                              : '$errors of ${_rows.length} rows need fixes. No changes saved.',
+                              ? '${_employees.length} employee leave card${_employees.length == 1 ? '' : 's'} ready to import. No changes saved yet.'
+                              : '$errors of ${_employees.length} employees need fixes. No changes saved.',
                         ),
                         const SizedBox(height: 8),
-                        ..._rows.map((row) => _rowCard(row, scheme, theme)),
+                        ..._employees.map((row) => _employeeCard(row, scheme)),
+                      ],
+                      if (_lineErrors.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Lines to fix',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        ..._lineErrors.map(
+                          (row) => _lineErrorText(row, scheme),
+                        ),
                       ],
                       const SizedBox(height: 8),
                       CheckboxListTile(
@@ -288,10 +327,10 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                             : (value) =>
                                   setState(() => _confirmed = value == true),
                         title: const Text(
-                          'I verified every balance and historical usage against the HR source through each cutoff.',
+                          'I checked every line against the employee’s paper leave card.',
                         ),
                         subtitle: const Text(
-                          'The whole batch is saved together. If any row fails, no employee balance is imported.',
+                          'The whole file is saved together. If any card fails, nothing is imported.',
                         ),
                       ),
                     ],
@@ -325,7 +364,7 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
                       onPressed: _busy || !_valid || !_confirmed
                           ? null
                           : () => _request(commit: true),
-                      child: Text(_busy ? 'Processing…' : 'Import balances'),
+                      child: Text(_busy ? 'Processing…' : 'Import leave cards'),
                     ),
                   ],
                 ),
@@ -363,25 +402,28 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Required columns',
-            style: TextStyle(fontWeight: FontWeight.w600),
-          ),
+          const Text('Columns', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           const SelectableText(
-            openingBalanceImportHeader,
+            paperCardImportHeader,
             style: TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
-          item('Cutoff', 'YYYY-MM-DD, the last day of a completed month.'),
           item(
-            'SL / VL',
-            'verified available days, not additional credits (up to 3 decimals).',
+            'First line',
+            'the balance forward: only the VL and SL balance columns. If you only know the final balance, this one line (dated the cutoff) is enough.',
+          ),
+          item(
+            'Each later line',
+            'earned and used days (up to 3 decimals) and the balance after it. Balance must equal previous + earned − used.',
+          ),
+          item(
+            'Last line',
+            'ends on the cutoff, the last day of a completed month. Its balances become the opening balance.',
           ),
           item(
             'Qualifying leave days',
-            'verified Vacation/Forced Leave used from January 1 (or hire date) through the cutoff; enter 0 only if verified.',
+            'on Vacation/Forced Leave lines only: the days that count toward the 5-day mandatory leave.',
           ),
-          item('Reason', 'HR leave-card/source reference.'),
         ],
       ),
     );
@@ -407,17 +449,18 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
     ),
   );
 
-  Widget _rowCard(
-    Map<String, dynamic> row,
-    ColorScheme scheme,
-    ThemeData theme,
-  ) {
+  Widget _employeeCard(Map<String, dynamic> row, ColorScheme scheme) {
     final error = row['error'];
     final color = error == null ? scheme.primary : scheme.error;
     final name = (row['employee_name'] ?? '').toString();
-    final reason = (row['reason'] ?? '').toString();
+    final lines = (row['lines'] as num?)?.toInt() ?? 0;
+    final mode = switch (row['mode']) {
+      'history' => 'Adds history to the recorded balance',
+      'opening' => 'New opening balance',
+      _ => null,
+    };
     return Container(
-      key: ValueKey('opening-import-row-${row['row']}'),
+      key: ValueKey('opening-import-employee-${row['employee_number']}'),
       margin: const EdgeInsets.only(top: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -439,22 +482,17 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Row ${row['row']} · #${row['employee_number']}${name.isEmpty ? '' : ' · $name'}',
+                  '#${row['employee_number']}${name.isEmpty ? '' : ' · $name'}${mode == null ? '' : ' · $mode'}',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${error ?? 'Cutoff ${row['cutoff_date']} · SL ${row['sick_leave_days']} · VL ${row['vacation_leave_days']} · Historical usage ${row['qualifying_leave_days']} days'}',
-                  style: TextStyle(color: error == null ? null : scheme.error),
+                  'Cutoff ${row['cutoff_date']} · VL ${row['vacation_leave_days']} · SL ${row['sick_leave_days']}'
+                  ' · Mandatory leave used ${row['qualifying_leave_days']} · $lines line${lines == 1 ? '' : 's'}',
                 ),
-                if (reason.isNotEmpty) ...[
+                if (error != null) ...[
                   const SizedBox(height: 2),
-                  Text(
-                    'Source: $reason',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
+                  Text(error.toString(), style: TextStyle(color: scheme.error)),
                 ],
               ],
             ),
@@ -463,4 +501,15 @@ class _OpeningImportState extends State<AdminLeaveOpeningImportDialog> {
       ),
     );
   }
+
+  Widget _lineErrorText(
+    Map<String, dynamic> row,
+    ColorScheme scheme,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Text(
+      'Line ${row['row']} · #${row['employee_number']} · ${row['particulars'] ?? ''}: ${row['error']}',
+      style: TextStyle(color: scheme.error, fontSize: 13),
+    ),
+  );
 }

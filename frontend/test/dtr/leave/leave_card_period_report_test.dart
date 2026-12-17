@@ -346,4 +346,232 @@ void main() {
       );
     },
   );
+
+  group('paper leave card history', () {
+    LeaveOpeningHistoryEntry line(
+      int no,
+      String type,
+      String from,
+      String to,
+      String particulars, {
+      double vlEarned = 0,
+      double vlUsed = 0,
+      double slEarned = 0,
+      double slUsed = 0,
+      double vlWithoutPay = 0,
+    }) => LeaveOpeningHistoryEntry.fromJson({
+      'line_no': no,
+      'entry_type': type,
+      'period_from': from,
+      'period_to': to,
+      'particulars': particulars,
+      'vl_earned': vlEarned,
+      'vl_used': vlUsed,
+      'vl_without_pay': vlWithoutPay,
+      'sl_earned': slEarned,
+      'sl_used': '$slUsed',
+      'sl_without_pay': 0,
+    });
+    final history = [
+      line(
+        1,
+        'balance_forward',
+        '2026-01-01',
+        '2026-01-01',
+        'Balance forward',
+        vlEarned: 40.5,
+        slEarned: 50,
+      ),
+      line(
+        2,
+        'entry',
+        '2026-01-01',
+        '2026-01-31',
+        'Monthly earning',
+        vlEarned: 1.25,
+        slEarned: 1.25,
+      ),
+      line(3, 'entry', '2026-03-09', '2026-03-11', 'Vacation leave', vlUsed: 3),
+      line(
+        4,
+        'entry',
+        '2026-07-01',
+        '2026-07-31',
+        'Late/undertime July',
+        vlUsed: 0.125,
+        vlWithoutPay: 0.5,
+      ),
+    ];
+    // Paper card closes at VL 38.625 / SL 51.25; the system had 0.667 VL
+    // earned before the opening, which the opening adjustment superseded.
+    final ledger = [
+      movement('old', 'earned', 0.667, '2026-11-20'),
+      movement(
+        'ov',
+        'adjusted',
+        37.958,
+        '2026-12-10',
+        action: 'opening_balance',
+        meta: {'cutoff_date': '2026-11-30'},
+      ),
+      movement(
+        'os',
+        'adjusted',
+        51.25,
+        '2026-12-10',
+        type: 'sickLeave',
+        action: 'opening_balance',
+        meta: {'cutoff_date': '2026-11-30'},
+      ),
+    ];
+    final postings = [
+      for (final t in ['vacationLeave', 'sickLeave'])
+        LeaveAccrualPosting(
+          leaveType: t,
+          serviceMonth: DateTime(2026, 12),
+          creditedDays: 1.25,
+        ),
+    ];
+    LeaveCardPeriodReport build(DateTime from, {bool withHistory = true}) =>
+        LeaveCardPeriodReport.build(
+          range: LeaveCardMonthRange(from, DateTime(2026, 12)),
+          vacationRemainingDays: 39.875,
+          sickRemainingDays: 52.5,
+          ledger: ledger,
+          accrualPostings: postings,
+          openingHistory: withHistory ? history : const [],
+        );
+
+    test('runs the VL and SL balance from the paper card into system rows', () {
+      final report = build(DateTime(2026, 1));
+      expect(report.openingVacation, 40.5);
+      expect(report.openingSick, 50);
+      final byLabel = {for (final r in report.rows) r.particulars: r};
+      final march = byLabel['Vacation leave · paper card']!;
+      expect(march.vacWithPay, '3');
+      expect(march.vacBalance, '38.75');
+      expect(march.period, '03/09/2026 - 03/11/2026');
+      final july = byLabel['Late/undertime July · paper card']!;
+      expect(july.vacBalance, '38.625');
+      expect(july.vacWithoutPay, '0.5');
+      expect(byLabel['Monthly earning · paper card']!.slEarned, '1.250');
+      expect(byLabel.containsKey('Verified opening balance'), isFalse);
+      expect(report.rows.last.particulars, 'Closing balance');
+      expect(report.closingVacation, 39.875);
+      expect(report.closingSick, 52.5);
+    });
+
+    test(
+      'catch-up accruals on or before the cutoff are replaced by history',
+      () {
+        final report = LeaveCardPeriodReport.build(
+          range: LeaveCardMonthRange(DateTime(2026, 1), DateTime(2026, 12)),
+          vacationRemainingDays: 39.875,
+          sickRemainingDays: 52.5,
+          ledger: [
+            movement(
+              'catchup',
+              'earned',
+              3.75,
+              '2026-12-14',
+              action: 'monthly_accrual',
+              meta: {'months_credited': 3, 'target_year_month': '2026-11'},
+            ),
+            ...ledger,
+          ],
+          accrualPostings: postings,
+          openingHistory: history,
+        );
+        expect(report.openingVacation, 40.5);
+        expect(report.closingVacation, 39.875);
+      },
+    );
+
+    test('a later From month brings the paper-card balance forward', () {
+      expect(build(DateTime(2026, 2)).openingVacation, 41.75);
+      expect(build(DateTime(2026, 12)).openingVacation, 38.625);
+    });
+
+    test('ranges before the paper card history are rejected', () {
+      expect(
+        () => build(DateTime(2025, 12)),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('Paper leave card history starts'),
+          ),
+        ),
+      );
+    });
+
+    test('history starts at the balance forward month, not January', () {
+      LeaveCardPeriodReport midYear(DateTime from) =>
+          LeaveCardPeriodReport.build(
+            range: LeaveCardMonthRange(from, DateTime(2026, 12)),
+            vacationRemainingDays: 11.25,
+            sickRemainingDays: 11.25,
+            ledger: const [],
+            openingHistory: [
+              line(
+                1,
+                'balance_forward',
+                '2026-06-30',
+                '2026-06-30',
+                'Balance forward',
+                vlEarned: 5,
+                slEarned: 5,
+              ),
+              line(
+                2,
+                'entry',
+                '2026-07-01',
+                '2026-11-30',
+                'Earnings',
+                vlEarned: 6.25,
+                slEarned: 6.25,
+              ),
+            ],
+          );
+      expect(
+        () => midYear(DateTime(2026, 5)),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('06/01/2026'),
+          ),
+        ),
+      );
+      expect(midYear(DateTime(2026, 6)).openingVacation, 5);
+    });
+
+    test('without history the opening cutoff still limits the range', () {
+      expect(
+        () => build(DateTime(2026, 1), withHistory: false),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('ledger response parses opening history', () {
+      final result = LeaveLedgerResult.fromJson({
+        'total': 0,
+        'rows': const [],
+        'opening_history': [
+          {
+            'line_no': 1,
+            'entry_type': 'balance_forward',
+            'period_from': '2026-01-01',
+            'period_to': '2026-01-01',
+            'particulars': 'Balance forward',
+            'vl_earned': 40.5,
+            'sl_earned': '50.000',
+          },
+        ],
+      });
+      expect(result.openingHistory.single.isBalanceForward, isTrue);
+      expect(result.openingHistory.single.slEarned, 50);
+      expect(result.openingHistory.single.vlUsed, 0);
+    });
+  });
 }

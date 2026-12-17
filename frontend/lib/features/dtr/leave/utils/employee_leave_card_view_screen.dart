@@ -58,6 +58,7 @@ class _EmployeeLeaveCardViewScreenState
   DateTime _toMonth = DateTime(DateTime.now().year, DateTime.now().month);
   List<LeaveBalanceLedgerEntry> _allLedger = const [];
   List<LeaveAccrualPosting> _accrualPostings = const [];
+  List<LeaveOpeningHistoryEntry> _openingHistory = const [];
 
   /// Current VL / SL remaining totals from [leave_balances].
   double _vacationRemainingDays = 0;
@@ -128,6 +129,7 @@ class _EmployeeLeaveCardViewScreenState
       final balances = await repository.getBalancesForUser(userId);
       final ledgerRows = <LeaveBalanceLedgerEntry>[];
       final postings = <LeaveAccrualPosting>[];
+      final paperHistory = <LeaveOpeningHistoryEntry>[];
       var ledgerOffset = 0;
       while (true) {
         final page = await repository.getLeaveLedger(
@@ -145,7 +147,10 @@ class _EmployeeLeaveCardViewScreenState
           );
         }
         ledgerRows.addAll(page.rows);
-        if (ledgerOffset == 0) postings.addAll(page.accrualPostings);
+        if (ledgerOffset == 0) {
+          postings.addAll(page.accrualPostings);
+          paperHistory.addAll(page.openingHistory);
+        }
         ledgerOffset += page.rows.length;
         if (ledgerOffset >= page.total || page.rows.isEmpty) break;
       }
@@ -157,6 +162,7 @@ class _EmployeeLeaveCardViewScreenState
         _historyRequests = rows;
         _allLedger = ledgerRows;
         _accrualPostings = postings;
+        _openingHistory = paperHistory;
         _forcedLeaveDeductions = ledgerRows
             .where((row) => row.leaveType == LeaveType.vacationLeave.value)
             .toList();
@@ -178,6 +184,33 @@ class _EmployeeLeaveCardViewScreenState
     }
   }
 
+  /// All records for an employee with an imported paper leave card: one
+  /// continuous VL/SL balance from January of the cutoff year to this month.
+  LeaveCardPeriodReport? _paperHistoryReport() {
+    if (_rangeActive || _loading || _openingHistory.isEmpty) return null;
+    final start = _openingHistory.first.periodFrom;
+    final now = DateTime.now();
+    try {
+      return LeaveCardPeriodReport.build(
+        range: LeaveCardMonthRange(
+          DateTime(start.year, start.month),
+          DateTime(now.year, now.month),
+        ),
+        vacationRemainingDays: _vacationRemainingDays,
+        sickRemainingDays: _sickRemainingDays,
+        ledger: _allLedger,
+        requests: _historyRequests,
+        accrualPostings: _accrualPostings,
+        balanceLedgerTypes: _balanceLedgerTypes,
+        openingHistory: _openingHistory,
+      );
+    } on StateError {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
   ({LeaveCardPeriodReport? report, String? error}) _periodSelection() {
     if (!_rangeActive || _loading) return (report: null, error: null);
     if (_fromMonth.isAfter(_toMonth)) {
@@ -193,6 +226,7 @@ class _EmployeeLeaveCardViewScreenState
           requests: _historyRequests,
           accrualPostings: _accrualPostings,
           balanceLedgerTypes: _balanceLedgerTypes,
+          openingHistory: _openingHistory,
         ),
         error: null,
       );
@@ -350,9 +384,9 @@ class _EmployeeLeaveCardViewScreenState
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Print failed. ${userFacingApiError(e)}')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Print failed. ${userFacingApiError(e)}')),
+      );
     } finally {
       if (mounted) setState(() => _printing = false);
     }
@@ -421,8 +455,9 @@ class _EmployeeLeaveCardViewScreenState
         ),
       );
     }
-    final entries = report != null
-        ? report.rows
+    final cardReport = report ?? _paperHistoryReport();
+    final entries = cardReport != null
+        ? cardReport.rows
               .map(
                 (row) => _LeaveCardEntry(
                   period: row.period,

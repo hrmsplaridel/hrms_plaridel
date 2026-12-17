@@ -135,6 +135,7 @@ module.exports = function createLeaveControllers({
                  AND leave_type IN ('vacationLeave', 'sickLeave')
                ORDER BY service_month, leave_type`, [scopedUserId],
             )).rows,
+            opening_history: await require('../../../services/leaveOpeningHistory').loadOpeningHistory(pool, scopedUserId),
           } : {}),
           summary: {
             earned: Number(summary.earned || 0),

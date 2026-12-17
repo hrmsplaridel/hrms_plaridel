@@ -95,6 +95,7 @@ class LeaveLedgerResult {
     required this.summaryPending,
     required this.summaryAdjusted,
     this.accrualPostings = const [],
+    this.openingHistory = const [],
   });
 
   final int total;
@@ -106,6 +107,9 @@ class LeaveLedgerResult {
   final double summaryPending;
   final double summaryAdjusted;
   final List<LeaveAccrualPosting> accrualPostings;
+
+  /// Paper leave card lines that explain the verified opening balance.
+  final List<LeaveOpeningHistoryEntry> openingHistory;
 
   factory LeaveLedgerResult.fromJson(Map<String, dynamic> json) {
     final list = json['rows'];
@@ -128,6 +132,10 @@ class LeaveLedgerResult {
       accrualPostings: (json['accrual_postings'] as List? ?? const [])
           .whereType<Map>()
           .map((row) => LeaveAccrualPosting.fromJson(row))
+          .toList(),
+      openingHistory: (json['opening_history'] as List? ?? const [])
+          .whereType<Map>()
+          .map(LeaveOpeningHistoryEntry.fromJson)
           .toList(),
       total: (json['total'] is num)
           ? (json['total'] as num).toInt()
@@ -206,4 +214,43 @@ class LeaveLedgerQuery {
     'limit': limit,
     'offset': offset,
   };
+}
+
+/// One imported line of an employee's paper leave card (on or before the cutoff).
+class LeaveOpeningHistoryEntry {
+  const LeaveOpeningHistoryEntry({
+    required this.lineNo,
+    required this.entryType,
+    required this.periodFrom,
+    required this.periodTo,
+    required this.particulars,
+    this.vlEarned = 0,
+    this.vlUsed = 0,
+    this.vlWithoutPay = 0,
+    this.slEarned = 0,
+    this.slUsed = 0,
+    this.slWithoutPay = 0,
+  });
+  final int lineNo;
+  final String entryType, particulars;
+  final DateTime periodFrom, periodTo;
+  final double vlEarned, vlUsed, vlWithoutPay, slEarned, slUsed, slWithoutPay;
+  bool get isBalanceForward => entryType == 'balance_forward';
+
+  factory LeaveOpeningHistoryEntry.fromJson(Map row) {
+    double days(String key) => double.tryParse('${row[key] ?? 0}') ?? 0;
+    return LeaveOpeningHistoryEntry(
+      lineNo: int.tryParse('${row['line_no']}') ?? 0,
+      entryType: '${row['entry_type']}',
+      periodFrom: DateTime.parse('${row['period_from']}'),
+      periodTo: DateTime.parse('${row['period_to']}'),
+      particulars: '${row['particulars'] ?? ''}',
+      vlEarned: days('vl_earned'),
+      vlUsed: days('vl_used'),
+      vlWithoutPay: days('vl_without_pay'),
+      slEarned: days('sl_earned'),
+      slUsed: days('sl_used'),
+      slWithoutPay: days('sl_without_pay'),
+    );
+  }
 }

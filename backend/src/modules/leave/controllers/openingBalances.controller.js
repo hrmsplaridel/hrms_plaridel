@@ -2,18 +2,24 @@
 const {applyOpeningBalances,verifyOpeningUsage} = require('../../../services/leaveOpeningBalances');
 const {dateOnly} = require('../../../services/holidayOverlay');
 const {runOpeningBalanceImport} = require('../../../services/leaveOpeningBalanceImport');
+const {isPaperCardCsv,runPaperCardImport} = require('../../../services/leavePaperCardImport');
+const importErrorDetails=error=>Object.fromEntries(['rows','employees','line_errors'].filter(k=>error[k]).map(k=>[k,error[k]]));
 module.exports = ({pool,broadcastLeaveUpdated,todayInHrmsTimezone}) => ({
   importOpeningBalances: async(req,res) => {
     try {
       if(req.body?.mode!== 'preview' && req.body?.mode!== 'import')return res.status(400).json({error:'Choose preview or import.'});
-      const result=await runOpeningBalanceImport(pool,{actor:req.user,csv:req.body.csv,
+      // Paper leave card CSVs carry their own history; the one-row-per-employee
+      // balance format is still accepted for API clients.
+      const run=isPaperCardCsv(req.body.csv)?runPaperCardImport:runOpeningBalanceImport;
+      const result=await run(pool,{actor:req.user,csv:req.body.csv,
         commit:req.body.mode==='import',confirmed:req.body.confirmed});
-      if(result.imported){
-        try{broadcastLeaveUpdated('opening_balances_imported',{count:result.imported});}
+      const saved=(result.imported||0)+(result.history_imported||0);
+      if(saved){
+        try{broadcastLeaveUpdated('opening_balances_imported',{count:result.imported,history:result.history_imported||0});}
         catch(error){console.error('[leave opening import broadcast]',error.message);}
       }
-      return res.status(result.imported?201:200).json(result);
-    }catch(error){return res.status(error.statusCode||500).json({error:error.statusCode?error.message:'Unable to import opening balances.',...(error.rows?{rows:error.rows}: {})});}
+      return res.status(saved?201:200).json(result);
+    }catch(error){return res.status(error.statusCode||500).json({error:error.statusCode?error.message:'Unable to import opening balances.',...importErrorDetails(error)});}
   },
   listOpeningBalances: async(req,res) => {
     try {
