@@ -231,19 +231,24 @@ async function applyPreMigration42Schema(client, expectedName) {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (document_id, file_name, version)
     );
-    CREATE TABLE docutracker_print_template_versions (
-      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-      print_layout JSONB,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
     CREATE TABLE docutracker_document_types (
       document_type TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,
       requires_release BOOLEAN NOT NULL DEFAULT false,
       print_form_selection TEXT,
-      print_template_version_id UUID REFERENCES docutracker_print_template_versions(id),
+      print_template_version_id UUID,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    CREATE TABLE docutracker_print_template_versions (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      document_type TEXT NOT NULL
+        REFERENCES docutracker_document_types(document_type) ON DELETE CASCADE,
+      print_layout JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    ALTER TABLE docutracker_document_types
+      ADD FOREIGN KEY (print_template_version_id) REFERENCES docutracker_print_template_versions(id)
+      ON DELETE SET NULL;
     CREATE TABLE docutracker_routing_configs (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
       document_type TEXT UNIQUE NOT NULL,

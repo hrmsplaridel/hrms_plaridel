@@ -1,5 +1,25 @@
 # DocuTracker Workflow UI — Manual Acceptance Checklist
 
+## Final acceptance record — December 18, 2026
+
+The user personally completed the final acceptance retest and reported these results.
+
+| Acceptance area | User-reported result |
+| --- | --- |
+| Original acceptance requirements | 8/8 PASS |
+| Unified Printed Form and Background | 10/10 PASS |
+| Physical Receipt and Workflow Actions | 5/5 PASS |
+| Draft Deletion | 4/4 PASS |
+| Final manual retest | 19/19 PASS |
+
+Upload Background and Printing moved from failed pending retest to **PASS**.
+These counts describe separate reported checklists and retests. The user supplied
+aggregate results. The isolated cases below preserve their original observations.
+See the [project handoff](docutracker-status-and-handoff.md) for regression
+results, remaining limitations, and deployment prerequisites.
+
+## Historical isolated workflow checklist
+
 Numbers below exist only in PostgreSQL database `hrms_plaridel_docutracker_e2e`.
 The same document numbers in `hrms_plaridel` are different records. Do not open these numbers on the shared API (port 3000).
 

@@ -529,7 +529,7 @@ async function evaluateStepSignatureFulfillment(
  * Read-only summary of the current step's dynamic signature state, custody
  * readiness, authorized actions, and historical physical signing records.
  */
-async function getDocumentSignatureStatus(pool, user, documentId) {
+async function getDocumentSignatureStatus(pool, user, documentId, { receiptContinuation = false } = {}) {
   if (!isUuid(documentId)) throw serviceError('NOT_FOUND', 'Document not found', 404);
   const workflow = require('./docutrackerWorkflowService');
   const docRes = await pool.query(
@@ -604,6 +604,7 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
         action: 'approve',
         ignorePhysicalReceiptGate: true,
         oicActionOverride: 'sign_physical',
+        exactOicOnly: receiptContinuation,
         config,
       })
     : {
@@ -621,6 +622,7 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
           action: 'forward',
           ignorePhysicalReceiptGate: true,
           oicActionOverride: 'sign_physical',
+          exactOicOnly: receiptContinuation,
           config,
         })
       : {
@@ -664,6 +666,9 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
     fulfillment.signature_policy !== 'both' || fulfillment.in_app_completed;
 
   const physicalSignatures = await listDocumentPhysicalSignatures(pool, doc.id);
+  const receiptActions = receiptContinuation && isActionableStatus && currentStep
+    ? await workflow.getReceiptWorkflowActions(pool, { user, document: doc, config, isMayorFinal })
+    : [];
 
   return {
     document_id: doc.id,
@@ -703,6 +708,15 @@ async function getDocumentSignatureStatus(pool, user, documentId) {
       canCompleteTransitionAfterPhysical,
     is_final_step: isFinalStep,
     physical_signatures: physicalSignatures,
+    ...(receiptActions.length ? {
+      receipt_continuation: {
+        workflow_state: workflow.workflowActionState(doc, user),
+        actions: receiptActions,
+        type_requires_release: isFinalStep
+          ? await workflow.typeRequiresRelease(pool, doc.document_type)
+          : null,
+      },
+    } : {}),
   };
 }
 
@@ -716,6 +730,7 @@ function buildRequestFingerprint({
   workflowAction,
   remarks,
   evidenceChecksum,
+  expectedWorkflowState,
 }) {
   return crypto
     .createHash('sha256')
@@ -724,6 +739,7 @@ function buildRequestFingerprint({
         workflow_action: String(workflowAction || 'standalone'),
         remarks: String(remarks || ''),
         evidence_checksum: evidenceChecksum || null,
+        expected_workflow_state: expectedWorkflowState,
       })
     )
     .digest('hex');
@@ -836,6 +852,7 @@ async function recordPhysicalSignature(
       workflowAction,
       remarks,
       evidenceChecksum,
+      expectedWorkflowState: payload.expected_workflow_state,
     });
 
     // Idempotent retry check (evaluated BEFORE step/status checks so legitimate
@@ -870,6 +887,8 @@ async function recordPhysicalSignature(
       }
     }
 
+    workflow.assertWorkflowActionState(doc, user, payload.expected_workflow_state);
+    const exactOicOnly = payload.expected_workflow_state !== undefined;
     const status = normalizeStatus(doc.status);
     if (!['in_review', 'overdue', 'escalated', 'returned'].includes(status)) {
       throw serviceError(
@@ -906,6 +925,7 @@ async function recordPhysicalSignature(
         action: workflowAction,
         lockForShare: true,
         oicActionOverride: 'sign_physical',
+        exactOicOnly,
         config,
       });
       if (!signAuth.allowed) {
@@ -937,6 +957,7 @@ async function recordPhysicalSignature(
         lockForShare: true,
         ignorePhysicalReceiptGate: true,
         oicActionOverride: 'sign_physical',
+        exactOicOnly,
         config,
       });
       const forwardAuth = approveAuth.allowed
@@ -948,6 +969,7 @@ async function recordPhysicalSignature(
             lockForShare: true,
             ignorePhysicalReceiptGate: true,
             oicActionOverride: 'sign_physical',
+            exactOicOnly,
             config,
           });
       canApproveStep = approveAuth.allowed === true;
@@ -1220,7 +1242,7 @@ async function recordPhysicalSignature(
               ? `phys_sign_${workflowAction}_${idempotencyKey}`
               : undefined,
           },
-          { joinTransaction: true, client, newPhysicalSignature: createdSig }
+          { joinTransaction: true, client, newPhysicalSignature: createdSig, exactOicOnly }
         );
         transitioned = true;
       } catch (transitionErr) {

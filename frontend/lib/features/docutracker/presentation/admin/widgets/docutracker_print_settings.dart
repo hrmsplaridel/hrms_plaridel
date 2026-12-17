@@ -10,11 +10,13 @@ import 'package:printing/printing.dart';
 import 'package:hrms_plaridel/core/api/client.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/admin/widgets/docutracker_background_position_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_memo_sheet.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_memo_layout.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_memo_letterhead.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_print_layout.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_designed_print.dart';
 import 'package:hrms_plaridel/features/dtr/locator/models/locator_print_layout.dart';
 import 'package:hrms_plaridel/features/dtr/locator/models/locator_request_type.dart';
 import 'package:hrms_plaridel/features/dtr/locator/presentation/admin/widgets/locator_print_layout_editor.dart';
@@ -28,11 +30,13 @@ class DocuTrackerPrintSettings extends StatefulWidget {
     required this.documentType,
     required this.displayName,
     this.enabled = true,
+    this.onPublicationNeeded,
   });
 
   final String documentType;
   final String displayName;
   final bool enabled;
+  final ValueChanged<bool>? onPublicationNeeded;
 
   @override
   State<DocuTrackerPrintSettings> createState() =>
@@ -52,7 +56,8 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
   LocatorPrintLayout? _printLayout;
   PlatformFile? _file;
   Uint8List? _previewPdf;
-  Uint8List? _previewImage;
+  BackgroundPlacement _placement = defaultBackgroundPlacement;
+  bool _savedArtworkCanMove = false;
   Uint8List? _officialLetterhead;
   String? _officialLetterheadName;
   final TextEditingController _previewTo = TextEditingController();
@@ -94,19 +99,15 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
   /// Explains whether a save on this page changes Print and Export PDF.
   String get _intro {
     if (_pending) {
-      return 'These changes are not saved yet. Save print settings to apply them '
-          'to this document type.';
+      return 'Save print settings, then publish the workflow to assign this form.';
     }
     if (_printLayout != null) {
-      return 'A custom printed form is active. Employees fill this designed page '
-          '(not the built-in Memo/PR sheet). Print and Export PDF use this layout. '
-          'Switch Form layout back to official to restore the built-in template.';
+      return 'Publish the workflow to assign these saved print settings to new documents.';
     }
     if (_hasOfficialTemplate) {
-      return 'Default is the official form. Design layout saves automatically when '
-          'you leave the designer—then create or open a draft document to fill it.';
+      return 'The built-in official form is the default. Save a custom design and publish the workflow to use it.';
     }
-    return 'Choose a form layout, upload a background, and design the fields—like Leave type Printed Form setup.';
+    return 'Choose a form layout, upload a background, and design the fields.';
   }
 
   /// Inline thumbnail only after the admin expands it (keeps workflow usable).
@@ -154,6 +155,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
             )
           : null;
       final background = data['background_name']?.toString();
+      final rawLayout = data['print_layout'];
       final letterheadName = data['has_official_letterhead'] == true
           ? data['official_letterhead_name']?.toString()
           : null;
@@ -161,6 +163,11 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
           layout == null && (background == null || background.isEmpty);
       setState(() {
         _background = background;
+        _placement = backgroundPlacementFromJson(
+          rawLayout is Map ? rawLayout['background_placement'] : null,
+        );
+        _savedArtworkCanMove =
+            rawLayout is Map && rawLayout['background_source_mime'] is String;
         _printLayout = layout;
         _officialLetterheadName = usingOfficial ? letterheadName : null;
         _officialLetterhead = null;
@@ -169,7 +176,12 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
         _pending = false;
         _loading = false;
       });
-      if (!_hasOfficialTemplate) await _refreshPreview();
+      await _refreshPreview();
+      if (mounted) {
+        widget.onPublicationNeeded?.call(
+          data['print_form_needs_publish'] == true,
+        );
+      }
       if (widget.documentType == 'memo') {
         final bytes = await loadDocuTrackerMemoLetterheadPng();
         if (!mounted || bytes == null || bytes.isEmpty) return;
@@ -191,21 +203,121 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
   }
 
   Future<void> _pick() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg'],
-      withData: true,
-    );
-    final file = result?.files.single;
-    if (file?.bytes == null) return;
-    setState(() {
-      _file = file;
-      _remove = false;
-      _pending = true;
-      _error = null;
-    });
-    await _refreshPreview();
+    setState(() => _busy = true);
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg'],
+        withData: true,
+      );
+      if (!mounted || result == null) return;
+      final file = result.files.single;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        setState(
+          () => _error = 'Choose a readable PNG, JPEG, or PDF up to 5 MB.',
+        );
+        return;
+      }
+      final initialLayout =
+          _printLayout ??
+          docuTrackerPrintLayoutDefaults(documentType: widget.documentType);
+      final isPdf = file.extension?.toLowerCase() == 'pdf';
+      final preview = isPdf && _printLayout == null
+          ? bytes
+          : await _prepareBackground(
+              file,
+              initialLayout,
+              defaultBackgroundPlacement,
+            );
+      if (!mounted) return;
+      setState(() {
+        _file = file;
+        _placement = defaultBackgroundPlacement;
+        _remove = false;
+        _pending = true;
+        _error = null;
+        if (!isPdf) _printLayout = initialLayout;
+        _previewPdf = preview;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = _apiMessage(
+            error,
+            'Could not read the selected background.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
+
+  Future<Uint8List> _prepareBackground(
+    PlatformFile? file,
+    LocatorPrintLayout layout,
+    BackgroundPlacement placement,
+  ) async {
+    final response = await ApiClient.instance.post<List<int>>(
+      '/api/docutracker/print/preview-background',
+      data: FormData.fromMap({
+        'document_type': widget.documentType,
+        'print_layout': jsonEncode({
+          ...layout.toJson(),
+          'background_placement': backgroundPlacementJson(placement),
+        }),
+        if (file != null)
+          'file': MultipartFile.fromBytes(
+            file.bytes!,
+            filename: file.name,
+            contentType: _fileType(file),
+          ),
+      }),
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(response.data!);
+  }
+
+  Future<void> _positionBackground() async {
+    final layout = _printLayout;
+    if (layout == null || _remove) return;
+    final file = _file;
+    final placement = await showDialog<BackgroundPlacement>(
+      context: context,
+      builder: (_) => DocuTrackerBackgroundPositionDialog(
+        initial: _placement,
+        render: (value) => _prepareBackground(file, layout, value),
+      ),
+    );
+    if (placement == null || !mounted || placement == _placement) return;
+    setState(() => _busy = true);
+    try {
+      final preview = await _prepareBackground(file, layout, placement);
+      if (!mounted) return;
+      setState(() {
+        _placement = placement;
+        _previewPdf = preview;
+        _pending = true;
+        _error = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _error = _apiMessage(error, 'Could not position the background.'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _layoutJson(LocatorPrintLayout layout) => jsonEncode({
+    ...layout.toJson(),
+    if (!_remove && (_file != null || _savedArtworkCanMove))
+      'background_placement': backgroundPlacementJson(_placement),
+  });
 
   String _apiMessage(Object error, String fallback) {
     if (error is DioException) {
@@ -223,27 +335,6 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
       if (mounted) {
         setState(() {
           _previewPdf = null;
-          _previewImage = null;
-        });
-      }
-      return;
-    }
-    final picked = _file?.bytes;
-    if (picked != null) {
-      final extension = _file!.extension?.toLowerCase();
-      if (extension == 'png' || extension == 'jpg' || extension == 'jpeg') {
-        if (mounted) {
-          setState(() {
-            _previewImage = picked;
-            _previewPdf = null;
-          });
-        }
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          _previewPdf = picked;
-          _previewImage = null;
         });
       }
       return;
@@ -252,7 +343,6 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
       if (mounted) {
         setState(() {
           _previewPdf = null;
-          _previewImage = null;
         });
       }
       return;
@@ -266,13 +356,11 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
       if (!mounted || bytes == null || bytes.isEmpty) return;
       setState(() {
         _previewPdf = Uint8List.fromList(bytes);
-        _previewImage = null;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _previewPdf = null;
-        _previewImage = null;
       });
     }
   }
@@ -287,7 +375,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
     try {
       final form = FormData.fromMap({
         'display_name': widget.displayName,
-        'print_layout': jsonEncode(_printLayout!.toJson()),
+        'print_layout': _layoutJson(_printLayout!),
         'remove_background': _remove.toString(),
         if (_file != null)
           'file': MultipartFile.fromBytes(
@@ -337,7 +425,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
 
   Future<void> _previewDraft(LocatorPrintLayout layout) async {
     final overlay = await buildLocatorLayoutPdf(
-      layout: layout,
+      layout: docuTrackerPdfLayout(layout),
       form: docuTrackerPrintLayoutSample(
         documentTypeLabel: widget.displayName,
         documentType: widget.documentType,
@@ -356,7 +444,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
     );
     final form = FormData.fromMap({
       'document_type': widget.documentType,
-      'print_layout': jsonEncode(layout.toJson()),
+      'print_layout': _layoutJson(layout),
       'remove_background': _remove.toString(),
       'file': MultipartFile.fromBytes(
         overlay,
@@ -390,12 +478,8 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
     try {
       Uint8List? pdf;
       Uint8List? image;
-      if (_file?.bytes != null) {
-        if (_file!.extension?.toLowerCase() == 'pdf') {
-          pdf = _file!.bytes;
-        } else {
-          image = _file!.bytes;
-        }
+      if (!_remove && _previewPdf != null) {
+        pdf = _previewPdf;
       } else if (!_remove &&
           (_background == null || _background!.isEmpty) &&
           _officialLetterhead != null) {
@@ -452,7 +536,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Printed form saved. New and draft documents use this layout.',
+                'Printed form saved. Publish the workflow to assign this layout.',
               ),
             ),
           );
@@ -817,7 +901,6 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
                               _file = null;
                               _pending = true;
                               _previewPdf = null;
-                              _previewImage = null;
                             }),
                     ),
                 ],
@@ -859,6 +942,15 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
               icon: const Icon(Icons.upload_file_outlined, size: 15),
               label: const Text('Upload background'),
             ),
+            if (!_remove &&
+                _printLayout != null &&
+                (_file != null || _savedArtworkCanMove))
+              OutlinedButton.icon(
+                onPressed: _disabled ? null : _positionBackground,
+                style: secondaryStyle,
+                icon: const Icon(Icons.aspect_ratio_outlined, size: 15),
+                label: const Text('Position background'),
+              ),
             OutlinedButton.icon(
               onPressed: _disabled ? null : _preview,
               style: secondaryStyle,
@@ -919,10 +1011,9 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: _previewImage != null
-                    ? Image.memory(_previewImage!, fit: BoxFit.contain)
-                    : _previewPdf != null
+                child: _previewPdf != null
                     ? PdfPreview(
+                        key: ObjectKey(_previewPdf),
                         build: (_) async => _previewPdf!,
                         maxPageWidth: 280,
                         canChangeOrientation: false,
@@ -954,13 +1045,7 @@ class _DocuTrackerPrintSettingsState extends State<DocuTrackerPrintSettings> {
         ],
         const SizedBox(height: 10),
         Text(
-          _hasOfficialTemplate
-              ? 'Official stays the default until you save a custom layout. '
-                    'Then Print / Export PDF use the custom page. Switch back anytime. '
-                    'Preview opens full page; thumbnail stays small on this screen.'
-              : 'The selected layout and background are used when employees '
-                    'fill this document type, and for Print / Export PDF. '
-                    'Preview opens full page; use Show thumbnail for a small peek.',
+          'The published workflow assigns the form to new documents. Existing document snapshots keep their saved form.',
           style: DocuTrackerTokens.metaStyle(context),
         ),
       ],

@@ -30,12 +30,19 @@ OIC memo inspection retains the existing `memo_viewed` audit event.
 | GET | /api/docutracker/documents | List authorized documents with optional filters |
 | GET | /api/docutracker/documents/{id} | Get an authorized document bundle |
 | POST | /api/docutracker/documents | Create a document |
+| DELETE | /api/docutracker/documents/{id} | Delete an eligible unsubmitted DocuTracker draft with effective View and Delete access |
 | POST | /api/docutracker/documents/{id}/transition | Perform a validated workflow action |
 | GET | /api/docutracker/reviewed-departments | List departments (`id`, `name`) the caller reviews today as Department Head or backup reviewer |
 
 Document list items may include `viewer_is_routing_assignee`, a viewer-specific
 boolean used by the client to retain documents assigned through the routing
 snapshot without exposing other assignees' user IDs.
+
+Draft deletion checks submission, workflow, custody, signing, and OIC records
+under a document lock. For an eligible external draft it records a soft deletion
+and retains the registered original and custody audit. For an eligible native
+draft it deletes the database record first and can clean up a verified,
+unreferenced attachment after commit.
 
 New documents record `originating_department_id`, the creator's department on
 the creation date. It drives the Department Head step and the department queue.
@@ -72,10 +79,11 @@ separately authorized compatibility review.
 
 Builder and document-specific print routes use the document View policy. Print
 settings and render requests resolve the saved snapshot without updating it.
-Legacy custom types without a snapshot still use their current type default.
-The old legacy draft adoption attempted a write that conflicts with the snapshot
-trigger. Legacy Memo and Purchase Request records without a snapshot use the
-official form. New drafts inherit the type's current layout at creation.
+Legacy custom documents without a snapshot can resolve their current type
+default for compatible print requests. Legacy Memo and Purchase Request records
+without a snapshot use the official form. New native drafts created from a
+published workflow snapshot its published form assignment. See [Published
+Printed Forms](#published-printed-forms) for older workflows.
 
 ## Document Builder and E-Signatures
 
@@ -92,9 +100,9 @@ same geometry can be rendered on different screen sizes and in PDF output.
 | PATCH | `/api/docutracker/signature-assets/{assetId}` | Rename a saved signature owned by the authenticated user |
 | DELETE | `/api/docutracker/signature-assets/{assetId}` | Remove a signature from the authenticated user's library without changing signed documents |
 | GET | `/api/docutracker/sources/{module}/{table}/{recordId}` | Load a server-authorized, read-only L&D training report or RSP recruitment application with short-lived attachment links |
-| POST | `/api/docutracker/documents/{id}/signature-fields/{fieldId}/sign` | Sign or replace the signature image in one field assigned to the authenticated user |
+| POST | `/api/docutracker/documents/{id}/signature-fields/{fieldId}/sign` | Sign an unsigned field when the authenticated user has signing authority |
 | POST | `/api/docutracker/documents/{id}/signature-fields/own` | Current-step reviewer adds and signs their own field on a submitted, non-terminal document (used for steps with `requires_signature`) |
-| PATCH | `/api/docutracker/documents/{id}/signature-fields/{fieldId}/position` | Move an already-signed field assigned to the authenticated user without changing its size, signer, or image |
+| PATCH | `/api/docutracker/documents/{id}/signature-fields/{fieldId}/position` | Legacy route returns HTTP 409. Edit unsigned fields through the builder |
 | GET | `/api/docutracker/sources/dtr/leave_requests/{leaveRequestId}/signatures` | Load fixed e-signature slots for an authorized linked DTR leave request |
 | POST | `/api/docutracker/sources/dtr/leave_requests/{leaveRequestId}/signatures/applicant/sign` | Add or replace the authenticated applicant's signature while the leave request remains active |
 | POST | `/api/docutracker/sources/dtr/leave_requests/{leaveRequestId}/signatures/department_head/sign` | Add or replace the assigned department head signature before endorsement |
@@ -206,11 +214,10 @@ The builder PUT body is:
 ```
 
 Only an effective document editor can change page content or unsigned field
-layout. Signed fields cannot be resized, reassigned, or deleted. Only the
-assigned active user can reposition a signed field or replace its signature
-image. Repositioning appends a `metadata_updated` history entry, and replacement
-appends another `signed` entry; neither operation overwrites prior history. Saved
-signature assets are private to their owner.
+layout. A signed native field retains its recorded position, size, assignee,
+and image. Saved signature assets are private to their owner. Uploaded signature
+enrollment is disabled in the accepted `warn` baseline. The `enforce` switch is
+pending separate [operational readiness](../../../../../docs/docutracker-release-readiness-checklist.md).
 
 Linked DTR leave requests remain authoritative in the Leave module. DocuTracker
 stores only the applicant signature binding and audit metadata; it does not copy
@@ -443,6 +450,46 @@ For Step 12 automation, implement a scheduled job:
 ```
 
 Supabase Edge Functions or external cron can call this logic.
+
+## Published Printed Forms
+
+Saving Printed Form settings creates a template version. Publishing the
+workflow binds that version, or the intentional built-in form, to the
+published workflow version. Native creation copies that assignment into the
+existing document print snapshot. Publishing a different form leaves existing
+document snapshots intact. Older workflows with an unbound custom form need
+to be published once before new native documents can use that form.
+
+The administrator-only `POST /api/docutracker/print/preview-background`
+accepts multipart `print_layout` and either a new `file` or the
+`document_type` whose saved artwork should be previewed. Placement is part of
+the template version's layout JSON. Its mode is `fit`, `cover`, or `stretch`.
+Scale is a multiplier, and positive offsets move right and down as fractions
+of the configured page. New template versions retain the uploaded artwork and
+render the same page-sized PDF for preview, fill, and export. Older templates
+retain their already-positioned PDF.
+
+The document render endpoint accepts a generated `file` overlay and an
+optional `continuation` PDF for formatted content. The same snapshot and
+export permission apply to both parts. The server appends verified supplemental
+sign-off pages after both parts.
+
+## Workflow actions after physical receipt
+
+After a receipt succeeds, the client can request
+`GET /api/docutracker/documents/{id}/signature-status?receipt_continuation=true`.
+The existing View authorization applies. When the viewer can approve or forward
+the current step, `receipt_continuation` supplies those actions, the viewer's
+in-app signing authority for each, and an opaque `workflow_state` value. The
+signature policy, fulfillment, and physical signing capabilities come from the
+same response.
+
+The optional `expected_workflow_state` field on transition and physical
+signature requests binds the action to that viewer and workflow state. The
+server checks it under the document lock and returns HTTP 409 if the document
+has changed. Signature and workflow authorization still apply to each mutation.
+The receipt request remains independent. A successful combined Receipt &
+Approve has already completed that approval.
 
 ## Physical custody recovery
 

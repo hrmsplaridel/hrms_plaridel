@@ -260,6 +260,9 @@ test('draft cleanup leaves shared files and failed deletions intact and unlinks 
     if (sql === 'COMMIT') committed = true;
     if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return rows([]);
     if (sql.includes('FOR UPDATE')) return rows([doc]);
+    if (sql.includes('FROM docutracker_permissions')) return rows([]);
+    if (sql.includes(') AS protected')) return rows([{ protected: false }]);
+    if (sql.includes('FROM docutracker_signature_fields')) return rows([]);
     if (sql.startsWith('SELECT id, file_path')) return rows([fileRow]);
     if (sql.startsWith('SELECT EXISTS')) return rows([{ referenced: shared }]);
     if (sql.startsWith('DELETE FROM docutracker_documents')) {

@@ -113,6 +113,7 @@ class DocuTrackerDocumentSignatureStatus {
     this.currentStep,
     this.currentStepLabel,
     this.stepOccurrenceId,
+    this.receiptContinuation,
     this.custodyBlockReason,
     this.custodyBlockMessage,
     this.physicalSignatures = const [],
@@ -125,6 +126,7 @@ class DocuTrackerDocumentSignatureStatus {
   final int? currentStep;
   final String? currentStepLabel;
   final String? stepOccurrenceId;
+  final DocuTrackerReceiptContinuation? receiptContinuation;
   final DocuTrackerSignaturePolicy signaturePolicy;
   final DocuTrackerSignatureEvidencePolicy signatureEvidencePolicy;
   final bool requiresSignature;
@@ -224,6 +226,9 @@ class DocuTrackerDocumentSignatureStatus {
       currentStep: (json['current_step'] as num?)?.toInt(),
       currentStepLabel: json['current_step_label']?.toString(),
       stepOccurrenceId: json['step_occurrence_id']?.toString(),
+      receiptContinuation: DocuTrackerReceiptContinuation.fromJson(
+        json['receipt_continuation'],
+      ),
       signaturePolicy: policy,
       signatureEvidencePolicy: evidencePolicy,
       requiresSignature: json['requires_signature'] == true,
@@ -253,6 +258,45 @@ class DocuTrackerDocumentSignatureStatus {
                 )
                 .toList(growable: false)
           : const [],
+    );
+  }
+}
+
+typedef DocuTrackerReceiptActionAuthority = ({
+  bool canSignInApp,
+  bool actingAsOic,
+});
+
+class DocuTrackerReceiptContinuation {
+  const DocuTrackerReceiptContinuation({
+    required this.workflowState,
+    required this.actions,
+    this.typeRequiresRelease,
+  });
+
+  final String workflowState;
+  final Map<String, DocuTrackerReceiptActionAuthority> actions;
+  final bool? typeRequiresRelease;
+
+  static DocuTrackerReceiptContinuation? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final state = json['workflow_state'];
+    final rawActions = json['actions'];
+    if (state is! String || state.isEmpty || rawActions is! List) return null;
+    final actions = <String, DocuTrackerReceiptActionAuthority>{};
+    for (final entry in rawActions.whereType<Map>()) {
+      final action = entry['action'];
+      if (action == 'approve' || action == 'forward') {
+        actions[action as String] = (
+          canSignInApp: entry['can_sign_in_app'] == true,
+          actingAsOic: entry['acting_as_oic'] == true,
+        );
+      }
+    }
+    return DocuTrackerReceiptContinuation(
+      workflowState: state,
+      actions: Map.unmodifiable(actions),
+      typeRequiresRelease: json['type_requires_release'] as bool?,
     );
   }
 }

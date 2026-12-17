@@ -342,6 +342,71 @@ function makeOicRecord({
 }
 
 describe('Primary and Backup Assignee integration with mandatory step-scoped OIC', () => {
+  test('post-receipt actions require View and the exact current OIC scope and signing grant', async () => {
+    const user = { id: BACKUP_ID, role: 'employee' };
+    const read = async (designation, documentOverrides = {}) => {
+      const { pool } = makeWorkflowMockClient({
+        oicDesignations: designation ? [designation] : [],
+        documentOverrides,
+      });
+      return physicalSig.getDocumentSignatureStatus(pool, user, DOC_ID, { receiptContinuation: true });
+    };
+    const scoped = makeOicRecord({ allowedActions: ['approve', 'sign_in_app'] });
+    const status = await read(scoped);
+    assert.deepEqual(status.receipt_continuation.actions, [
+      { action: 'approve', can_sign_in_app: true, acting_as_oic: true },
+    ]);
+    assert.match(status.receipt_continuation.workflow_state, /^[a-f0-9]{64}$/);
+    const approvalOnly = await read(makeOicRecord({ allowedActions: ['approve'] }));
+    assert.deepEqual(approvalOnly.receipt_continuation.actions, [
+      { action: 'approve', can_sign_in_app: false, acting_as_oic: true },
+    ]);
+    const gated = await read(scoped, { physical_receipt_gate_handoff_id: DOC_ID });
+    assert.equal(gated.receipt_continuation, undefined);
+    const { pool, doc } = makeWorkflowMockClient({ oicDesignations: [scoped] });
+    const query = pool.query;
+    pool.query = async (sql, params) => {
+      if (sql.includes('FROM docutracker_permissions') && params[0][0] === 'view') {
+        return {
+          rows: [{ user_id: BACKUP_ID, document_type: doc.document_type, granted: false }],
+          rowCount: 1,
+        };
+      }
+      return query(sql, params);
+    };
+    await assert.rejects(
+      physicalSig.getDocumentSignatureStatus(pool, user, DOC_ID, { receiptContinuation: true }),
+      { code: 'FORBIDDEN' },
+    );
+    for (const designation of [
+      null,
+      makeOicRecord({ allowedActions: ['approve'], workflowStepId: STEP_1_ID }),
+      makeOicRecord({ allowedActions: ['approve'], status: 'pending' }),
+    ]) {
+      const { client, doc } = makeWorkflowMockClient({
+        oicDesignations: designation ? [designation] : [],
+      });
+      const config = await workflow.getRoutingConfig(client, doc.document_type, doc.workflow_version);
+      assert.deepEqual(await workflow.getReceiptWorkflowActions(client, {
+        user, document: doc, config, isMayorFinal: false,
+      }), []);
+    }
+  });
+
+  test('stale receipt actions fail under the workflow lock even on a return to the same step', async () => {
+    const user = { id: PRIMARY_ID, role: 'employee' };
+    const { pool, doc, writes } = makeWorkflowMockClient();
+    const expected = workflow.workflowActionState(doc, user);
+    await assert.rejects(workflow.transitionDocument(pool, user, DOC_ID, 'approve', {
+      expected_workflow_state: workflow.workflowActionState(doc, { id: BACKUP_ID }),
+    }), { code: 'CONFLICT' });
+    doc.current_step_occurrence_id = '55555555-5555-4555-8555-555555555502';
+    await assert.rejects(workflow.transitionDocument(pool, user, DOC_ID, 'approve', {
+      expected_workflow_state: expected,
+    }), { code: 'CONFLICT' });
+    assert.deepEqual(writes, []);
+  });
+
   test('protected View follows a valid exact-step designation and does not survive expiry, revocation or progression', async () => {
     for (const [designation, currentStep, expected] of [
       [makeOicRecord(), 2, true],

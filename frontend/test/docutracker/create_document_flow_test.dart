@@ -120,19 +120,11 @@ void main() {
     );
     expect(
       docuTrackerCreateTypeDescription(DocumentType.memo),
-      contains('memorandum'),
+      contains('published workflow and Printed Form'),
     );
     expect(
       docuTrackerCreateTypeDescription(DocumentType.purchaseRequest),
-      contains('not a certified LGU PR form'),
-    );
-    expect(
-      docuTrackerCreateTypeDescription(DocumentType.memo),
-      contains('same official form'),
-    );
-    expect(
-      docuTrackerCreateTypeDescription(DocumentType.purchaseRequest),
-      contains('same official form'),
+      contains('published workflow and Printed Form'),
     );
     expect(DocumentType.memo.printsOfficialForm, isTrue);
     expect(DocumentType.purchaseRequest.printsOfficialForm, isTrue);
@@ -430,7 +422,12 @@ void main() {
 
     expect(find.text('Memo'), findsOneWidget);
     expect(find.text('Purchase Request'), findsOneWidget);
-    expect(find.textContaining('not a certified LGU PR form'), findsOneWidget);
+    expect(
+      find.text(
+        'Create a Purchase Request using its published workflow and Printed Form.',
+      ),
+      findsOneWidget,
+    );
 
     await selectAndContinue(tester, DocumentType.purchaseRequest);
     expect(find.text('Draft details'), findsOneWidget);

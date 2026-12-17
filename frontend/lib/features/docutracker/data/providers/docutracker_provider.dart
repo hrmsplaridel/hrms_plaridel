@@ -282,6 +282,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     String? remarks,
     String? targetHolderId,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
     bool workflowLockHeld = false,
   }) async {
     if (doc.id == null) return false;
@@ -300,7 +301,7 @@ class DocuTrackerProvider extends ChangeNotifier {
           documentId: documentId,
           fromStep: fromStep,
           actorId: actionBy,
-          stateToken: _transitionStateToken(doc),
+          stateToken: expectedWorkflowState ?? _transitionStateToken(doc),
           remarks: remarks,
           targetHolderId: targetHolderId,
         );
@@ -312,6 +313,7 @@ class DocuTrackerProvider extends ChangeNotifier {
           targetHolderId: targetHolderId,
           idempotencyKey: idempotencyKey,
           signature: signature,
+          expectedWorkflowState: expectedWorkflowState,
         );
         if (!_isCurrentAuthGeneration(authGeneration)) return false;
         if (result is DocuTrackerFailure<DocuTrackerDocument>) {
@@ -1823,6 +1825,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     required String actionBy,
     String? remarks,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
     bool workflowLockHeld = false,
   }) async {
     return _transitionWithAction(
@@ -1831,6 +1834,7 @@ class DocuTrackerProvider extends ChangeNotifier {
       actionBy: actionBy,
       remarks: remarks,
       signature: signature,
+      expectedWorkflowState: expectedWorkflowState,
       workflowLockHeld: workflowLockHeld,
       failureMessage: 'Failed to forward document.',
     );
@@ -1842,6 +1846,7 @@ class DocuTrackerProvider extends ChangeNotifier {
     String? remarks,
     required String actionBy,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
     bool workflowLockHeld = false,
   }) async {
     return _transitionWithAction(
@@ -1850,6 +1855,7 @@ class DocuTrackerProvider extends ChangeNotifier {
       actionBy: actionBy,
       remarks: remarks,
       signature: signature,
+      expectedWorkflowState: expectedWorkflowState,
       workflowLockHeld: workflowLockHeld,
       failureMessage: 'Failed to approve document.',
     );

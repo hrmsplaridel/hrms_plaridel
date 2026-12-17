@@ -1454,6 +1454,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String? targetHolderId,
     String? idempotencyKey,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
   }) async {
     try {
       final res = await ApiClient.instance.post<Map<String, dynamic>>(
@@ -1464,6 +1465,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
           if (targetHolderId != null) 'target_holder_id': targetHolderId,
           if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
           if (signature != null) 'signature': signature.toJson(),
+          if (expectedWorkflowState != null)
+            'expected_workflow_state': expectedWorkflowState,
         },
       );
       final row = res.data;
@@ -1955,10 +1958,14 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
   }
 
   Future<DocuTrackerDocumentSignatureStatus> getDocumentSignatureStatus(
-    String documentId,
-  ) async {
+    String documentId, {
+    bool receiptContinuation = false,
+  }) async {
     final res = await ApiClient.instance.get<Map<String, dynamic>>(
       '$_base/documents/$documentId/signature-status',
+      queryParameters: receiptContinuation
+          ? const {'receipt_continuation': 'true'}
+          : null,
     );
     return DocuTrackerDocumentSignatureStatus.fromJson(
       Map<String, dynamic>.from(res.data ?? const {}),
@@ -1973,6 +1980,7 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     String? idempotencyKey,
     List<int>? evidenceBytes,
     String? evidenceFileName,
+    String? expectedWorkflowState,
   }) async {
     final dynamic body;
     if (evidenceBytes != null &&
@@ -1982,6 +1990,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
         'acknowledged_personal_signature': acknowledgedPersonalSignature
             .toString(),
         'workflow_action': workflowAction,
+        if (expectedWorkflowState != null)
+          'expected_workflow_state': expectedWorkflowState,
         if (remarks != null && remarks.trim().isNotEmpty)
           'remarks': remarks.trim(),
         if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
@@ -1996,6 +2006,8 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
       body = <String, dynamic>{
         'acknowledged_personal_signature': acknowledgedPersonalSignature,
         'workflow_action': workflowAction,
+        if (expectedWorkflowState != null)
+          'expected_workflow_state': expectedWorkflowState,
         if (remarks != null && remarks.trim().isNotEmpty)
           'remarks': remarks.trim(),
         if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)

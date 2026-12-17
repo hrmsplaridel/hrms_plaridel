@@ -42,6 +42,7 @@ class DocuTrackerDocument {
     this.assigneeName,
     this.currentHolderId,
     this.workflowVersion,
+    this.printFormSelection,
     this.escalationLevel = 0,
     this.needsAdminIntervention = false,
     this.sourceModule,
@@ -80,6 +81,7 @@ class DocuTrackerDocument {
   final String documentType;
   final String title;
   final String? description;
+  final String? printFormSelection;
   final String? filePath;
   final String? fileName;
   final String? createdBy;
@@ -276,6 +278,7 @@ class DocuTrackerDocument {
       assigneeName: json['assignee_name']?.toString(),
       currentHolderId: json['current_holder_id']?.toString(),
       workflowVersion: (json['workflow_version'] as num?)?.toInt(),
+      printFormSelection: json['print_form_selection'] as String?,
       escalationLevel: (json['escalation_level'] as num?)?.toInt() ?? 0,
       needsAdminIntervention: json['needs_admin_intervention'] == true,
       sourceModule: json['source_module']?.toString(),
@@ -350,6 +353,7 @@ class DocuTrackerDocument {
     if (reviewedTime != null) 'reviewed_time': reviewedTime!.toIso8601String(),
     if (currentHolderId != null) 'current_holder_id': currentHolderId,
     if (workflowVersion != null) 'workflow_version': workflowVersion,
+    if (printFormSelection != null) 'print_form_selection': printFormSelection,
     'escalation_level': escalationLevel,
     'needs_admin_intervention': needsAdminIntervention,
     if (sourceModule != null) 'source_module': sourceModule,
@@ -449,6 +453,7 @@ class DocuTrackerDocument {
       assigneeName: assigneeName ?? this.assigneeName,
       currentHolderId: currentHolderId ?? this.currentHolderId,
       workflowVersion: workflowVersion ?? this.workflowVersion,
+      printFormSelection: printFormSelection,
       escalationLevel: escalationLevel ?? this.escalationLevel,
       needsAdminIntervention:
           needsAdminIntervention ?? this.needsAdminIntervention,

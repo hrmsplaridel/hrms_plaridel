@@ -60,6 +60,7 @@ function mapDocumentRow(row) {
     deadline_time: row.deadline_time,
     reviewed_time: row.reviewed_time,
     workflow_version: row.workflow_version,
+    print_form_selection: row.print_form_selection ?? null,
     escalation_level: row.escalation_level,
     needs_admin_intervention: row.needs_admin_intervention,
     signature_signer_ids: Array.isArray(row.signature_signer_ids)

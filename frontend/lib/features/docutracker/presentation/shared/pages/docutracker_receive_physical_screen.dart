@@ -7,6 +7,7 @@ import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_physical_recovery_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_document_detail_ui.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_verification_summary.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_receipt_next_action.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 
 /// User-facing camera failure. Scanning never confirms possession.
@@ -518,6 +519,7 @@ class _DocuTrackerReceivePhysicalScreenState
   }
 
   Future<void> _confirm({required bool alsoApprove}) async {
+    if (_busy) return;
     final handoff = _handoff;
     final isExternal =
         handoff?['registration_mode']?.toString().toLowerCase() == 'external';
@@ -528,10 +530,12 @@ class _DocuTrackerReceivePhysicalScreenState
       _busy = true;
       _notice = null;
     });
+    var receiptRecorded = false;
     try {
       final version = int.tryParse('${handoff['workflow_version'] ?? ''}');
+      final documentId = handoff['document_id'].toString();
       final result = await _repo.confirmPhysicalReceipt(
-        documentId: handoff['document_id'].toString(),
+        documentId: documentId,
         handoffId: handoff['id'].toString(),
         method: _method,
         reason: _method == 'manual' ? _reason : null,
@@ -544,18 +548,9 @@ class _DocuTrackerReceivePhysicalScreenState
         identityVerified: isExternal && _identityVerified,
         workflowVersion: version,
       );
+      receiptRecorded = true;
       if (!mounted) return;
       _changed = true;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            physicalReceiptResultMessage(
-              result,
-              requestedApproval: alsoApprove,
-            ),
-          ),
-        ),
-      );
       setState(() {
         _mode = 'home';
         _handoff = null;
@@ -563,9 +558,32 @@ class _DocuTrackerReceivePhysicalScreenState
         _identityVerified = false;
         _approvalAcknowledged = false;
       });
+      await showDocuTrackerReceiptNextAction(
+        context,
+        repository: _repo,
+        documentId: documentId,
+        receiptMessage: physicalReceiptResultMessage(
+          result,
+          requestedApproval: alsoApprove,
+        ),
+        alreadyApproved: result['also_approved'] == true,
+      );
+      if (!mounted) return;
       await _loadPending();
     } catch (error) {
-      if (mounted) setState(() => _showError(error, lookup: false));
+      if (!mounted) return;
+      if (!receiptRecorded) {
+        setState(() => _showError(error, lookup: false));
+      } else {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Receipt is recorded. Workflow actions could not be opened.',
+            ),
+          ),
+        );
+        await _loadPending();
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2337,7 +2355,7 @@ class PhysicalReceiptDecision extends StatelessWidget {
         if (finalStep && !combined && signatureMissing)
           _guidanceBanner(
             context,
-            'A required signature is still missing. Confirm receipt only, then sign and approve from the document.',
+            'A required signature is still missing. Confirm receipt to see which signing actions are available.',
           ),
         if (finalStep && !combined && !signatureMissing)
           _guidanceBanner(

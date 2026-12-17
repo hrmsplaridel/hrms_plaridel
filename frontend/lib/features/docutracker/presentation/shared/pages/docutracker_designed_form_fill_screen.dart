@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
@@ -11,14 +12,16 @@ import 'package:hrms_plaridel/features/docutracker/data/providers/docutracker_pr
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/pages/docutracker_document_builder_screen.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_builder_chrome.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_supplemental_preview.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_designed_form_fill.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_designed_print.dart';
-import 'package:hrms_plaridel/features/docutracker/utils/docutracker_print_layout.dart';
 import 'package:hrms_plaridel/features/dtr/locator/models/locator_print_layout.dart';
+import 'package:hrms_plaridel/features/dtr/locator/utils/locator_form_signatories.dart';
+import 'package:hrms_plaridel/features/dtr/locator/utils/locator_layout_pdf.dart';
 
 /// Employee fill surface for types with a saved Printed Form layout.
 ///
@@ -48,11 +51,12 @@ class _DocuTrackerDesignedFormFillScreenState
   List<DocuTrackerSignatureField> _signatureFields = const [];
   String? _error;
   bool _loading = true;
+  bool _rendering = false;
   bool _saving = false;
   bool _dirty = false;
   bool _canEdit = false;
   double _zoom = 1;
-  bool _fitWidth = true;
+  bool _fitWidth = false;
 
   DocuTrackerDocument get _doc => _document ?? widget.document;
 
@@ -97,20 +101,20 @@ class _DocuTrackerDesignedFormFillScreenState
       if (!mounted) return;
 
       if (config == null) {
-        // No published printed form: use the free document builder instead.
-        if (!mounted) return;
-        final navigator = Navigator.of(context);
-        await navigator.pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => DocuTrackerDocumentBuilderScreen(document: latest),
-          ),
-        );
+        setState(() {
+          _loading = false;
+          _error =
+              'The saved Printed Form is unavailable. Ask a DocuTracker administrator to check the document layout.';
+        });
         return;
       }
 
       Uint8List? backgroundPng;
       if (config.hasBackground) {
         backgroundPng = await _loadBackgroundPng(documentId);
+        if (backgroundPng == null) {
+          throw StateError('The saved background is unavailable.');
+        }
       }
 
       final builder = await provider.loadDocumentBuilder(documentId);
@@ -144,11 +148,13 @@ class _DocuTrackerDesignedFormFillScreenState
         _dirty = false;
         _loading = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not load the printed form for this document.';
+        _error = error is StateError
+            ? error.message
+            : 'Could not load the printed form for this document.';
       });
     }
   }
@@ -214,10 +220,7 @@ class _DocuTrackerDesignedFormFillScreenState
         nextMemo = DocuTrackerMemoTemplate(
           to: _controllers['to']?.text ?? _memo?.to ?? '',
           subject:
-              subject ??
-              _controllers['title']?.text ??
-              _memo?.subject ??
-              title,
+              subject ?? _controllers['title']?.text ?? _memo?.subject ?? title,
           date: _controllers['date']?.text ?? _memo?.date ?? '',
           cc: _controllers['cc']?.text ?? _memo?.cc ?? '',
         );
@@ -293,17 +296,134 @@ class _DocuTrackerDesignedFormFillScreenState
     }
   }
 
-  Future<void> _openBuilderForSignatures() async {
+  Future<void> _signOnForm(String selection) async {
+    final id = _doc.id;
+    final builder = _builder;
+    if (id == null || builder == null || _saving) return;
     if (_dirty && _canEdit) {
       final saved = await _save();
       if (!saved || !mounted) return;
     }
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => DocuTrackerDocumentBuilderScreen(document: _doc),
-      ),
-    );
-    if (mounted) await _load();
+    final supplemental = selection == 'supplemental'
+        ? builder.supplementalSignOff
+        : null;
+    final own = selection == 'own' && builder.canAddOwnSignature;
+    final field = builder.signatureFields
+        .where(
+          (field) => field.id == selection && field.canSign && !field.isSigned,
+        )
+        .firstOrNull;
+    if (supplemental == null && field == null && !own) return;
+    final provider = context.read<DocuTrackerProvider>();
+    setState(() => _saving = true);
+    try {
+      final choice = await showDocuTrackerSignatureDialog(
+        context,
+        provider: provider,
+        title: supplemental == null
+            ? 'Sign document'
+            : 'Complete Supplemental Sign-off',
+        nativeSigning: true,
+        requiresVerified:
+            supplemental != null ||
+            field?.canSignAsOic == true ||
+            (own && builder.canAddOwnSignatureAsOic),
+        supplemental: supplemental != null,
+      );
+      if (!mounted || choice == null) return;
+      final result = supplemental != null || own
+          ? await provider.addOwnSignatureField(
+              documentId: id,
+              pageNumber: 1,
+              x: 0,
+              y: 0,
+              width: 1,
+              height: 1,
+              supplementalOriginalFieldId: supplemental?.originalFieldId,
+              signatureAssetId: choice.signatureAssetId,
+              imageBytes: choice.imageBytes,
+              mimeType: choice.mimeType,
+              sourceType: choice.sourceType,
+              saveForReuse: choice.saveForReuse,
+            )
+          : await provider.signDocumentField(
+              documentId: id,
+              fieldId: field!.id,
+              signatureAssetId: choice.signatureAssetId,
+              imageBytes: choice.imageBytes,
+              mimeType: choice.mimeType,
+              sourceType: choice.sourceType,
+              saveForReuse: choice.saveForReuse,
+            );
+      if (!mounted) return;
+      if (result == null) {
+        setState(
+          () =>
+              _error = provider.builderError ?? 'Could not sign this document.',
+        );
+      } else {
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _outputForm({required bool export}) async {
+    final layout = _layout;
+    if (_rendering || layout == null || _builder?.viewerCanExport != true) {
+      return;
+    }
+    setState(() {
+      _rendering = true;
+      _error = null;
+    });
+    try {
+      if (_dirty && !await _save()) return;
+      if (!mounted) return;
+      final bytes = await buildDocuTrackerDesignedPrintPdf(
+        document: _doc,
+        signatureFields: _signatureFields,
+        memo: _memo,
+        pages: _builder?.pages ?? const [],
+      );
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        throw StateError('The saved Printed Form could not be rendered.');
+      }
+      final name = _doc.documentNumber ?? 'DocuTracker document';
+      if (export) {
+        await Printing.sharePdf(bytes: bytes, filename: '$name.pdf');
+      } else {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => Dialog(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 900),
+              child: PdfPreview(
+                build: (_) async => bytes,
+                pdfFileName: '$name.pdf',
+                initialPageFormat: PdfPageFormat(
+                  layout.pageWidth,
+                  layout.pageHeight,
+                ),
+                canChangePageFormat: false,
+                canChangeOrientation: false,
+              ),
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not render the saved form. Check your export access and try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _rendering = false);
+    }
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
@@ -320,7 +440,6 @@ class _DocuTrackerDesignedFormFillScreenState
       final factor = math.exp((-scroll.scrollDelta.dy / 300).clamp(-4.0, 4.0));
       if (!mounted) return;
       setState(() {
-        _fitWidth = false;
         _zoom = (_zoom * factor).clamp(0.5, 3.0);
       });
     });
@@ -357,6 +476,15 @@ class _DocuTrackerDesignedFormFillScreenState
   @override
   Widget build(BuildContext context) {
     final layout = _layout;
+    final supplemental = _builder?.supplementalSignatures ?? const [];
+    final signable = _signatureFields.where(
+      (field) => field.canSign && !field.isSigned,
+    );
+    final signOff = _builder?.supplementalSignOff;
+    final canAddSignature =
+        _builder?.canAddOwnSignature == true &&
+        signOff == null &&
+        signable.isEmpty;
     return PopScope(
       canPop: !(_dirty && _canEdit),
       onPopInvokedWithResult: (didPop, _) async {
@@ -371,6 +499,36 @@ class _DocuTrackerDesignedFormFillScreenState
         appBar: AppBar(
           title: Text(_doc.title.isEmpty ? 'Fill form' : _doc.title),
           actions: [
+            if (supplemental.isNotEmpty)
+              IconButton(
+                tooltip: 'View supplemental sign-offs',
+                icon: const Icon(Icons.post_add_outlined),
+                onPressed: _loading
+                    ? null
+                    : () => showDialog<void>(
+                        context: context,
+                        builder: (_) => DocuTrackerSupplementalPreview(
+                          reference: _doc.documentNumber ?? _doc.title,
+                          signatures: supplemental,
+                        ),
+                      ),
+              ),
+            if (_builder?.viewerCanExport == true && layout != null) ...[
+              IconButton(
+                tooltip: 'Preview and print',
+                icon: const Icon(Icons.print_outlined),
+                onPressed: _rendering || _saving || _loading
+                    ? null
+                    : () => _outputForm(export: false),
+              ),
+              IconButton(
+                tooltip: 'Export PDF',
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                onPressed: _rendering || _saving || _loading
+                    ? null
+                    : () => _outputForm(export: true),
+              ),
+            ],
             if (_canEdit)
               Padding(
                 padding: const EdgeInsets.only(right: 8),
@@ -392,13 +550,27 @@ class _DocuTrackerDesignedFormFillScreenState
                   label: Text(_saving ? 'Saving…' : 'Save Draft'),
                 ),
               ),
-            IconButton(
-              tooltip: 'Signatures',
-              onPressed: _loading
-                  ? null
-                  : () => unawaited(_openBuilderForSignatures()),
-              icon: const Icon(Icons.draw_outlined),
-            ),
+            if (signable.isNotEmpty || signOff != null || canAddSignature)
+              PopupMenuButton<String>(
+                tooltip: 'Signatures',
+                enabled: !_loading && layout != null && !_rendering && !_saving,
+                icon: const Icon(Icons.draw_outlined),
+                onSelected: (value) => unawaited(_signOnForm(value)),
+                itemBuilder: (_) => [
+                  if (signOff != null)
+                    const PopupMenuItem(
+                      value: 'supplemental',
+                      child: Text('Complete Supplemental Sign-off'),
+                    ),
+                  if (canAddSignature)
+                    const PopupMenuItem(
+                      value: 'own',
+                      child: Text('Add my signature'),
+                    ),
+                  for (final field in signable)
+                    PopupMenuItem(value: field.id, child: Text(field.label)),
+                ],
+              ),
           ],
         ),
         body: Column(
@@ -452,11 +624,9 @@ class _DocuTrackerDesignedFormFillScreenState
               canZoomOut: !_loading && _zoom > 0.5,
               canZoomIn: !_loading && _zoom < 3,
               onZoomOut: () => setState(() {
-                _fitWidth = false;
                 _zoom = (_zoom - 0.1).clamp(0.5, 3.0);
               }),
               onZoomIn: () => setState(() {
-                _fitWidth = false;
                 _zoom = (_zoom + 0.1).clamp(0.5, 3.0);
               }),
               onFitPage: () => setState(() {
@@ -715,49 +885,71 @@ class _DocuTrackerDesignedFormFillScreenState
 
   Widget _signatureSlot(LocatorPrintElement element) {
     final source = element.source.trim();
-    DocuTrackerSignatureField? field;
-    for (final candidate in _signatureFields) {
-      final label = candidate.label.toLowerCase();
-      final key = source.replaceAll('_', ' ');
-      final catalog =
-          docuTrackerPrintLayoutSignatures()[source]?.toLowerCase() ?? '';
-      if (label.contains(key) ||
-          key.contains(label) ||
-          (catalog.isNotEmpty && catalog == label)) {
-        field = candidate;
-        break;
-      }
-    }
-    final bytes = field?.signatureImageBytes;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: Colors.black54, width: 0.8)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: bytes != null && bytes.isNotEmpty
-                ? Image.memory(bytes, fit: BoxFit.contain)
-                : const SizedBox.shrink(),
+    final signatory =
+        docuTrackerPrintSignatoriesFromFields(_signatureFields)[source] ??
+        const LocatorPrintedSignatory();
+    final bytes = signatory.signatureBytes;
+    final styled =
+        element.fontFamily != null ||
+        docuTrackerPdfLayout(_layout!).fontFamily != null;
+    final named = element.signatureStyle != 'csc' || source != 'applicant';
+    final nameSize = styled || element.signatureStyle == 'csc'
+        ? element.fontSize
+        : element.fontSize.clamp(8, 12).toDouble();
+    final captionSize = element.signatureStyle == 'csc'
+        ? element.fontSize
+        : styled
+        ? (element.fontSize * .75).clamp(6, 54).toDouble()
+        : 8.0;
+    final name = SizedBox(
+      height: styled || element.signatureStyle == 'csc' ? nameSize * 1.2 : 14,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          signatory.name,
+          style: TextStyle(
+            fontSize: nameSize,
+            fontWeight: FontWeight.bold,
+            color: Colors.black,
           ),
-          Text(
-            element.showLabel
-                ? (element.label.trim().isEmpty
-                      ? (docuTrackerPrintLayoutSignatures()[source] ?? source)
-                      : element.label)
-                : '',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: element.fontSize, color: Colors.black87),
-          ),
-        ],
+        ),
       ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: bytes != null && bytes.isNotEmpty
+              ? Image.memory(bytes, fit: BoxFit.contain)
+              : const SizedBox.shrink(),
+        ),
+        if (named && element.signatureStyle != 'csc') name,
+        const Divider(height: 3, thickness: .7, color: Colors.black54),
+        if (named && element.signatureStyle == 'csc') name,
+        Text(
+          locatorSignatureCaption(element, signatory),
+          textAlign: switch (element.align) {
+            'center' => TextAlign.center,
+            'right' => TextAlign.right,
+            _ => TextAlign.left,
+          },
+          maxLines: 2,
+          overflow: TextOverflow.clip,
+          style: TextStyle(fontSize: captionSize, color: Colors.black87),
+        ),
+      ],
     );
   }
 
   Widget _staticTable(LocatorPrintElement element) {
     if (element.cells.isEmpty) return const SizedBox.shrink();
+    final values = docuTrackerFillValuesFromDocument(_doc, memo: _memo);
+    final rowHeight = element.height / element.cells.length;
     return Table(
+      columnWidths: {
+        for (final (index, weight) in element.columnWidths.indexed)
+          index: FlexColumnWidth(weight),
+      },
       border: element.borders
           ? TableBorder.all(color: Colors.black87, width: 0.6)
           : null,
@@ -766,15 +958,14 @@ class _DocuTrackerDesignedFormFillScreenState
           TableRow(
             children: [
               for (final cell in row)
-                Padding(
+                Container(
+                  height: rowHeight,
                   padding: const EdgeInsets.all(3),
                   child: Text(
                     cell.kind == 'field'
-                        ? (docuTrackerFillValuesFromDocument(
-                                _doc,
-                              )[cell.source] ??
-                              '')
+                        ? (values[cell.source] ?? '')
                         : cell.text,
+                    overflow: TextOverflow.clip,
                     style: TextStyle(
                       fontSize: element.fontSize,
                       color: Colors.black,

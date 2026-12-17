@@ -16,13 +16,15 @@ abstract final class DocuTrackerDocumentVisibility {
     return x.isNotEmpty && x == y;
   }
 
-  /// Creator (or an admin) may remove an unsubmitted native draft from the list.
+  /// Creator (or an admin) may remove an unsubmitted DocuTracker draft.
   static bool canDeleteDraft(
     DocuTrackerDocument doc, {
     required String userId,
     bool isAdmin = false,
   }) {
-    if (doc.sourceOnly) return false;
+    if (doc.sourceOnly || (doc.sourceModule?.trim().isNotEmpty ?? false)) {
+      return false;
+    }
     final id = doc.id?.trim() ?? '';
     if (id.isEmpty) return false;
     if (doc.sentTime != null) return false;

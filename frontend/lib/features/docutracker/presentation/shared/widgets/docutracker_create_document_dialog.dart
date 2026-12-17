@@ -106,18 +106,7 @@ IconData docuTrackerCreateTypeIcon(DocumentType type) {
 /// Short, honest description shown on type cards.
 @visibleForTesting
 String docuTrackerCreateTypeDescription(DocumentType type) {
-  if (type == DocumentType.memo) {
-    return 'Official memorandum layout with To, Subject, Date, body, and '
-        'copy furnished. Print and Export PDF use this same official form.';
-  }
-  if (type == DocumentType.purchaseRequest) {
-    return 'Editable purchase-request starter draft with line items. This is '
-        'not a certified LGU PR form — complete and route it in the editor. '
-        'Print and Export PDF use this same official form.';
-  }
-  return 'A routed document draft. When this type has a Printed form layout, '
-      'you fill that form; otherwise you use the document editor. Print / '
-      'Export PDF uses the admin printed form when one is saved.';
+  return 'Create a ${type.displayName} using its published workflow and Printed Form.';
 }
 
 class DocuTrackerCreateDocumentResult {

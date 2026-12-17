@@ -1444,7 +1444,8 @@ class _DocuTrackerDocumentBuilderScreenState
         );
         if (designed != null && designed.isNotEmpty) return designed;
       } catch (error) {
-        if (needsSupplemental ||
+        if (document.printFormSelection == 'custom' ||
+            needsSupplemental ||
             (error is DioException &&
                 const {401, 403, 404}.contains(error.response?.statusCode))) {
           rethrow;

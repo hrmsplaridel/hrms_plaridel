@@ -9,6 +9,8 @@ void main() {
     required String type,
     String? id = '11111111-1111-1111-1111-111111111111',
     bool sourceOnly = false,
+    String? printFormSelection,
+    String registrationMode = 'native',
   }) => DocuTrackerDocument(
     id: id,
     documentType: type,
@@ -16,13 +18,12 @@ void main() {
     description: 'Body text',
     status: DocumentStatus.pending,
     sourceOnly: sourceOnly,
+    printFormSelection: printFormSelection,
+    registrationMode: registrationMode,
   );
 
   test('memo and purchase request attempt designed fill when an id exists', () {
-    expect(
-      docuTrackerShouldAttemptDesignedFormFill(doc(type: 'memo')),
-      isTrue,
-    );
+    expect(docuTrackerShouldAttemptDesignedFormFill(doc(type: 'memo')), isTrue);
     expect(
       docuTrackerShouldAttemptDesignedFormFill(doc(type: 'purchaseRequest')),
       isTrue,
@@ -32,6 +33,31 @@ void main() {
   test('custom types with an id attempt fill mode', () {
     expect(
       docuTrackerShouldAttemptDesignedFormFill(doc(type: 'travel_order')),
+      isTrue,
+    );
+  });
+
+  test('built-in forms and external registrations bypass custom fill', () {
+    expect(
+      docuTrackerShouldAttemptDesignedFormFill(
+        doc(type: 'memo', printFormSelection: 'official'),
+      ),
+      isFalse,
+    );
+    expect(
+      docuTrackerShouldAttemptDesignedFormFill(
+        doc(
+          type: 'memo',
+          printFormSelection: 'custom',
+          registrationMode: 'external',
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      docuTrackerShouldAttemptDesignedFormFill(
+        doc(type: 'memo', printFormSelection: 'custom'),
+      ),
       isTrue,
     );
   });

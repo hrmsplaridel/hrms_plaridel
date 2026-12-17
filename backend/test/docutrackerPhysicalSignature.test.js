@@ -389,6 +389,19 @@ test('recordPhysicalSignature enforces evidence policies, standalone recording, 
     };
   };
 
+  const stalePool = mkMockPool({});
+  await assert.rejects(
+    recordPhysicalSignature(stalePool, { id: USER_ID, role: 'employee' }, DOC_ID, {
+      acknowledged_personal_signature: true,
+      workflow_action: 'standalone',
+      expected_workflow_state: 'stale-receipt-state',
+    }),
+    { code: 'CONFLICT' },
+  );
+  assert.ok(stalePool.queries.some((sql) => sql.includes('FOR UPDATE')));
+  assert.ok(stalePool.queries.includes('ROLLBACK'));
+  assert.ok(!stalePool.queries.some((sql) => sql.includes('INSERT INTO docutracker_physical_signatures')));
+
   // Optional evidence omitted succeeds for standalone recording.
   const okPool = mkMockPool({ evidencePolicy: 'optional' });
   const res = await recordPhysicalSignature(

@@ -161,6 +161,7 @@ DocuTrackerStepSignaturePlan docuTrackerStepSignaturePlan({
   bool finalApproval = false,
   bool currentOccurrenceSigned = false,
   bool actingAsOic = false,
+  bool requireServerFieldPermission = false,
 }) {
   if (currentOccurrenceSigned) {
     return const DocuTrackerStepSignaturePlan.alreadySigned();
@@ -170,6 +171,7 @@ DocuTrackerStepSignaturePlan docuTrackerStepSignaturePlan({
       .where(
         (field) =>
             !field.isSigned &&
+            (!requireServerFieldPermission || field.canSign) &&
             (actingAsOic
                 ? field.canSignAsOic
                 : field.assignedSignerId == userId) &&
@@ -188,6 +190,9 @@ DocuTrackerStepSignaturePlan docuTrackerStepSignaturePlan({
   });
   if (mine.isNotEmpty) {
     return DocuTrackerStepSignaturePlan.existingField(mine.first.id);
+  }
+  if (requireServerFieldPermission && !canAddOwnSignature) {
+    return const DocuTrackerStepSignaturePlan.unavailable();
   }
   final official = _officialSlotFor(
     userId,

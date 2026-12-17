@@ -6,7 +6,6 @@ const { requireAdmin } = require('../middleware/rbac');
 const { withHeavyWork } = require('../middleware/heavyWork');
 const {
   mergeLocatorBackground,
-  validateLocatorBackground,
 } = require('../services/locatorPrintTemplates');
 const { checkPrintBackgroundSize } = require('../services/printLayoutPageSettings');
 const {
@@ -18,6 +17,8 @@ const {
 const { printSnapshotMeta } = require('../services/docutrackerPrintSnapshot');
 const { listSupplementalSignatures } = require('../services/docutrackerDocumentBuilderService');
 const { appendSupplementalPdf } = require('../services/docutrackerSupplementalPdf');
+const { normalizeBackgroundPlacement, prepareDocuTrackerBackground,
+  renderStoredDocuTrackerBackground } = require('../services/docutrackerPrintBackground');
 
 function isUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -212,6 +213,12 @@ async function checkOrientation(background, layout) {
 router.get('/types/:documentType', requireAdmin, async (req, res) => {
   try {
     const row = await typeVersion(pool, req.params.documentType);
+    const { rows: [published] } = await pool.query(
+      `SELECT steps->0->'print_form_snapshot' AS printed_form
+       FROM docutracker_routing_config_versions
+       WHERE document_type = $1 ORDER BY version DESC LIMIT 1`,
+      [row.document_type],
+    );
     let letterhead = null;
     try {
       const q = await pool.query(
@@ -228,6 +235,7 @@ router.get('/types/:documentType', requireAdmin, async (req, res) => {
     res.json({
       ...metadata(row),
       ...officialLetterheadFields(letterhead),
+      print_form_needs_publish: (published?.printed_form?.print_template_version_id ?? null) !== (row.id ?? null),
     });
   } catch (e) {
     failure(res, e);
@@ -245,9 +253,6 @@ router.post('/types/:documentType', requireAdmin, file, async (req, res) => {
       req.body.display_name,
     );
     const current = await typeVersion(client, key, true);
-    const uploaded = req.file
-      ? await validateLocatorBackground(req.file.buffer, req.file.mimetype)
-      : null;
     const remove = req.body.remove_background === 'true';
     const printLayout = normalizeDocuTrackerPrintLayout(
       req.body.print_layout === undefined
@@ -259,13 +264,16 @@ router.post('/types/:documentType', requireAdmin, file, async (req, res) => {
         status: 400,
       });
     }
-    const background = remove
-      ? null
-      : uploaded || current.background_pdf || null;
-    if (background) {
-      await validateLocatorBackground(background, 'application/pdf');
+    const background = remove ? null : req.file?.buffer || current.background_pdf || null;
+    const sourceMime = !remove && (req.file?.mimetype || current.print_layout?.background_source_mime);
+    if (background && sourceMime) {
+      printLayout.background_placement ??= normalizeBackgroundPlacement(current.print_layout?.background_placement);
+      await prepareDocuTrackerBackground(background, sourceMime, printLayout);
+      printLayout.background_source_mime = sourceMime;
+    } else {
+      delete printLayout.background_placement;
+      await checkOrientation(background, printLayout);
     }
-    await checkOrientation(background, printLayout);
     const q = await client.query(
       `INSERT INTO docutracker_print_template_versions
         (document_type, background_pdf, background_name, created_by, print_layout)
@@ -311,7 +319,7 @@ router.get(
       res
         .set('Content-Type', 'application/pdf')
         .set('Cache-Control', 'no-store')
-        .send(row.background_pdf);
+        .send(await renderStoredDocuTrackerBackground(row));
     } catch (e) {
       failure(res, e);
     }
@@ -331,7 +339,7 @@ router.post(
         });
       }
       const bytes = await mergeLocatorBackground(
-        version.background_pdf,
+        await renderStoredDocuTrackerBackground(version),
         req.file.buffer,
         version.print_layout,
       );
@@ -388,11 +396,12 @@ router.post(
         req.body.remove_background === 'true'
           ? null
           : uploaded
-            ? await validateLocatorBackground(
+            ? await prepareDocuTrackerBackground(
                 uploaded.buffer,
                 uploaded.mimetype,
+                printLayout,
               )
-            : current?.background_pdf || null;
+            : await renderStoredDocuTrackerBackground(current, printLayout);
       const bytes = await mergeLocatorBackground(
         background,
         overlay.buffer,
@@ -407,6 +416,22 @@ router.post(
     }
   }),
 );
+
+router.post('/preview-background', requireAdmin, file, withHeavyWork(async (req, res) => {
+  try {
+    const layout = normalizeDocuTrackerPrintLayout(req.body.print_layout);
+    if (!layout || (!req.file && !req.body.document_type)) {
+      throw Object.assign(new Error('Choose a background file and a page layout.'), { status: 400 });
+    }
+    const pdf = req.file
+      ? await prepareDocuTrackerBackground(req.file.buffer, req.file.mimetype, layout)
+      : await renderStoredDocuTrackerBackground(await typeVersion(pool, req.body.document_type), layout);
+    if (!pdf) throw Object.assign(new Error('No saved background to position.'), { status: 404 });
+    res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store').send(pdf);
+  } catch (error) {
+    failure(res, error);
+  }
+}));
 
 router.get('/letterheads/:documentType', async (req, res) => {
   try {
@@ -455,7 +480,9 @@ router.get('/documents/:id', async (req, res) => {
 
 router.post(
   '/documents/:id/render',
-  file,
+  (req, res, next) => draftUpload.fields([{ name: 'file', maxCount: 1 }, { name: 'continuation', maxCount: 1 }])(
+    req, res, (error) => error ? res.status(400).json({ error: 'Use PDF files up to 5 MB each.' }) : next()
+  ),
   withHeavyWork(async (req, res) => {
     try {
       const row = await documentPrintVersion(req.params.id, req.user, { forExport: true });
@@ -465,7 +492,9 @@ router.post(
           { status: 404 },
         );
       }
-      if (!req.file) {
+      const overlay = req.files?.file?.[0] || req.file;
+      const continuation = req.files?.continuation?.[0];
+      if (!overlay) {
         throw Object.assign(new Error('Generated PDF required'), {
           status: 400,
         });
@@ -476,11 +505,25 @@ router.post(
           { status: 409 },
         );
       }
-      const original = await mergeLocatorBackground(
-        row.background_pdf,
-        req.file.buffer,
+      let original = await mergeLocatorBackground(
+        await renderStoredDocuTrackerBackground(row),
+        overlay.buffer,
         row.print_layout,
       );
+      if (continuation) {
+        const output = await PDFDocument.load(original);
+        const extra = await PDFDocument.load(continuation.buffer);
+        const count = extra.getPageCount();
+        if (!count || count + output.getPageCount() > 100) {
+          throw Object.assign(new Error('The designed form and continuation must fit within 100 pages.'), { status: 400 });
+        }
+        for (const page of extra.getPages()) {
+          const { width, height } = page.getSize();
+          checkPrintBackgroundSize(width, height, row.print_layout);
+        }
+        for (const page of await output.copyPages(extra, extra.getPageIndices())) output.addPage(page);
+        original = Buffer.from(await output.save());
+      }
       const bytes = await withSupplementalSignOff(original, row, req.user);
       res
         .set('Content-Type', 'application/pdf')

@@ -14,7 +14,7 @@ const {
   getEmployeeDepartmentForDate,
   resolveDepartmentReviewers,
 } = require('./departmentReviewerService');
-const { snapshotFromTypeDefault } = require('./docutrackerPrintSnapshot');
+const { snapshotFromTypeDefault, snapshotFromPublishedWorkflow } = require('./docutrackerPrintSnapshot');
 const { LEVELS, classificationOf, isProtectedDocument, canTightenClassification, projectDocumentHistory } =
   require('./docutrackerConfidentiality');
 const { writeGovernanceAudit } = require('./docutrackerGovernanceAudit');
@@ -1731,9 +1731,9 @@ const DEPARTMENT_REVIEW_REASSIGNMENT_MESSAGE =
   'The assigned reviewer for this department review step is no longer an eligible reviewer. An administrator must reassign this document through Admin Recovery before any workflow action can be taken.';
 
 /** Null for non-department steps; otherwise whether the persisted holder may still review. */
-async function getDepartmentReviewHolderStatus(client, document) {
+async function getDepartmentReviewHolderStatus(client, document, routingConfig = null) {
   if (!document) return null;
-  const config = await getRoutingConfig(client, document.document_type, document.workflow_version || null);
+  const config = routingConfig || await getRoutingConfig(client, document.document_type, document.workflow_version || null);
   const stepConfig = getStepByOrder(parseSteps(config?.steps || []), Number(document.current_step || 1));
   if (!stepConfig || !isDynamicDepartmentAssigneeSource(stepConfig.assignee_source)) return null;
   let eligible = [];
@@ -3658,19 +3658,67 @@ async function deleteOwnDraft(pool, user, documentId) {
     );
     const document = locked.rows[0];
     if (!document || document.deleted_at) throw notFoundError('Document not found');
-    if (!isNativeDocuTrackerDocument(document) || document.registration_mode === 'external') {
+    const access = { user, document };
+    if (!(await canUserPerformDocumentAction(client, { ...access, action: 'view' }))) {
+      throw forbiddenError('You do not have permission to delete this document');
+    }
+    if (!isNativeDocuTrackerDocument(document)) {
       throw validationError('Only a DocuTracker draft can be deleted here');
     }
-    if (!isDraftOrWipDocument(document)) {
+    const external = document.registration_mode === 'external';
+    if (!isDraftOrWipDocument(document) ||
+        document.submitted_at || document.sent_time || document.current_step_occurrence_id ||
+        document.current_holder_id || Number(document.current_step) > 0 ||
+        document.reviewed_time || document.completed_at || document.cancelled_at ||
+        document.archived_at || document.released_at || document.physical_receipt_gate_handoff_id ||
+        (!external && document.last_confirmed_physical_custodian_id)) {
       throw validationError('Only an unsubmitted draft can be deleted');
     }
-    const allowed = await canUserPerformDocumentAction(client, {
-      user,
-      document,
-      action: 'delete',
-    });
-    if (!allowed) {
-      throw forbiddenError('You can only delete your own unsubmitted draft');
+    if (!(await canUserPerformDocumentAction(client, { ...access, action: 'delete' }))) {
+      throw forbiddenError('You do not have permission to delete this draft');
+    }
+    const permissions = permissionContext(user, document.document_type);
+    const deleteRows = await fetchPermissionRows(client, { ...permissions, role: user.role, action: 'delete' });
+    if (resolvePermissionDecisionFromRows(deleteRows, permissions) === false) {
+      throw forbiddenError('You do not have permission to delete this draft');
+    }
+    // Check durable evidence under the same document lock used by workflow,
+    // signing and custody writers. A legacy draft status alone is insufficient.
+    const evidence = await client.query(
+      `SELECT EXISTS (
+        SELECT 1 FROM docutracker_document_history WHERE document_id = $1::uuid
+          AND (action IS NULL OR action NOT IN ('created', 'metadata_updated', 'remark')
+            OR oic_designation_id IS NOT NULL OR on_behalf_of_user_id IS NOT NULL
+            OR NULLIF(metadata->>'oic_designation_id', '') IS NOT NULL)
+        UNION ALL SELECT 1 FROM docutracker_routing_records WHERE document_id = $1::uuid
+        UNION ALL SELECT 1 FROM docutracker_transition_requests WHERE document_id = $1::uuid
+        UNION ALL SELECT 1 FROM docutracker_physical_handoffs
+          WHERE document_id = $1::uuid OR replacement_document_id = $1::uuid
+        UNION ALL SELECT 1 FROM docutracker_custody_events WHERE document_id = $1::uuid
+          AND (NOT $2::boolean OR event_type <> 'custody_registered' OR handoff_id IS NOT NULL)
+        UNION ALL SELECT 1 FROM docutracker_signature_fields WHERE document_id = $1::uuid
+          AND (signed_at IS NOT NULL OR signed_by IS NOT NULL OR signature_asset_id IS NOT NULL OR locked_at IS NOT NULL)
+        UNION ALL SELECT 1 FROM docutracker_physical_signatures WHERE document_id = $1::uuid
+        UNION ALL SELECT 1 FROM docutracker_signature_enrollment_events WHERE document_id = $1::uuid
+        UNION ALL SELECT 1 FROM signature_integrity_receipts
+          WHERE sealed_manifest #>> '{payload,scope}' = 'native_document'
+            AND sealed_manifest #>> '{payload,record_id}' = $1::uuid::text
+        UNION ALL SELECT 1 FROM docutracker_oic_designations WHERE memo_document_id = $1::uuid
+        UNION ALL SELECT 1 FROM docutracker_oic_memo_extractions WHERE memo_document_id = $1::uuid
+      ) AS protected`,
+      [documentId, external],
+    );
+    if (evidence.rows[0].protected) {
+      throw conflictError('This draft has workflow, custody, signing, or OIC records and cannot be deleted');
+    }
+    if (external) {
+      // Keep the registered original and its custody audit when discarding a draft.
+      await client.query(
+        `UPDATE docutracker_documents SET deleted_at = now(), updated_at = now() WHERE id = $1::uuid`,
+        [documentId],
+      );
+      await client.query('COMMIT');
+      return null;
     }
     const file = await loadCurrentAttachment(client, document);
     const canRemoveFile = file && !(await hasOtherFileReferences(client, file.file_path, {
@@ -4302,10 +4350,9 @@ async function createDocument(pool, user, input) {
     );
     const originatingDepartmentId = creatorDepartment?.departmentId || null;
 
-    const printSnapshot = await snapshotFromTypeDefault(
-      client,
-      input.document_type,
-    );
+    const printSnapshot = input.source_module
+      ? await snapshotFromTypeDefault(client, input.document_type)
+      : await snapshotFromPublishedWorkflow(client, input.document_type, routingConfig);
 
     const docRes = await client.query(
       `INSERT INTO docutracker_documents
@@ -4603,6 +4650,48 @@ async function describePhysicalApproval(client, user, document) {
   };
 }
 
+function workflowActionState(document, user) {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    user.id, document.id, document.status, document.workflow_version, document.current_step,
+    document.current_step_occurrence_id, document.current_holder_id,
+    document.physical_receipt_gate_handoff_id, document.sent_time, document.updated_at,
+  ])).digest('hex');
+}
+
+function assertWorkflowActionState(document, user, expectedState) {
+  if (expectedState !== undefined && expectedState !== workflowActionState(document, user)) {
+    throw conflictError('The document workflow changed. Review the available actions again.');
+  }
+}
+
+async function getReceiptWorkflowActions(client, { user, document, config, isMayorFinal }) {
+  const holderStatus = await getDepartmentReviewHolderStatus(client, document, config);
+  if (holderStatus && !holderStatus.holderEligible) return [];
+  const step = Number(document.current_step || 1);
+  const actions = [];
+  for (const action of ['approve', 'forward']) {
+    if (!TRANSITION_ALLOWED_FROM[action].has(normalizeStatus(document.status))) continue;
+    if (action === 'forward' && !nextStepFromConfig(config, step)) continue;
+    const args = { user, document, action, config, exactOicOnly: true };
+    const authority = await authorizeStepWorkflowAction(client, args);
+    if (!authority.allowed) continue;
+    if (action === 'approve' && isMayorFinal && !(await isAuthorizedMayorOrOic(client, {
+      document, userId: user.id, oicDesignation: authority.oic_designation || null,
+    }))) continue;
+    const signing = authority.oic_designation
+      ? await authorizeStepWorkflowAction(client, { ...args, oicActionOverride: 'sign_in_app' })
+      : null;
+    const canSignInApp = !authority.oic_designation ||
+      (signing?.allowed === true && signing.oic_designation?.id === authority.oic_designation.id);
+    actions.push({
+      action,
+      can_sign_in_app: canSignInApp,
+      acting_as_oic: Boolean(authority.oic_designation),
+    });
+  }
+  return actions;
+}
+
 async function transitionDocument(pool, user, documentId, action, payload = {}, options = {}) {
   const joined = options.joinTransaction === true;
   if (joined && !options.client) {
@@ -4651,6 +4740,7 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
       }
     }
 
+    assertWorkflowActionState(doc, user, payload.expected_workflow_state);
     if (TERMINAL_STATUSES.has(status)) {
       throw validationError(`Cannot ${action} document in ${status} status`);
     }
@@ -4679,6 +4769,7 @@ async function transitionDocument(pool, user, documentId, action, payload = {}, 
         document: doc,
         action,
         lockForShare: true,
+        exactOicOnly: options.exactOicOnly === true || payload.expected_workflow_state !== undefined,
         config,
       });
       if (!stepAuth.allowed) {
@@ -5954,4 +6045,7 @@ module.exports = {
   describeViewerReleaseAccess,
   typeRequiresRelease,
   validateDocumentWorkflowFinalAuthority,
+  workflowActionState,
+  assertWorkflowActionState,
+  getReceiptWorkflowActions,
 };

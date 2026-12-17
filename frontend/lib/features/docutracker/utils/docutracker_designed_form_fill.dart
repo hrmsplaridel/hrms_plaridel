@@ -11,7 +11,12 @@ import 'package:hrms_plaridel/features/docutracker/utils/docutracker_print_layou
 /// source screens. Navigation still falls back to the official/editor page
 /// when no custom layout is saved.
 bool docuTrackerShouldAttemptDesignedFormFill(DocuTrackerDocument document) {
-  if (document.sourceOnly) return false;
+  if (document.sourceOnly ||
+      document.isExternalRegistration ||
+      (document.sourceModule?.trim().isNotEmpty ?? false) ||
+      document.printFormSelection == 'official') {
+    return false;
+  }
   final id = document.id?.trim() ?? '';
   return id.isNotEmpty;
 }

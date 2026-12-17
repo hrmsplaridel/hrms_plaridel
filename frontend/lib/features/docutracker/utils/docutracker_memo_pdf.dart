@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document_table.dart';
+import 'package:hrms_plaridel/features/docutracker/models/document_purchase_items.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_memo_layout.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_signature_geometry.dart';
@@ -274,7 +275,9 @@ Future<Uint8List> buildDocuTrackerMemoPdf({
             maxLines: 1,
             textAlign: pw.TextAlign.center,
             style: pw.TextStyle(
-              fontSize: _points(DocuTrackerMemoLayout.signatoryPositionFontSize - 1.5),
+              fontSize: _points(
+                DocuTrackerMemoLayout.signatoryPositionFontSize - 1.5,
+              ),
               fontStyle: pw.FontStyle.italic,
             ),
           ),
@@ -481,7 +484,10 @@ int _plainLength(pw.Widget widget) {
 /// Converts the Memo body's Quill delta into flowing PDF paragraphs.
 /// Supports bold, italic, underline, strike, size, headings, alignment,
 /// bullet/numbered lists, and [DocumentTable] embeds. Other embeds are skipped.
-List<pw.Widget> docuTrackerMemoBodyWidgets(List<Map<String, dynamic>> delta) {
+List<pw.Widget> docuTrackerMemoBodyWidgets(
+  List<Map<String, dynamic>> delta, {
+  bool includePurchaseItems = false,
+}) {
   final widgets = <pw.Widget>[];
   var spans = <pw.InlineSpan>[];
   var ordered = 0;
@@ -588,10 +594,46 @@ List<pw.Widget> docuTrackerMemoBodyWidgets(List<Map<String, dynamic>> delta) {
 
   for (final operation in delta) {
     final insert = operation['insert'];
+    if (includePurchaseItems &&
+        insert is Map &&
+        insert.containsKey(DocumentPurchaseItems.embedType)) {
+      final items = DocumentPurchaseItems.decode(
+        insert[DocumentPurchaseItems.embedType],
+      );
+      flushOpenSpans();
+      widgets.add(pw.SizedBox(height: 6));
+      widgets.add(
+        _bodyPdfTable(
+          items.rows,
+          columnWeights: const [1, 1, 3, 1, 1, 1],
+          headers: DocumentPurchaseItems.headers,
+        ),
+      );
+      if (items.total.trim().isNotEmpty) {
+        widgets.add(
+          pw.Text(
+            'Total: ${items.total}',
+            style: pw.TextStyle(
+              fontSize: _bodyPointSize,
+              fontWeight: pw.FontWeight.bold,
+            ),
+          ),
+        );
+      }
+      trailingBlankLines = 0;
+      continue;
+    }
     final table = DocumentTable.tryFromInsert(insert);
     if (table != null) {
       flushOpenSpans();
-      widgets.add(_memoPdfTable(table));
+      widgets.add(pw.SizedBox(height: 6));
+      widgets.add(
+        _bodyPdfTable(
+          table.cells,
+          columnWeights: List.filled(table.columnCount, 1.0),
+        ),
+      );
+      widgets.add(pw.SizedBox(height: 6));
       trailingBlankLines = 0;
       continue;
     }
@@ -614,24 +656,27 @@ List<pw.Widget> docuTrackerMemoBodyWidgets(List<Map<String, dynamic>> delta) {
   return widgets.sublist(0, widgets.length - trailingBlankLines);
 }
 
-pw.Widget _memoPdfTable(DocumentTable table) {
+pw.Widget _bodyPdfTable(
+  List<List<String>> rows, {
+  required List<double> columnWeights,
+  List<String>? headers,
+}) {
   final cellStyle = pw.TextStyle(fontSize: _bodyPointSize);
   pw.Widget cell(String text) => pw.Padding(
     padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
     child: pw.Text(text.isEmpty ? ' ' : text, style: cellStyle),
   );
-  return pw.Padding(
-    padding: const pw.EdgeInsets.symmetric(vertical: 6),
-    child: pw.Table(
-      border: pw.TableBorder.all(width: 0.6, color: PdfColors.grey700),
-      columnWidths: {
-        for (var index = 0; index < table.columnCount; index++)
-          index: const pw.FlexColumnWidth(1),
-      },
-      children: [
-        for (final row in table.cells)
-          pw.TableRow(children: [for (final value in row) cell(value)]),
-      ],
-    ),
+  return pw.Table(
+    border: pw.TableBorder.all(width: 0.6, color: PdfColors.grey700),
+    columnWidths: {
+      for (final (index, weight) in columnWeights.indexed)
+        index: pw.FlexColumnWidth(weight),
+    },
+    children: [
+      if (headers != null)
+        pw.TableRow(repeat: true, children: headers.map(cell).toList()),
+      for (final row in rows)
+        pw.TableRow(children: [for (final value in row) cell(value)]),
+    ],
   );
 }

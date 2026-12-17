@@ -525,9 +525,11 @@ class _DocuTrackerWorkflowEditorScreenState
 
   bool get _canPublish =>
       _isAdminUser() &&
-      _hasUnsavedChanges &&
+      (_hasUnsavedChanges || _printFormNeedsPublish) &&
       _restrictionErrors().isEmpty &&
       !_saving;
+
+  bool _printFormNeedsPublish = false;
 
   String? _validateStepDraft(WorkflowStep step) {
     final label = (step.label ?? '').trim();
@@ -999,6 +1001,11 @@ class _DocuTrackerWorkflowEditorScreenState
           child: DocuTrackerPrintSettings(
             documentType: widget.initialConfig.documentType.value,
             displayName: widget.initialConfig.documentType.displayName,
+            onPublicationNeeded: (needed) {
+              if (mounted && needed != _printFormNeedsPublish) {
+                setState(() => _printFormNeedsPublish = needed);
+              }
+            },
           ),
         ),
       );

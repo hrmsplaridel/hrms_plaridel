@@ -11,6 +11,8 @@ DocuTrackerDocument _doc({
   int? step,
   DateTime? sentTime,
   bool sourceOnly = false,
+  String? sourceModule,
+  String registrationMode = 'native',
 }) => DocuTrackerDocument(
   id: id,
   documentType: 'memo',
@@ -21,6 +23,8 @@ DocuTrackerDocument _doc({
   currentStep: step,
   sentTime: sentTime,
   sourceOnly: sourceOnly,
+  sourceModule: sourceModule,
+  registrationMode: registrationMode,
 );
 
 void main() {
@@ -75,6 +79,42 @@ void main() {
         isAdmin: true,
       ),
       isTrue,
+    );
+  });
+
+  test('the creator can discard a registered draft before workflow entry', () {
+    final draft = _doc(registrationMode: 'external');
+    expect(
+      DocuTrackerDocumentVisibility.canDeleteDraft(draft, userId: 'me'),
+      isTrue,
+    );
+    expect(
+      DocuTrackerDocumentVisibility.canDeleteDraft(draft, userId: 'other'),
+      isFalse,
+    );
+    expect(
+      DocuTrackerDocumentVisibility.canDeleteDraft(
+        _doc(registrationMode: 'external', step: 1),
+        userId: 'me',
+      ),
+      isFalse,
+    );
+  });
+
+  test('source-linked drafts cannot be deleted', () {
+    final draft = _doc(sourceModule: 'dtr');
+    expect(DocuTrackerDocumentVisibility.isWorkInProgressDraft(draft), isTrue);
+    expect(
+      DocuTrackerDocumentVisibility.canDeleteDraft(draft, userId: 'me'),
+      isFalse,
+    );
+    expect(
+      DocuTrackerDocumentVisibility.canDeleteDraft(
+        draft,
+        userId: 'admin',
+        isAdmin: true,
+      ),
+      isFalse,
     );
   });
 }

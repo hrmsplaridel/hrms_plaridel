@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 
 import 'package:hrms_plaridel/core/api/client.dart';
 import 'package:hrms_plaridel/features/docutracker/models/document.dart';
@@ -8,9 +10,11 @@ import 'package:hrms_plaridel/features/docutracker/models/document_builder.dart'
 import 'package:hrms_plaridel/features/docutracker/models/document_status.dart';
 import 'package:hrms_plaridel/features/docutracker/models/docutracker_memo_template.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_print_layout.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_memo_pdf.dart';
 import 'package:hrms_plaridel/features/dtr/locator/models/locator_print_layout.dart';
 import 'package:hrms_plaridel/features/dtr/locator/utils/locator_form_signatories.dart';
 import 'package:hrms_plaridel/features/dtr/locator/utils/locator_layout_pdf.dart';
+import 'package:hrms_plaridel/features/dtr/locator/utils/print_layout_fonts.dart';
 
 /// Saved printed-form config for a DocuTracker document (null = none).
 class DocuTrackerDocumentPrintConfig {
@@ -158,6 +162,7 @@ Future<Uint8List?> buildDocuTrackerDesignedPrintPdf({
   required DocuTrackerDocument document,
   List<DocuTrackerSignatureField> signatureFields = const [],
   DocuTrackerMemoTemplate? memo,
+  List<DocuTrackerDocumentPage> pages = const [],
   void Function(bool)? onSupplemental,
 }) async {
   final documentId = document.id;
@@ -171,15 +176,33 @@ Future<Uint8List?> buildDocuTrackerDesignedPrintPdf({
   } on DioException catch (error) {
     final code = error.response?.statusCode ?? 0;
     // Route not loaded yet, or this document has no saved form.
-    if (code == 404 || code == 0) return null;
+    if (document.printFormSelection != 'custom' && (code == 404 || code == 0)) {
+      return null;
+    }
     rethrow;
   }
-  if (config == null) return null;
+  if (config == null) {
+    if (document.printFormSelection == 'custom') {
+      throw StateError('The saved Printed Form could not be loaded.');
+    }
+    return null;
+  }
 
   final form = docuTrackerPrintFormFromDocument(document, memo: memo);
+  form['request_type_label'] = document.title;
+  final continuation = await buildDocuTrackerFormattedContinuation(
+    layout: config.layout,
+    title: document.title,
+    pages: pages,
+  );
+  if (continuation != null) {
+    const pointer = 'See formatted content on the continuation pages.';
+    form['body'] = pointer;
+    form['description'] = pointer;
+  }
   final extras = docuTrackerPrintSignatoriesFromFields(signatureFields);
   final overlay = await buildLocatorLayoutPdf(
-    layout: config.layout,
+    layout: docuTrackerPdfLayout(config.layout),
     form: form,
     signatories: LocatorFormSignatories(
       applicant:
@@ -206,10 +229,79 @@ Future<Uint8List?> buildDocuTrackerDesignedPrintPdf({
         overlay,
         filename: 'docutracker-document.pdf',
       ),
+      if (continuation != null)
+        'continuation': MultipartFile.fromBytes(
+          continuation,
+          filename: 'docutracker-continuation.pdf',
+        ),
     }),
     options: Options(responseType: ResponseType.bytes),
   );
   return Uint8List.fromList(response.data ?? const <int>[]);
+}
+
+/// The shared renderer's legacy continuation default is portrait A4.
+LocatorPrintLayout docuTrackerPdfLayout(LocatorPrintLayout layout) =>
+    layout.orientation == 'landscape' &&
+        layout.paperSize == 'a4' &&
+        layout.margins.isEmpty &&
+        layout.fontFamily == null
+    ? layout.copyWith(fontFamily: 'sans')
+    : layout;
+
+Future<Uint8List?> buildDocuTrackerFormattedContinuation({
+  required LocatorPrintLayout layout,
+  required String title,
+  required List<DocuTrackerDocumentPage> pages,
+}) async {
+  if (!pages.any(
+    (page) => page.delta.any(
+      (op) =>
+          op['insert'] is Map ||
+          (op['attributes'] is Map && (op['attributes'] as Map).isNotEmpty),
+    ),
+  )) {
+    return null;
+  }
+  final body = [
+    for (final page in pages)
+      ...docuTrackerMemoBodyWidgets(page.delta, includePurchaseItems: true),
+  ];
+  if (body.isEmpty) return null;
+  final (regular, bold) = await loadPrintLayoutFonts(
+    layout.fontFamily ?? 'sans',
+  );
+  final doc = pw.Document(
+    theme: pw.ThemeData.withFont(
+      base: regular,
+      bold: bold,
+      italic: regular,
+      boldItalic: bold,
+    ),
+  );
+  final margins = layout.margins;
+  doc.addPage(
+    pw.MultiPage(
+      pageFormat: PdfPageFormat(layout.pageWidth, layout.pageHeight),
+      margin: pw.EdgeInsets.fromLTRB(
+        margins.left == 0 ? 30 : margins.left,
+        margins.top == 0 ? 30 : margins.top,
+        margins.right == 0 ? 30 : margins.right,
+        margins.bottom == 0 ? 30 : margins.bottom,
+      ),
+      maxPages: 100,
+      header: (_) => pw.Padding(
+        padding: const pw.EdgeInsets.only(bottom: 12),
+        child: pw.Text(
+          '$title · continuation',
+          maxLines: 2,
+          style: pw.TextStyle(font: bold, fontSize: 11),
+        ),
+      ),
+      build: (_) => body,
+    ),
+  );
+  return doc.save();
 }
 
 Future<Uint8List> appendDocuTrackerSupplementalPdf(

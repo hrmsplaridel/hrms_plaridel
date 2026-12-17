@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:hrms_plaridel/features/docutracker/data/repositories/docutracker_repository.dart';
@@ -45,17 +46,21 @@ class DocuTrackerPhysicalSignResult {
     required this.workflowAction,
     required this.transitioned,
     this.payload = const {},
-  }) : error = null;
+  }) : error = null,
+       workflowChanged = false;
 
-  const DocuTrackerPhysicalSignResult.failure(this.error)
-    : workflowAction = 'standalone',
-      transitioned = false,
-      payload = const {};
+  const DocuTrackerPhysicalSignResult.failure(
+    this.error, {
+    this.workflowChanged = false,
+  }) : workflowAction = 'standalone',
+       transitioned = false,
+       payload = const {};
 
   final String workflowAction;
   final bool transitioned;
   final Map<String, dynamic> payload;
   final String? error;
+  final bool workflowChanged;
 
   bool get isSuccess => error == null;
 }
@@ -75,6 +80,8 @@ Future<DocuTrackerPhysicalSignResult?> showDocuTrackerPhysicalSignDialog({
   required DocuTrackerDocument document,
   required DocuTrackerDocumentSignatureStatus signatureStatus,
   String? preferredAction,
+  String? onlyAction,
+  String? expectedWorkflowState,
   DocuTrackerPhysicalSignSubmitter? onSubmit,
   DocuTrackerEvidenceFilePicker? filePicker,
 }) {
@@ -98,6 +105,7 @@ Future<DocuTrackerPhysicalSignResult?> showDocuTrackerPhysicalSignDialog({
                 idempotencyKey: submission.idempotencyKey,
                 evidenceBytes: submission.evidenceBytes,
                 evidenceFileName: submission.evidenceFileName,
+                expectedWorkflowState: expectedWorkflowState,
               );
           return DocuTrackerPhysicalSignResult.success(
             workflowAction:
@@ -105,6 +113,19 @@ Future<DocuTrackerPhysicalSignResult?> showDocuTrackerPhysicalSignDialog({
                 submission.workflowAction,
             transitioned: data['transitioned'] == true,
             payload: data,
+          );
+        } on DioException catch (err) {
+          final changed =
+              expectedWorkflowState != null &&
+              const [403, 404, 409].contains(err.response?.statusCode);
+          return DocuTrackerPhysicalSignResult.failure(
+            changed
+                ? 'The workflow changed. Review the available actions again.'
+                : (err.response?.data is Map
+                          ? (err.response!.data as Map)['error']?.toString()
+                          : null) ??
+                      'Could not record your physical signature.',
+            workflowChanged: changed,
           );
         } catch (err) {
           return DocuTrackerPhysicalSignResult.failure(
@@ -120,6 +141,7 @@ Future<DocuTrackerPhysicalSignResult?> showDocuTrackerPhysicalSignDialog({
     document: document,
     signatureStatus: signatureStatus,
     preferredAction: preferredAction,
+    onlyAction: onlyAction,
     onSubmit: submitter,
     filePicker: filePicker,
     onClose: () => Navigator.of(ctx).pop(),
@@ -185,12 +207,14 @@ class DocuTrackerPhysicalSignForm extends StatefulWidget {
     required this.onClose,
     required this.onSuccess,
     this.preferredAction,
+    this.onlyAction,
     this.filePicker,
   });
 
   final DocuTrackerDocument document;
   final DocuTrackerDocumentSignatureStatus signatureStatus;
   final String? preferredAction;
+  final String? onlyAction;
   final DocuTrackerPhysicalSignSubmitter onSubmit;
   final DocuTrackerEvidenceFilePicker? filePicker;
   final VoidCallback onClose;
@@ -312,7 +336,7 @@ class _DocuTrackerPhysicalSignFormState
         ),
       );
       if (!mounted) return;
-      if (result.isSuccess) {
+      if (result.isSuccess || result.workflowChanged) {
         setState(() {
           _submitting = false;
           _activeAction = null;
@@ -352,9 +376,14 @@ class _DocuTrackerPhysicalSignFormState
     final trackingNo = (doc.documentNumber ?? '').trim();
     final stepLabel = (status.currentStepLabel ?? '').trim();
 
-    final showApprove = status.canSignAndApprove;
-    final showForward = status.canSignAndForward;
-    final showStandalone = status.canRecordStandalone;
+    final selected = widget.onlyAction;
+    final showApprove =
+        status.canSignAndApprove && (selected == null || selected == 'approve');
+    final showForward =
+        status.canSignAndForward && (selected == null || selected == 'forward');
+    final showStandalone =
+        status.canRecordStandalone &&
+        (selected == null || selected == 'standalone');
 
     final footer = Container(
       color: DocuTrackerTokens.insetOf(context).withValues(alpha: 0.45),

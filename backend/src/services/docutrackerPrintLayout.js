@@ -1,4 +1,5 @@
 const { normalizeLocatorPrintLayout } = require('./locatorPrintLayout');
+const { normalizeBackgroundPlacement } = require('./docutrackerPrintBackground');
 
 const FIELDS = new Set([
   'title',
@@ -29,10 +30,16 @@ const SIGNATURES = new Set([
 ]);
 
 function normalizeDocuTrackerPrintLayout(value) {
-  return normalizeLocatorPrintLayout(value, {
+  const layout = normalizeLocatorPrintLayout(value, {
     fields: FIELDS,
     signatures: SIGNATURES,
   });
+  if (!layout) return null;
+  const raw = typeof value === 'string' ? JSON.parse(value) : value;
+  if (Object.hasOwn(raw, 'background_placement')) {
+    layout.background_placement = normalizeBackgroundPlacement(raw.background_placement);
+  }
+  return layout;
 }
 
 module.exports = {

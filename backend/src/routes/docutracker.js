@@ -2883,6 +2883,13 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
         }
       }
 
+      const { snapshotFromTypeDefault } = require('../services/docutrackerPrintSnapshot');
+      const printedForm = await snapshotFromTypeDefault(client, document_type, { strict: true });
+      // Store the form assignment in the immutable workflow version's existing
+      // step JSON, without changing routing semantics or the shared schema.
+      const versionSteps = normalizedSteps.map((step, index) =>
+        index === 0 ? { ...step, print_form_snapshot: printedForm } : step
+      );
       const vRes = await client.query(
         `INSERT INTO docutracker_routing_config_versions
          (document_type, version, steps, review_deadline_hours, created_by)
@@ -2891,7 +2898,7 @@ router.post('/routing-configs', protect, requireAdmin, async (req, res) => {
         [
           document_type,
           nextVersion,
-          JSON.stringify(normalizedSteps),
+          JSON.stringify(versionSteps),
           review_deadline_hours ?? null,
           req.user?.id ?? null,
         ]
@@ -3578,6 +3585,7 @@ router.post('/documents/:id/transition', protect, async (req, res) => {
       current_holder_id: b.current_holder_id,
       idempotency_key: b.idempotency_key,
       signature: b.signature,
+      expected_workflow_state: b.expected_workflow_state,
     });
     return res.json(updated);
   } catch (err) {
@@ -3697,7 +3705,10 @@ router.get('/documents/:id/signature-status', protect, async (req, res) => {
   try {
     const { id } = req.params;
     if (isSourceOnlyDocumentId(id)) return sourceOnlyDocumentResponse(res);
-    const status = await getDocumentSignatureStatus(pool, req.user, id);
+    const status = await getDocumentSignatureStatus(pool, req.user, id, {
+      receiptContinuation: req.query?.receipt_continuation === 'true',
+    });
+    res.set('Cache-Control', 'no-store');
     return res.json(status);
   } catch (err) {
     const mapped = mapWorkflowServiceError(err);
@@ -3870,6 +3881,7 @@ router.delete('/documents/:id', protect, async (req, res) => {
     if (
       err?.code === 'FORBIDDEN' ||
       err?.code === 'NOT_FOUND' ||
+      err?.code === 'CONFLICT' ||
       err?.code === 'VALIDATION'
     ) {
       return res.status(mapped.status).json({ error: mapped.error });
@@ -3995,7 +4007,7 @@ router.get('/print/documents/:id/background', protect, async (req, res) => {
       return res.status(404).json({ error: 'Document not found or access denied' });
     }
     const q = await pool.query(
-      `SELECT v.background_pdf
+      `SELECT v.background_pdf, v.print_layout
        FROM docutracker_documents d
        LEFT JOIN docutracker_document_types dt ON dt.document_type = d.document_type
        LEFT JOIN docutracker_print_template_versions v
@@ -4017,10 +4029,11 @@ router.get('/print/documents/:id/background', protect, async (req, res) => {
     if (!pdf || !pdf.length) {
       return res.status(404).json({ error: 'No background uploaded' });
     }
+    const { renderStoredDocuTrackerBackground } = require('../services/docutrackerPrintBackground');
     return res
       .set('Content-Type', 'application/pdf')
       .set('Cache-Control', 'no-store')
-      .send(pdf);
+      .send(await renderStoredDocuTrackerBackground(q.rows[0]));
   } catch (err) {
     console.error('[docutracker GET /print/documents/:id/background]', err);
     return res.status(500).json({ error: 'Could not load printed form background' });

@@ -592,6 +592,7 @@ async function saveDocumentBuilder(pool, user, documentId, input) {
         existingFields: existingResult.rows,
         incomingFields: fields,
         authoritative: resolution,
+        placements: initialSave ? await customSignaturePlacements(client, document) : null,
       });
     }
     const existingById = new Map(existingResult.rows.map((field) => [String(field.id), field]));
@@ -1135,17 +1136,20 @@ async function addOwnSignatureField(pool, user, documentId, input) {
     if (document.document_type === 'purchaseRequest') {
       const slot = await emptyPurchaseRequestSlot(client, document);
       if (!slot) throw conflictError('The official Purchase Request signature slots are occupied. Ask a DocuTracker administrator to review the signing obligation.');
-      placement = officialPlacement(slot);
+      placement = await documentOfficialPlacement(client, document, slot);
     } else if (document.document_type === 'memo') {
       if (await isMayorFinalApproval(client, { document })) {
         const slot = await missingOfficialMemoSlot(client, document, ownAuth.oic_designation?.primary_user_id || user.id);
         if (slot?.label !== 'Approved by') {
           throw conflictError('Use the assigned Approved by field for the final Memorandum signature. If it is already signed, request a review.');
         }
-        placement = officialPlacement(slot);
+        placement = await documentOfficialPlacement(client, document, slot);
       } else if (signatoryRoleForFieldLabel(document.document_type, input.label)) {
         throw validationError('Use the assigned official Memorandum signature field.');
       }
+    }
+    if (placement === input && document.print_form_selection === 'custom') {
+      placement = await documentOfficialPlacement(client, document, { key: 'reviewer', label: 'Signature' });
     }
     await insertAndSignField(client, user, document, input, placement, pages.length, {
       step,
@@ -1269,6 +1273,7 @@ function enforceMemoOfficialSignatoryFields({
   existingFields,
   incomingFields,
   authoritative,
+  placements = null,
 }) {
   const officialLabels = new Set(MEMO_OFFICIAL_SLOTS.map((slot) => slot.label));
   const next = incomingFields.filter((field) => !officialLabels.has(field.label));
@@ -1315,13 +1320,15 @@ function enforceMemoOfficialSignatoryFields({
       );
     }
     const source = incoming[0];
+    const geometry = placements ? placements.get(slot.key) : slot;
+    if (!geometry) continue; // This custom form does not display this optional line.
     next.push({
       id: source?.id || uuidv4(),
-      pageNumber: slot.pageNumber,
-      x: slot.x,
-      y: slot.y,
-      width: slot.width,
-      height: slot.height,
+      pageNumber: geometry.pageNumber,
+      x: geometry.x,
+      y: geometry.y,
+      width: geometry.width,
+      height: geometry.height,
       assignedSignerId: String(person.id),
       label: slot.label,
     });
@@ -1417,6 +1424,34 @@ function officialPlacement(slot) {
     height: slot.height,
     label: slot.label,
   };
+}
+
+async function customSignaturePlacements(client, document) {
+  if (document.print_form_selection !== 'custom') return null;
+  const { printLayoutPageSize } = require('./printLayoutPageSettings');
+  const { rows } = await client.query(`SELECT print_layout FROM docutracker_print_template_versions
+    WHERE id = $1 AND document_type = $2`, [document.print_template_version_id, document.document_type]);
+  const layout = rows[0]?.print_layout;
+  if (!Array.isArray(layout?.elements)) throw conflictError('The saved Printed Form is unavailable.');
+  const [width, height] = printLayoutPageSize(layout);
+  const placements = new Map();
+  for (const element of layout.elements) {
+    if (element.kind !== 'signature' || placements.has(element.source)) continue;
+    placements.set(element.source, {
+      pageNumber: 1, x: element.x / width, y: element.y / height,
+      width: element.width / width, height: element.height / height,
+    });
+  }
+  return placements;
+}
+
+async function documentOfficialPlacement(client, document, slot) {
+  const placements = await customSignaturePlacements(client, document);
+  if (!placements) return officialPlacement(slot);
+  const source = slot.key || (slot.label === 'Requested by' ? 'prepared_by' : 'approved_by');
+  const geometry = placements.get(source);
+  if (!geometry) throw conflictError(`The saved Printed Form has no ${slot.label} signature slot.`);
+  return officialPlacement({ ...geometry, label: slot.label });
 }
 
 async function supplementalObligation(client, document, user, options = {}) {
@@ -1720,7 +1755,8 @@ async function applyTransitionSignature(client, user, document, input, options =
     slot = await emptyPurchaseRequestSlot(client, document);
   }
   if (slot) {
-    await insertAndSignField(client, user, document, input, officialPlacement(slot), pages.length, signOpts);
+    await insertAndSignField(client, user, document, input,
+      await documentOfficialPlacement(client, document, slot), pages.length, signOpts);
     return { applied: true };
   }
   if (document.document_type === 'purchaseRequest') {
@@ -1728,7 +1764,9 @@ async function applyTransitionSignature(client, user, document, input, options =
   }
 
   let placement = input;
-  if (String(document.document_type || '') === 'memo') {
+  if (document.print_form_selection === 'custom') {
+    placement = await documentOfficialPlacement(client, document, { key: 'reviewer', label: 'Signature' });
+  } else if (String(document.document_type || '') === 'memo') {
     const occupied = await client.query(
       `SELECT position_x, position_y, width, height
        FROM docutracker_signature_fields

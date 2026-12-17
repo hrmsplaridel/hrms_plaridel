@@ -151,7 +151,10 @@ Future<void> openDocuTrackerDocumentEditor(
     document: document,
     prefillNewDraft: prefillNewDraft,
   );
-  if (docuTrackerShouldAttemptDesignedFormFill(document)) {
+  if (document.isExternalRegistration) return;
+  if (document.printFormSelection == 'custom') {
+    editor = DocuTrackerDesignedFormFillScreen(document: document);
+  } else if (docuTrackerShouldAttemptDesignedFormFill(document)) {
     try {
       final config = await loadDocuTrackerDocumentPrintConfig(document.id!);
       if (config != null) {

@@ -43,9 +43,9 @@ import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/d
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_release_section.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_reject_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_content_lock.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_signature_dialog.dart';
-import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_sign_dialog.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_step_action_dialogs.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_step_signature.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_physical_sign_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_action_feedback.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_release_text.dart';
 import 'package:hrms_plaridel/features/docutracker/utils/docutracker_return_text.dart';
@@ -868,79 +868,30 @@ class _DocuTrackerDocumentDetailScreenState
       );
       return (proceed: false, signature: null);
     }
-    final supplemental = builder.supplementalSignOff;
-    if (supplemental != null && _signatureStatus?.inAppCompleted != true) {
-      final choice = await showDocuTrackerSignatureDialog(
-        context,
-        provider: provider,
-        title: dialogTitle == 'Sign and Approve'
-            ? 'Supplemental Sign & Approve'
-            : 'Supplemental Sign & Forward',
-        nativeSigning: true,
-        requiresVerified: true,
-        supplemental: true,
-      );
-      if (!mounted || choice == null) return (proceed: false, signature: null);
-      return (
-        proceed: true,
-        signature: DocuTrackerTransitionSignature(
-          supplementalOriginalFieldId: supplemental.originalFieldId,
-        ),
-      );
-    }
-    final actorId = builder.currentUserId.trim().isNotEmpty
-        ? builder.currentUserId.trim()
-        : userId;
-    final actingAsOic =
-        _viewerOicContext?.isActingAsOic == true ||
-        builder.canAddOwnSignatureAsOic;
-    final plan = docuTrackerStepSignaturePlan(
-      userId: actorId,
-      fields: builder.signatureFields,
-      canAddOwnSignature: builder.canAddOwnSignature,
-      memo: doc.documentType == 'memo',
-      signatories: builder.memoSignatories,
-      purchaseRequest: doc.documentType == 'purchaseRequest',
+    final signing = prepareDocuTrackerStepSigning(
+      document: doc,
+      builder: builder,
+      userId: userId,
       finalApproval: finalApproval,
       currentOccurrenceSigned: _signatureStatus?.inAppCompleted == true,
-      actingAsOic: actingAsOic,
+      actingAsOic: _viewerOicContext?.isActingAsOic == true,
     );
-    if (plan.kind == DocuTrackerStepSignatureKind.alreadySigned) {
-      return (proceed: true, signature: null);
-    }
-    if (plan.kind == DocuTrackerStepSignatureKind.unavailable) {
+    if (signing == null) {
       _showSignatureError(
         'This step needs a new signature, but no authorized signature field is available. Ask a DocuTracker administrator to review the document.',
       );
       return (proceed: false, signature: null);
     }
-    final choice = await showDocuTrackerSignatureDialog(
+    if (signing.plan.kind == DocuTrackerStepSignatureKind.alreadySigned) {
+      return (proceed: true, signature: null);
+    }
+    final signature = await showDocuTrackerStepSigning(
       context,
       provider: provider,
-      title: dialogTitle,
-      nativeSigning: true,
-      requiresVerified:
-          actingAsOic ||
-          builder.signatureFields.any(
-            (field) => field.id == plan.fieldId && field.canSignAsOic,
-          ),
+      signing: signing,
+      approve: dialogTitle == 'Sign and Approve',
     );
-    if (!mounted || choice == null) return (proceed: false, signature: null);
-    final signature = docuTrackerTransitionSignatureForPlan(
-      plan: plan,
-      signatureAssetId: choice.signatureAssetId,
-      imageBytes: choice.imageBytes,
-      mimeType: choice.mimeType,
-      sourceType: choice.sourceType,
-      saveForReuse: choice.saveForReuse,
-    );
-    if (signature == null) {
-      _showSignatureError(
-        'This step needs your signature, and it could not be placed.',
-      );
-      return (proceed: false, signature: null);
-    }
-    return (proceed: true, signature: signature);
+    return (proceed: mounted && signature != null, signature: signature);
   }
 
   /// Locks Approve and Forward from the first tap through cancel or the server
@@ -3007,27 +2958,12 @@ class _DocuTrackerDocumentDetailScreenState
     required String title,
     required String message,
     required String confirmLabel,
-  }) async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Text(title),
-            content: Text(message),
-            actions: [
-              OutlinedButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                style: DocuTrackerStyles.primaryBrandButtonStyle(ctx),
-                child: Text(confirmLabel),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-  }
+  }) => confirmDocuTrackerWorkflowAction(
+    context,
+    title: title,
+    message: message,
+    confirmLabel: confirmLabel,
+  );
 
   Future<void> _downloadAttachment(
     DocuTrackerDocument doc,

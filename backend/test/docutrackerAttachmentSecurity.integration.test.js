@@ -46,7 +46,6 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
   };
   const restoreDb = withMockedModule('../src/config/db', { pool: routePool });
   const restoreAuth = withMockedModule('../src/middleware/auth', { authMiddleware() {} });
-  const restoreRbac = withMockedModule('../src/middleware/rbac', { requireAdmin() {} });
   const routes = '../src/routes/docutracker';
   const printRoutes = '../src/routes/docutrackerPrintTemplates';
   clearModule(routes);
@@ -56,7 +55,6 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
     clearModule(printRoutes);
     restoreDb();
     restoreAuth();
-    restoreRbac();
     if (previousUploadDir === undefined) delete process.env.UPLOAD_DIR;
     else process.env.UPLOAD_DIR = previousUploadDir;
   });
@@ -131,6 +129,7 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
       VALUES ($1,$2,$3,$4) ON CONFLICT (user_id, document_type, action) WHERE user_id IS NOT NULL
       DO UPDATE SET granted=EXCLUDED.granted`, [actor.id, documentType, action, granted]);
   }
+  await permission(creator, 'delete', true);
 
   await t.test('native, supporting, registered and historical uploads use verified bytes', async () => {
     const nativeId = await document();
@@ -161,6 +160,116 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
       body: { title: 'Synthetic', document_type: 'memo', file_path: nativeFile.relPath },
     });
     assert.equal(rejected.code, 400);
+  });
+
+  await t.test('registered drafts can be discarded before workflow entry while preserving the original', async () => {
+    const id = await document({ external: true });
+    const file = await newUpload();
+    const fileId = await fileRecord(id, file, { kind: 'registration_reference' });
+    await pool.query(`INSERT INTO docutracker_custody_events (document_id,event_type,actor_id)
+      VALUES ($1,'custody_registered',$2)`, [id, creator.id]);
+    const inWorkflowId = await document({ external: true, holder: reviewer });
+    assert.equal((await remove(id, outsider)).code, 403);
+    assert.equal((await remove(inWorkflowId, creator)).code, 400);
+    assert.equal((await remove(inWorkflowId, admin)).code, 400);
+
+    const list = () => invoke('get', '/documents', undefined, creator, { query: { q: `TEST-${id}` } });
+    const before = await list();
+    assert.equal(before.code, 200);
+    assert.ok(before.body.some((row) => row.id === id));
+    const deleted = await remove(id, creator);
+    assert.equal(deleted.code, 200);
+    assert.deepEqual(deleted.body, { deleted: true });
+    const after = await list();
+    assert.equal(after.code, 200);
+    assert.ok(after.body.every((row) => row.id !== id));
+    assert.equal((await remove(id, creator)).code, 404);
+    assert.equal((await read(id, creator)).code, 404);
+    assert.equal((await pool.query('SELECT 1 FROM docutracker_document_files WHERE id = $1', [fileId])).rowCount, 1);
+    assert.equal((await pool.query('SELECT 1 FROM docutracker_custody_events WHERE document_id = $1', [id])).rowCount, 1);
+    assert.deepEqual(await fs.readFile(file.path), bytes);
+  });
+
+  await t.test('draft deletion respects View, effective Delete, and creator or admin authority', async () => {
+    for (const external of [false, true]) {
+      const id = await document({ external });
+      const file = await newUpload();
+      await fileRecord(id, file, { kind: external ? 'registration_reference' : 'attachment' });
+      for (const [actor, action] of [[creator, 'view'], [creator, 'delete'], [admin, 'delete']]) {
+        await permission(actor, action, false);
+        try {
+          assert.equal((await remove(id, actor)).code, 403);
+          assert.equal((await pool.query('SELECT deleted_at FROM docutracker_documents WHERE id=$1', [id])).rows[0].deleted_at, null);
+          assert.deepEqual(await fs.readFile(file.path), bytes);
+        } finally {
+          if (actor === creator && action === 'delete') {
+            await permission(creator, 'delete', true);
+          } else {
+            await pool.query('DELETE FROM docutracker_permissions WHERE user_id=$1 AND document_type=$2 AND action=$3',
+              [actor.id, 'memo', action]);
+          }
+        }
+      }
+      await permission(outsider, 'delete', true);
+      assert.equal((await remove(id, outsider)).code, 403);
+      assert.equal((await remove(id, admin)).code, 200);
+    }
+  });
+
+  await t.test('records of workflow, custody, signing and OIC use protect drafts from deletion', async () => {
+    for (const status of ['in_review', 'returned', 'approved']) {
+      const id = await document();
+      await pool.query('UPDATE docutracker_documents SET status=$2 WHERE id=$1', [id, status]);
+      assert.equal((await remove(id, admin)).code, 400);
+    }
+    const fixtureInk = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const asset = (await pool.query(`INSERT INTO docutracker_signature_assets
+      (owner_user_id,image_bytes,mime_type,source_type) VALUES ($1,$2,'image/png','drawn') RETURNING id`,
+    [signer.id, fixtureInk])).rows[0].id;
+    for (const [sql, extra] of [
+      ["UPDATE docutracker_documents SET submitted_at=now() WHERE id=$1", []],
+      ["UPDATE docutracker_documents SET release_required=true,released_at=now(),released_to_department_name='Fixture' WHERE id=$1", []],
+      ["INSERT INTO docutracker_routing_records (document_id,step_order,status) VALUES ($1,1,'in_review')", []],
+      ["INSERT INTO docutracker_document_history (document_id,action) VALUES ($1,'approved')", []],
+      ["INSERT INTO docutracker_physical_handoffs (document_id,status) VALUES ($1,'awaiting_receipt')", []],
+      ["INSERT INTO docutracker_custody_events (document_id,event_type) VALUES ($1,'custody_registered')", []],
+      [`INSERT INTO docutracker_signature_fields (document_id,page_number,position_x,position_y,width,height,
+        assigned_signer_id,signed_by,signed_at,locked_at,signer_name_snapshot,signature_asset_id)
+        VALUES ($1,1,.1,.1,.2,.1,$2,$2,now(),now(),'Fixture Signer',$3)`, [signer.id, asset]],
+      ["INSERT INTO signature_integrity_receipts (subject_key,sealed_manifest) VALUES ($2,jsonb_build_object('payload',jsonb_build_object('scope','native_document','record_id',$1::uuid::text)))", ['a'.repeat(64)]],
+      ["INSERT INTO docutracker_oic_memo_extractions (memo_document_id,uploaded_by,memo_source) VALUES ($1,$2,'docutracker_document')", [creator.id]],
+    ]) {
+      const id = await document();
+      const upload = await newUpload();
+      const fileId = await fileRecord(id, upload);
+      await pool.query(sql, [id, ...extra]);
+      const denied = await remove(id, admin);
+      assert.ok([400, 409].includes(denied.code), JSON.stringify(denied));
+      assert.equal((await pool.query('SELECT deleted_at FROM docutracker_documents WHERE id=$1', [id])).rows[0].deleted_at, null);
+      assert.equal((await pool.query('SELECT 1 FROM docutracker_document_files WHERE id=$1', [fileId])).rowCount, 1);
+      assert.deepEqual(await fs.readFile(upload.path), bytes);
+    }
+  });
+
+  await t.test('a concurrent workflow writer wins the document lock before deletion', async () => {
+    const id = await document({ external: true });
+    const file = await newUpload();
+    await fileRecord(id, file, { kind: 'registration_reference' });
+    const writer = await pool.connect();
+    let deletion;
+    try {
+      await writer.query('BEGIN');
+      await writer.query('SELECT id FROM docutracker_documents WHERE id=$1 FOR UPDATE', [id]);
+      await writer.query("INSERT INTO docutracker_physical_handoffs (document_id,status) VALUES ($1,'awaiting_receipt')", [id]);
+      deletion = remove(id, creator);
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+    }
+    assert.equal((await deletion).code, 409);
+    assert.deepEqual(await fs.readFile(file.path), bytes);
+    assert.equal((await pool.query('SELECT deleted_at FROM docutracker_documents WHERE id=$1', [id])).rows[0].deleted_at, null);
   });
 
   await t.test('unsafe or shared historical records return no bytes and leave files alone', async () => {
@@ -355,5 +464,82 @@ test('Phase A file ownership, authorization, cleanup and printed snapshots on di
     assert.deepEqual(await signatures(), fields);
     await assert.rejects(pool.query(`UPDATE docutracker_documents SET print_form_selection='official',
       print_template_version_id=NULL WHERE id=$1`, [custom]), /snapshot is immutable/);
+  });
+
+  await t.test('positioned artwork survives save, print retrieval and subsequent workflow publication', async () => {
+    const path = '/types/:documentType';
+    const metadataRoute = printRouter.stack.find((layer) => layer.route?.path === path && layer.route.methods.post);
+    const forbidden = { code: 200, status(code) { this.code = code; return this; }, json() {} };
+    metadataRoute.route.stack[0].handle({ user: outsider }, forbidden, () => assert.fail('Upload must require administrator access'));
+    assert.equal(forbidden.code, 403);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const configs = [
+      ['memo', 'portrait', 'cover'],
+      ['purchaseRequest', 'landscape', 'stretch'],
+    ];
+    for (const [type, orientation, mode] of configs) {
+      const placement = { mode, scale: 1.25, offset_x: .12, offset_y: -.1 };
+      const layout = { version: 1, orientation, elements: [
+        { id: 'title', kind: 'field', source: 'title', x: 36, y: 36, width: 300, height: 32, font_size: 12 },
+        { id: 'prepared', kind: 'signature', source: 'prepared_by', x: 72, y: 320, width: 200, height: 68, font_size: 12 },
+      ], background_placement: placement };
+      const save = (data, uploaded = {}) => invoke('post', path, undefined, admin, {
+        params: { documentType: type }, body: { print_layout: JSON.stringify(data) }, ...uploaded,
+      }, printRouter);
+      const first = await save(layout, { file: { buffer: png, originalname: 'positioned.png', mimetype: 'image/png' } });
+      assert.equal(first.code, 200, JSON.stringify(first.body));
+      const reopened = await invoke('get', path, undefined, admin, { params: { documentType: type } }, printRouter);
+      assert.deepEqual(reopened.body.print_layout.background_placement, placement);
+      const firstId = first.body.id;
+      const registeredAsset = await pool.query('SELECT background_pdf FROM docutracker_print_template_versions WHERE id=$1', [firstId]);
+      assert.deepEqual(registeredAsset.rows[0].background_pdf, png);
+      await permission(creator, 'create_draft', true, type);
+      const bind = (version, template) => pool.query(
+        `INSERT INTO docutracker_routing_config_versions (document_type,version,steps)
+         VALUES ($1,$2,$3)`, [type, version, JSON.stringify([{
+          step_order: 1, assignee_type: 'user', assignee_source: 'specific_users', user_ids: [reviewer.id],
+          print_form_snapshot: { print_form_selection: 'custom', print_template_version_id: template },
+        }])]);
+      await bind(900, firstId);
+      const create = async () => workflow.createDocument(pool, creator, { document_type: type, title: 'Synthetic form' });
+      const original = await create();
+      if (type === 'memo') {
+        const builder = require('../src/services/docutrackerDocumentBuilderService');
+        await builder.saveDocumentBuilder(pool, creator, original.id, {
+          pages: [[{ insert: 'Synthetic signing surface\n' }]], revision: 0, signature_fields: [],
+        });
+        const { rows: [slot] } = await pool.query(`SELECT page_number, position_x, position_y, width, height
+          FROM docutracker_signature_fields WHERE document_id=$1 AND label='Prepared by'`, [original.id]);
+        assert.deepEqual(slot, {
+          page_number: 1, position_x: 72 / 595.28, position_y: 320 / 841.89,
+          width: 200 / 595.28, height: 68 / 841.89,
+        });
+      }
+      const second = await save({ ...layout, background_placement: { ...placement, mode: 'fit', offset_x: 0 } });
+      assert.equal(second.code, 200, JSON.stringify(second.body));
+      const templateFor = async (id) => (await pool.query(
+        'SELECT print_template_version_id FROM docutracker_documents WHERE id=$1', [id])).rows[0].print_template_version_id;
+      assert.equal(await templateFor((await create()).id), firstId, 'Saved but unpublished artwork must not be used');
+      await bind(901, second.body.id);
+      assert.equal(await templateFor((await create()).id), second.body.id);
+      assert.equal(await templateFor(original.id), firstId);
+      const background = (actor) => invoke('get', '/print/documents/:id/background', original.id, actor);
+      assert.equal((await background(outsider)).code, 404);
+      const downloaded = await background(creator);
+      assert.equal(downloaded.code, 200);
+      const [width, height] = orientation === 'portrait' ? [595.28, 841.89] : [841.89, 595.28];
+      assert.deepEqual((await PDFDocument.load(downloaded.body)).getPage(0).getSize(), { width, height });
+      const base = await PDFDocument.create();
+      base.addPage([width, height]).drawText('Original');
+      const extra = await PDFDocument.create();
+      extra.addPage([width, height]).drawText('Continuation');
+      const requested = { files: { file: [{ buffer: await base.save() }], continuation: [{ buffer: await extra.save() }] },
+        body: { version_id: firstId } };
+      const exported = await invoke('post', '/documents/:id/render', original.id, creator, requested, printRouter);
+      assert.equal(exported.code, 200, JSON.stringify(exported.body));
+      assert.equal((await PDFDocument.load(exported.body)).getPageCount(), 2);
+      await permission(creator, 'download', false, type);
+      assert.equal((await invoke('post', '/documents/:id/render', original.id, creator, requested, printRouter)).code, 403);
+    }
   });
 });

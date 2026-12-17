@@ -12,7 +12,9 @@ const workflow = require('../src/services/docutrackerWorkflowService');
 const custody = require('../src/services/docutrackerPhysicalCustodyService');
 const { listVisibleNotifications } = require('../src/services/docutrackerNotifications');
 const { provisionPhaseBFixture } = require('./helpers/docutrackerPhaseBFixture');
-const { prepareDisposableSigning, protectTransition, fixtureSigningAttempt } = require('./helpers/docutrackerDisposableSigning');
+const { prepareDisposableSigning, protectTransition, protectReceipt, protectPhysicalSignature,
+  fixtureSigningAttempt } = require('./helpers/docutrackerDisposableSigning');
+const physicalSigning = protectPhysicalSignature(require('../src/services/docutrackerPhysicalSignatureService'));
 const { withMockedModule, clearModule } = require('./helpers/moduleMocks');
 
 const databaseUrl = process.env.DOCUTRACKER_PHASE_B_TEST_DATABASE_URL;
@@ -73,6 +75,7 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
   const admin = await person('admin');
   await prepareDisposableSigning(pool, { baselineInstalled: true });
   const authorizedWorkflow = protectTransition(workflow);
+  const authorizedCustody = protectReceipt(custody);
   const office = randomUUID();
   await pool.query("INSERT INTO departments (id,name) VALUES ($1,'Synthetic office')", [office]);
   await pool.query(`INSERT INTO assignments(employee_id,department_id,effective_from,is_active)
@@ -128,6 +131,24 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
     WHERE r.document_id=d.id AND r.step_order=d.current_step`, [doc.id, id]);
   }
   const get = async (id) => (await pool.query('SELECT * FROM docutracker_documents WHERE id=$1', [id])).rows[0];
+  const continuation = async (actor, doc) =>
+    (await physicalSigning.getDocumentSignatureStatus(pool, actor, doc.id, { receiptContinuation: true }));
+  async function openReceipt(doc, recipient) {
+    await pool.query("UPDATE docutracker_documents SET document_format='physical_and_digital' WHERE id=$1", [doc.id]);
+    const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_physical_handoffs
+      (document_id,sending_user_id,sending_department_id,destination_department_id,status)
+      VALUES ($1,$2,$3,$3,'awaiting_receipt') RETURNING id`, [doc.id, creator.id, office]);
+    await pool.query('INSERT INTO docutracker_physical_handoff_receivers(handoff_id,user_id) VALUES ($1,$2)', [id, recipient.id]);
+    await pool.query('UPDATE docutracker_documents SET physical_receipt_gate_handoff_id=$2 WHERE id=$1', [doc.id, id]);
+    const request = { method: 'search', confirmedOriginalInHand: true, idempotencyKey: randomUUID() };
+    return (extra = {}) => authorizedCustody.confirmPhysicalReceipt(pool, recipient, doc.id, id, { ...request, ...extra });
+  }
+  async function assertReceiptRecorded(doc, recipient) {
+    const { rows } = await pool.query(`SELECT h.received_by, h.status FROM docutracker_custody_events e
+      JOIN docutracker_physical_handoffs h ON h.id=e.handoff_id
+      WHERE e.document_id=$1 AND e.event_type='receipt_confirmed'`, [doc.id]);
+    assert.deepEqual(rows, [{ received_by: recipient.id, status: 'received' }]);
+  }
   const view = (actor, doc, action = 'view') =>
     workflow.canUserPerformDocumentAction(pool, { user: actor, document: doc, action });
   let countRouteQuery = () => {};
@@ -209,6 +230,10 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       VALUES ($1,$2,$3,$4,'workflow_step',1,$5,1,'Fixture step 1',tstzrange(now()-interval '1 hour',now()+interval '1 hour'),true)`,
     [id, current.id, type, `workflow_step:${stepIds[0]}`, stepIds[0]]);
     for (const doc of [conf, restricted]) assert.equal(await view(backup, doc), true);
+    const delegatedReceipt = await openReceipt(conf, backup);
+    assert.equal((await delegatedReceipt()).status, 'received');
+    const delegate = (await continuation(backup, conf)).receipt_continuation;
+    assert.deepEqual(delegate.actions, [{ action: 'approve', can_sign_in_app: false, acting_as_oic: true }]);
     assert.equal(await view(backup, await document('restricted', { currentStep: 2 })), false);
     assert.equal((await workflow.authorizeStepWorkflowAction(pool, { user: backup, document: restricted, action: 'forward' })).allowed, false);
     await pool.query(`INSERT INTO docutracker_document_history(document_id,actor_id,action,oic_designation_id,on_behalf_of_user_id)
@@ -217,6 +242,10 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
     for (const doc of [conf, restricted]) assert.equal(await view(backup, doc), false);
     await pool.query("UPDATE docutracker_oic_designations SET effective_end_at=now()+interval '1 hour',status='revoked',revoked_at=now(),revoked_by=$2 WHERE id=$1", [id, admin.id]);
     assert.equal(await view(backup, conf), false);
+    await assert.rejects(authorizedWorkflow.transitionDocument(pool, backup, conf.id, 'approve', {
+      expected_workflow_state: delegate.workflow_state,
+    }), { code: 'FORBIDDEN' });
+    await assertReceiptRecorded(conf, backup);
     await pool.query('UPDATE docutracker_oic_designation_scopes SET is_approved_active=false WHERE designation_id=$1', [id]);
   });
 
@@ -391,6 +420,8 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       assert.equal(received.status, 'in_review');
       assert.equal(received.last_confirmed_physical_custodian_id, receiver.id);
       assert.equal(received.physical_receipt_gate_handoff_id, null);
+      await assert.rejects(continuation(receiver, doc), { code: 'FORBIDDEN' });
+      await assertReceiptRecorded(doc, receiver);
     }
     const doc = await document('confidential', { owner: receiver });
     const { rows: [{ id }] } = await pool.query(`INSERT INTO docutracker_notifications
@@ -469,6 +500,94 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
   const fieldFor = async (doc, user) => (await pool.query(`INSERT INTO docutracker_signature_fields
     (document_id,assigned_signer_id,page_number,position_x,position_y,width,height)
     VALUES ($1,$2,1,.1,.2,.2,.1) RETURNING id`, [doc.id, user.id])).rows[0].id;
+
+  await t.test('post-receipt actions use current policy, permissions and lock state', async () => {
+    const policyType = 'receipt_policy_fixture';
+    await pool.query('INSERT INTO docutracker_document_types(document_type,display_name,requires_release) VALUES ($1,$1,true)', [policyType]);
+    for (const [index, policy] of ['none', 'in_app', 'physical', 'either', 'both'].entries()) {
+      const version = index + 1;
+      const [first, last] = steps.map((step) => ({
+        ...step, signature_policy: policy, requires_signature: policy !== 'none',
+        signature_evidence_policy: ['physical','either','both'].includes(policy) ? 'optional' : 'not_required',
+      }));
+      await pool.query(`INSERT INTO docutracker_routing_config_versions(document_type,version,steps,review_deadline_hours)
+        VALUES ($1,$2,$3,24)`, [policyType, version, JSON.stringify([first, last])]);
+      for (const step of [first, last]) {
+        const { rows: [{id}] } = await pool.query(`INSERT INTO docutracker_workflow_steps
+          (document_type,workflow_version,step_order,label,signature_policy,signature_evidence_policy)
+          VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [policyType, version, step.step_order, step.label, policy, step.signature_evidence_policy]);
+        await pool.query(`INSERT INTO docutracker_workflow_step_assignees(step_id,user_id,is_primary,backup_rank,allowed_actions)
+          VALUES ($1,$2,true,NULL,$4),($1,$3,false,1,$4)`, [id, current.id, backup.id, step.allowed_actions]);
+      }
+      const doc = await document('confidential', { type: policyType, currentStep: policy === 'none' ? 1 : 2 });
+      await pool.query('UPDATE docutracker_documents SET workflow_version=$2 WHERE id=$1', [doc.id, version]);
+      const receive = await openReceipt(doc, current);
+      assert.equal((await continuation(current, doc)).receipt_continuation, undefined);
+      const receipts = await Promise.all([receive(), receive()]);
+      assert.ok(receipts.every((receipt) => receipt.status === 'received' && receipt.also_approved === false));
+      await assertReceiptRecorded(doc, current);
+      await assert.rejects(continuation(backup, doc), { code: 'FORBIDDEN' });
+      const status = await continuation(current, doc);
+      assert.equal(status.signature_policy, policy);
+      assert.deepEqual(status.receipt_continuation.actions.map(({action}) => action),
+        policy === 'none' ? ['approve', 'forward'] : ['approve']);
+      const guard = { expected_workflow_state: status.receipt_continuation.workflow_state };
+      const transition = (action, extra = {}) => authorizedWorkflow.transitionDocument(pool, current, doc.id, action, { ...guard, ...extra });
+      if (policy === 'none') {
+        await permission(current, 'view', false, policyType);
+        await assert.rejects(continuation(current, doc), { code: 'FORBIDDEN' });
+        await assert.rejects(transition('forward'), { code: 'FORBIDDEN' });
+        await permission(current, 'view', true, policyType);
+        const results = await Promise.allSettled([transition('forward'), transition('approve')]);
+        assert.equal(results.filter(({status: result}) => result === 'fulfilled').length, 1);
+        assert.equal(results.find(({status: result}) => result === 'rejected').reason.code, 'CONFLICT');
+        assert.equal((await get(doc.id)).current_step, 2);
+        await assert.rejects(transition('approve'), { code: 'CONFLICT' });
+      } else {
+        assert.equal(status.satisfied, false);
+        await assert.rejects(transition('approve'), /signature/i);
+        assert.equal((await get(doc.id)).status, 'in_review');
+        await assertReceiptRecorded(doc, current);
+        if (policy === 'physical' || policy === 'either' || policy === 'both') {
+          assert.equal(status.can_sign_and_approve, policy !== 'both');
+          const signing = {
+            ...guard, acknowledged_personal_signature: true,
+            workflow_action: policy === 'both' ? 'standalone' : 'approve',
+          };
+          await assert.rejects(physicalSigning.recordPhysicalSignature(pool, current, doc.id, {
+            ...signing, acknowledged_personal_signature: false,
+          }), /personally signed|acknowledge/i);
+          const recorded = await physicalSigning.recordPhysicalSignature(pool, current, doc.id, signing);
+          assert.equal(recorded.transitioned, policy !== 'both');
+          assert.equal(recorded.physical_signature.has_evidence, false);
+        }
+        if (policy === 'in_app' || policy === 'both') {
+          const fresh = await continuation(current, doc);
+          assert.equal(fresh.physical_completed, policy === 'both');
+          const field = await fieldFor(doc, current);
+          const payload = {
+            expected_workflow_state: fresh.receipt_continuation.workflow_state,
+            signature: { field_id: field, ...specimen },
+          };
+          const run = () => workflow.transitionDocument(pool, current, doc.id, 'approve', payload);
+          const confirm = await authorized(current, `/documents/${doc.id}/transition`, { action: 'approve', ...payload }, run);
+          await assertReceiptRecorded(doc, current);
+          assert.equal((await get(doc.id)).status, 'in_review');
+          await confirm.run();
+        }
+        assert.equal((await get(doc.id)).status, 'approved');
+        assert.equal((await continuation(current, doc)).receipt_continuation, undefined);
+        assert.equal((await get(doc.id)).released_at, null);
+      }
+      await assertReceiptRecorded(doc, current);
+    }
+    const combined = await document('internal', { currentStep: 2 });
+    const receive = await openReceipt(combined, current);
+    assert.equal((await receive({ alsoApprove: true, approvalAcknowledged: true, workflowVersion: 1 })).also_approved, true);
+    assert.equal((await continuation(current, combined)).receipt_continuation, undefined);
+    await assertReceiptRecorded(combined, current);
+  });
   const signedFields = async (doc) => (await pool.query(`SELECT id,signed_by,signed_at,signature_asset_id,position_x,position_y
     FROM docutracker_signature_fields WHERE document_id=$1 ORDER BY id`, [doc.id])).rows;
   const signField = (doc, field, body = {}) => authorized(current, `/documents/${doc.id}/signature-fields/${field}/sign`,
@@ -660,11 +779,20 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
 
     const revokeDoc = await document('internal');
     const revokeField = await fieldFor(revokeDoc, current);
-    const revokedProof = await signField(revokeDoc, revokeField);
+    const receive = await openReceipt(revokeDoc, current);
+    assert.equal((await receive()).status, 'received');
+    const payload = {
+      expected_workflow_state: (await continuation(current, revokeDoc)).receipt_continuation.workflow_state,
+      signature: { field_id: revokeField },
+    };
+    const revokedProof = await authorized(current, `/documents/${revokeDoc.id}/transition`,
+      { action: 'forward', ...payload }, () => workflow.transitionDocument(pool, current, revokeDoc.id, 'forward', payload));
     await enrollment.revokeEnrollment(pool, admin, (await enrollment.getMyEnrollmentState(pool, current)).active.id,
       { revocation_reason: 'Fixture authorization revocation' });
-    await assert.rejects(revokedProof.run(), { code: 'CONFLICT' });
+    await assert.rejects(revokedProof.run(), /signature|authorization|enrollment/i);
     assert.equal((await signedFields(revokeDoc))[0].signed_at, null);
+    assert.equal((await get(revokeDoc.id)).current_step, 1);
+    await assertReceiptRecorded(revokeDoc, current);
   });
 
   await t.test('delegated own-field signing in warn mode uses its own specimen and rejects expired or revoked scope', async () => {
@@ -865,6 +993,11 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       () => builder.signDocumentField(pool, mayor, doc.id, field, {}))).run();
     const earlierOccurrence = (await get(doc.id)).current_step_occurrence_id;
     await setOccurrence(doc, null);
+    const receive = await openReceipt(doc, mayor);
+    assert.equal((await receive()).status, 'received');
+    const nextAction = (await continuation(mayor, doc)).receipt_continuation;
+    assert.deepEqual(nextAction.actions.map(({action}) => action), ['approve']);
+    assert.equal((await builder.getDocumentBuilder(pool, mayor, doc.id)).supplemental_sign_off.original_field_id, field);
     const before = await signedFields(doc);
     const originalReceipt = () => pool.query(`SELECT subject_key,sealed_manifest FROM signature_integrity_receipts
       WHERE sealed_manifest #>> '{payload,slot}'=$1`, [field]).then(({ rows }) => rows);
@@ -875,7 +1008,8 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       (SELECT count(*) FROM docutracker_signature_enrollment_events WHERE document_id=$1::uuid) AS events,
       (SELECT count(*) FROM signature_integrity_receipts WHERE sealed_manifest #>> '{payload,record_id}'=$1::uuid::text) AS receipts`, [doc.id])).rows[0];
     const evidenceBefore = await evidenceCounts();
-    const payload = { signature: { supplemental_original_field_id: field } };
+    const payload = { expected_workflow_state: nextAction.workflow_state,
+      signature: { supplemental_original_field_id: field } };
     const approval = await authorized(mayor, `/documents/${doc.id}/transition`, { action: 'approve', ...payload },
       () => workflow.transitionDocument(pool, mayor, doc.id, 'approve', payload));
     assert.equal((await get(doc.id)).current_step_occurrence_id, null);
@@ -890,10 +1024,12 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
       assert.deepEqual(await evidenceCounts(), evidenceBefore);
       assert.equal((await get(doc.id)).status, 'returned');
       assert.equal((await get(doc.id)).current_step_occurrence_id, null);
+      await assertReceiptRecorded(doc, mayor);
     } finally {
       await pool.query('DROP TRIGGER fixture_block_supplemental_approval ON docutracker_documents; DROP FUNCTION fixture_block_supplemental_approval()');
     }
     assert.equal((await approval.run()).status, 'approved');
+    await assertReceiptRecorded(doc, mayor);
     const finalized = await get(doc.id);
     assertAlignedVisit(await occurrence(doc.id), 1);
     assert.notEqual(finalized.current_step_occurrence_id, earlierOccurrence);

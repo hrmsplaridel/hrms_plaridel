@@ -1,14 +1,23 @@
 # DocuTracker — implementation status and handoff
 
-**Date recorded:** 21 October 2026.
+**Closeout recorded December 18, 2026.** Original handoff recorded October 21, 2026.
 
 This note is a handoff. It does not authorize new features, schema changes, or workarounds.
 
 ## 1. Current status
 
-DocuTracker is feature-complete for the currently confirmed requirements.
+The user completed final acceptance on December 18, 2026. Upload Background
+and Printing passed the retest. The [manual acceptance record](docutracker-workflow-ui-manual-acceptance-checklist.md)
+contains the five reported totals. The release covers published Printed Form
+binding and layout snapshots, background upload and positioning, Memo and
+Purchase Request pagination, supplemental signature rendering, post-receipt
+workflow actions, and protected draft deletion. The designed-form editor opens
+in Fit page mode.
 
-Pending: client validation, and Purchase Request requirements from HR / Procurement.
+The [release checklist](docutracker-release-readiness-checklist.md) records
+schema, storage, OCR, and signature-enrollment requirements. The verified
+baseline needs no additional migration. Strict signature enrollment remains
+pending operational readiness.
 
 ## 2. Completed major features
 
@@ -43,9 +52,11 @@ Pending: client validation, and Purchase Request requirements from HR / Procurem
 - Release does not change the stored workflow status from `approved`.
 - RSP, L&D, and DTR keep ownership of their own records. DocuTracker does not become the system of record for those rows.
 
-## 4. Memo pending items
+## 4. Historical Memo follow-up from October 2026
 
-These wait on HR or on official artwork. Do not hard-code stand-ins.
+These items were recorded at the original handoff. The December acceptance
+covers the tested Printed Form and printing flows. It does not independently
+establish the disposition of each October artwork or directory item.
 
 - Official Asenso Plaridel artwork is still needed.
 - Bagong Pilipinas artwork is still needed.
@@ -53,15 +64,17 @@ These wait on HR or on official artwork. Do not hard-code stand-ins.
 - If a preparer’s title should print, HR should correct that person’s directory position. This includes Kristoffer / the current preparer.
 - If the printed Mayor line should be the actual mayor, HR should replace the generic Mayor’s Office account with the mayor’s employee account.
 - Signature replacement policy still needs an HR decision.
-- Physical A4 print acceptance is still pending.
+- Physical A4 printing was pending at the October handoff. December acceptance
+  covers the user's tested setup. Physical printer margins across other devices
+  remain unverified.
 
 ## 5. Purchase Request
 
 See [docutracker-purchase-request-requirements.md](docutracker-purchase-request-requirements.md).
 
-Implementation is on hold until HR / Procurement provides the official blank form and the exact workflow and signature requirements.
-
-The current Purchase Request route and form are a placeholder. Do not treat them as the official process.
+The December release includes and tests the existing Purchase Request Printed
+Form and pagination. Changes to the official HR / Procurement process, form,
+or signature requirements require separate confirmation.
 
 ## 6. Real-user usability testing
 
@@ -77,22 +90,37 @@ Prepared dev records for those sessions:
 
 Do not invent usability findings before the sessions occur. Run the usability cleanup scripts only after those sessions are finished.
 
-## 7. Known technical follow-up
+## 7. Known limitations and operational follow-up
 
-`primary_reviewer_designations` was missing on the app database (port 5432) because the DTR migration `backend/scripts/migrations/dtr/20261009_employee_primary_reviewers.sql` had not been applied. Fresh databases get the table from `backend/scripts/init-schema.sql`. DocuTracker does not create it.
-
-The usability setup created the table so testing could continue. Before DocuTracker deployment or testing, run `node backend/scripts/check-docutracker-schema.js`. The check is read-only and does not run the migration.
+- Preview, Print, and Export PDF passed the tested cases. Arbitrary custom
+  widget-to-PDF geometry, historical custom signature placement, and margins
+  across physical printers have limited coverage. Existing document snapshots
+  and signed positions retain their stored values.
+- Physical receipt records custody. It grants no independent approval or
+  signature authority. A physical-signature acknowledgment records the actor's
+  confirmation and any configured evidence. It cannot establish that ink was
+  applied to the original. OCR assists OIC memo review, which still requires
+  approval and an exact-step designation.
+- Managed files require effective document View access and are subject to
+  Download denials. Legacy path-only attachments with no verifiable ownership
+  metadata remain stored and are unavailable through the managed file endpoint.
+- Signature receipts protect canonical content and record authenticated signing
+  evidence. They do not certify the exported PDF or independently establish
+  human identity. Authorized viewers can copy visible signatures. Protect and
+  back up the signature keyring and retain keys needed by existing receipts.
+  See [signature security deployment](../backend/scripts/migrations/docutracker/SIGNATURE_SECURITY_DEPLOYMENT.md).
 
 ## 8. Current validation baseline
 
-Latest confirmed Flutter baseline:
-
-- DocuTracker + shared tests: 334 passed
-- No DocuTracker PDF font warnings in that run
-- No DocuTracker analyzer issues introduced by the recent PDF font cleanup
-- Remaining analyzer infos are outside DocuTracker
-
-Backend tests were not rerun for this baseline.
+- Backend regression from the activation preflight had 420 passes.
+- The closeout ran all 10 DocuTracker PostgreSQL integration files directly
+  on disposable PostgreSQL 18. All 58 passed with zero failures or skips,
+  including the suites for Migrations 41–45. The Migration 41 and 42 fixtures
+  now include the shipped Printed Form ownership column and its foreign key.
+  The run used the repository fixtures without temporary overrides.
+- The latest completed full Flutter regression had 709 passes. The subsequent
+  Fit page adjustment had clean Dart analysis and 25 focused Flutter passes.
+  Closeout reran PostgreSQL only.
 
 ## 9. Do not change without new requirements
 

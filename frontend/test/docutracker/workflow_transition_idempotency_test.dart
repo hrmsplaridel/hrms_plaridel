@@ -27,6 +27,7 @@ class _CapturingWorkflowService extends DocuTrackerWorkflowService {
     String? targetHolderId,
     String? idempotencyKey,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
   }) async {
     idempotencyKeys.add(idempotencyKey ?? '');
     actions.add(action);

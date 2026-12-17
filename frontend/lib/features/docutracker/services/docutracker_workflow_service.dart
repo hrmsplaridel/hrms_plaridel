@@ -18,6 +18,7 @@ class DocuTrackerWorkflowService {
     String? targetHolderId,
     String? idempotencyKey,
     DocuTrackerTransitionSignature? signature,
+    String? expectedWorkflowState,
   }) {
     return _repo.transitionDocument(
       documentId: documentId,
@@ -26,6 +27,7 @@ class DocuTrackerWorkflowService {
       targetHolderId: targetHolderId,
       idempotencyKey: idempotencyKey,
       signature: signature,
+      expectedWorkflowState: expectedWorkflowState,
     );
   }
 
