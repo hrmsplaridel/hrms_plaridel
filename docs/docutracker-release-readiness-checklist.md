@@ -2,6 +2,8 @@
 
 The December 18, 2026 user acceptance passed, including Upload Background and
 Printing. See the [acceptance record](docutracker-workflow-ui-manual-acceptance-checklist.md).
+The user also reported **8/8 PASS** on the Scan & Register printed-QR follow-up
+on December 18. This enhancement uses existing schema and requires no migration.
 Use the checks below for each deployment target and for separately approved
 operational changes.
 
@@ -93,6 +95,16 @@ existing signature evidence and keyring throughout.
 
 - [ ] Missing source-table warning behavior documented
 - [ ] Source-backed rows open in source module (not DocuTracker detail) documented
+- [ ] Verify local camera permissions on supported browsers and Android.
+  Browser camera access typically requires HTTPS or localhost. Keep typed
+  tracking lookup, upload, and manual registration available as fallbacks.
+- [ ] Confirm the target's OCR dependencies and languages. Scan results are
+  suggestions, and employees must review them before registration. Compact
+  label output depends on the printer's paper-size support. A4 labels remain
+  available on standard office printers.
+- [ ] Explain that permanent labels identify registered documents. A scan in
+  Receive Physical finds an authorized pending handoff and still requires
+  possession confirmation. One-time handoff QR codes remain transfer-specific.
 
 ### 7) Go-live and rollback
 
@@ -103,7 +115,7 @@ existing signature evidence and keyring throughout.
    needs it.
 2. Confirm the service account can read the signature keyring and access the
    configured managed attachment storage. Keep HTTPS enabled for deployed clients.
-3. For OIC memo OCR, confirm Tesseract and Poppler's `pdftotext`, `pdftoppm`, and
+3. For OIC memo and registration OCR, confirm Tesseract and Poppler's `pdftotext`, `pdftoppm`, and
    `pdfinfo` run under the backend service account. Use PATH or set
    `DOCUTRACKER_OCR_TESSERACT_BIN`, `DOCUTRACKER_OCR_PDFTOTEXT_BIN`,
    `DOCUTRACKER_OCR_PDFTOPPM_BIN`, and `DOCUTRACKER_OCR_PDFINFO_BIN` in the

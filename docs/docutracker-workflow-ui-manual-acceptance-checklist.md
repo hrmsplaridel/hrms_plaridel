@@ -18,6 +18,24 @@ aggregate results. The isolated cases below preserve their original observations
 See the [project handoff](docutracker-status-and-handoff.md) for regression
 results, remaining limitations, and deployment prerequisites.
 
+## Scan & Register follow-up acceptance — December 18, 2026
+
+The user personally completed the printed-QR follow-up and reported **8/8 PASS**.
+
+| Check | User-reported result |
+| --- | --- |
+| Compact QR label | PASS |
+| Printed label scanning | PASS |
+| Pending handoff lookup | PASS |
+| Receipt authorization | PASS |
+| Actual possession confirmation | PASS |
+| Receipt completion | PASS |
+| Duplicate receipt prevention | PASS |
+| Original handoff QR compatibility | PASS |
+
+These results cover the user's tested setup. Camera and OCR support varies by
+platform and input quality. See the [release checklist](docutracker-release-readiness-checklist.md#6-known-limitations).
+
 ## Historical isolated workflow checklist
 
 Numbers below exist only in PostgreSQL database `hrms_plaridel_docutracker_e2e`.

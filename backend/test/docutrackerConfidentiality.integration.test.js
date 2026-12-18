@@ -9,6 +9,7 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
 const workflow = require('../src/services/docutrackerWorkflowService');
+const { PREFIX, lookupPhysicalTracking } = require('../src/services/docutrackerPhysicalRegistration');
 const custody = require('../src/services/docutrackerPhysicalCustodyService');
 const { listVisibleNotifications } = require('../src/services/docutrackerNotifications');
 const { provisionPhaseBFixture } = require('./helpers/docutrackerPhaseBFixture');
@@ -107,6 +108,56 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
   await permission(creator, 'edit', true);
   await permission(outsider, 'view', true);
 
+  await t.test('physical tracking QR and reprinting enforce access and do not record custody', async () => {
+    for (const level of ['confidential', 'restricted']) {
+      const body = {
+        document_type: type, title: `Tracking fixture ${level}`,
+        confidentiality_level: level, document_format: 'physical_only',
+        physical_page_count: 1, physical_condition: 'intact', registration_acknowledged: true,
+        official_document_number: `QR-${level}`, idempotency_key: `qr-fixture-${level}`,
+      };
+      const { document } = await workflow.registerExternalDocument(pool, creator, body);
+      const payload = PREFIX + document.id;
+      const label = await lookupPhysicalTracking(pool, creator, payload, { print: true });
+      assert.deepEqual(label, { tracking_reference: document.document_number, qr_payload: payload });
+      assert.deepEqual(await lookupPhysicalTracking(pool, creator, payload, { print: true }), label);
+      assert.equal((await lookupPhysicalTracking(pool, creator, document.document_number)).id, document.id);
+      assert.equal((await lookupPhysicalTracking(pool, creator, payload)).id, document.id);
+      assert.equal(await lookupPhysicalTracking(pool, outsider, payload), null);
+      assert.equal(await lookupPhysicalTracking(pool, creator, PREFIX + randomUUID()), null);
+      assert.equal(await lookupPhysicalTracking(pool, creator, `${payload}x`), null);
+      assert.equal(await lookupPhysicalTracking(pool, creator, randomUUID()), null);
+      const { rows: [row] } = await pool.query(`SELECT file_path,
+        (SELECT count(*)::int FROM docutracker_document_files WHERE document_id = d.id) AS files,
+        (SELECT array_agg(event_type) FROM docutracker_custody_events WHERE document_id = d.id) AS events
+        FROM docutracker_documents d WHERE id = $1`, [document.id]);
+      assert.deepEqual(row, { file_path: null, files: 0, events: ['custody_registered'] });
+    }
+    const registered = await workflow.checkDuplicateOfficialNumber(pool, creator, { title: 'Tracking fixture confidential' });
+    assert.equal(registered.match_count, 1);
+    assert.equal((await workflow.checkDuplicateOfficialNumber(pool, outsider, { title: 'Tracking fixture confidential' })).match_count, 0);
+  });
+
+  await t.test('concurrent physical registrations serialize across distinct request keys', async () => {
+    const body = {
+      document_type: type, title: 'Concurrent tracking fixture', document_format: 'physical_only',
+      physical_page_count: 1, physical_condition: 'intact', registration_acknowledged: true,
+      official_document_number: 'TRACKING-CONCURRENT',
+    };
+    const keys = ['qr-race-a', 'qr-race-b'];
+    const results = await Promise.allSettled(keys.map(idempotency_key =>
+      workflow.registerExternalDocument(pool, creator, { ...body, idempotency_key })));
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'CONFLICT');
+    const winnerIndex = results.findIndex(result => result.status === 'fulfilled');
+    const winner = results[winnerIndex].value.document;
+    const replay = await workflow.registerExternalDocument(pool, creator, {
+      ...body, idempotency_key: keys[winnerIndex],
+    });
+    assert.equal(replay.document.id, winner.id);
+    assert.equal(replay.idempotent_replay, true);
+  });
+
   async function document(level, options = {}) {
     const { rows: [row] } = await pool.query(`INSERT INTO docutracker_documents
       (document_type,title,created_by,confidentiality_level,status,current_holder_id,current_step,
@@ -175,6 +226,35 @@ test('Phase B confidentiality and query behavior on disposable PostgreSQL', {
     await entry.route.stack.at(-1).handle({ user: actor, params: { id }, query, ...rest }, response);
     return response;
   }
+
+  await t.test('tracking and match handlers return only authorized data', async () => {
+    const { rows: [record] } = await pool.query(
+      'SELECT id, document_number FROM docutracker_documents WHERE official_document_number = $1',
+      ['QR-restricted'],
+    );
+    assert.ok(record);
+    const lookup = '/documents/physical-tracking/lookup';
+    const body = { tracking: PREFIX + record.id };
+    const label = '/documents/:id/physical-tracking/label';
+    assert.deepEqual((await invoke(lookup, creator, { method: 'post', body })).body, record);
+    const denied = await invoke(lookup, outsider, { method: 'post', body });
+    const unknown = await invoke(lookup, outsider, { method: 'post', body: { tracking: PREFIX + randomUUID() } });
+    assert.equal(denied.code, 404);
+    assert.equal(unknown.code, denied.code);
+    assert.deepEqual(unknown.body, denied.body);
+    const matches = '/documents/physical-registration/matches';
+    const matchRequest = { method: 'post', body: { title: 'Tracking fixture restricted' } };
+    assert.equal((await invoke(matches, creator, matchRequest)).body.match_count, 1);
+    assert.equal((await invoke(matches, outsider, matchRequest)).body.match_count, 0);
+    await permission(creator, 'download', false);
+    try {
+      assert.equal((await invoke(label, creator, { id: record.id })).code, 404);
+      assert.equal((await invoke(lookup, creator, { method: 'post', body })).code, 200);
+    } finally {
+      await pool.query('DELETE FROM docutracker_permissions WHERE user_id=$1 AND document_type=$2 AND action=$3',
+        [creator.id, type, 'download']);
+    }
+  });
 
   await t.test('creator, current reviewer, former actor, backup snapshot, signer, unrelated employee and administrator', async () => {
     for (const level of ['public', 'internal', 'confidential', 'restricted']) {

@@ -14,6 +14,12 @@ Purchase Request pagination, supplemental signature rendering, post-receipt
 workflow actions, and protected draft deletion. The designed-form editor opens
 in Fit page mode.
 
+The December 18 Scan & Register follow-up passed **8/8** in the user's manual
+test, including the compact label, receipt from a printed document QR, duplicate
+receipt prevention, and compatibility with the original handoff QR. The release
+adds QR lookup, OCR-assisted registration, and manual registration in the
+existing dialog. It requires no new database migration.
+
 The [release checklist](docutracker-release-readiness-checklist.md) records
 schema, storage, OCR, and signature-enrollment requirements. The verified
 baseline needs no additional migration. Strict signature enrollment remains
@@ -92,6 +98,25 @@ Do not invent usability findings before the sessions occur. Run the usability cl
 
 ## 7. Known limitations and operational follow-up
 
+- A permanent DocuTracker QR identifies one registered physical document and
+  stays the same on reprint. In Receive Physical it can find an authorized
+  pending handoff. The one-time handoff QR identifies a specific transfer and
+  retains its independent verification rules. Both paths require the receiver to
+  confirm possession. An existing external QR, including one embedded in Word,
+  remains on the original. Register using the official details and print a
+  separate DocuTracker label for tracking and receipt.
+- QR camera scanning in registration is available on supported web browsers
+  and Android. Camera permission is required. Typed lookup is available when
+  a camera is unavailable, including on other native registration clients.
+  Document photo capture uses the browser's file-capture support when available.
+  Native clients can upload an existing scan or use manual registration.
+- Local OCR accepts PNG, JPEG, and PDF up to 10 MB and limits PDFs to 10 pages.
+  Image quality, document layout, and configured recognition languages affect
+  the results. Employees review the suggestions before saving. The issuing
+  office extracted by OCR is a hint. The official originating department comes
+  from the registering employee's assignment. Physical-only registration can
+  proceed without retaining the scan.
+
 - Preview, Print, and Export PDF passed the tested cases. Arbitrary custom
   widget-to-PDF geometry, historical custom signature placement, and margins
   across physical printers have limited coverage. Existing document snapshots
@@ -112,15 +137,14 @@ Do not invent usability findings before the sessions occur. Run the usability cl
 
 ## 8. Current validation baseline
 
-- Backend regression from the activation preflight had 420 passes.
-- The closeout ran all 10 DocuTracker PostgreSQL integration files directly
-  on disposable PostgreSQL 18. All 58 passed with zero failures or skips,
-  including the suites for Migrations 41–45. The Migration 41 and 42 fixtures
-  now include the shipped Printed Form ownership column and its foreign key.
-  The run used the repository fixtures without temporary overrides.
-- The latest completed full Flutter regression had 709 passes. The subsequent
-  Fit page adjustment had clean Dart analysis and 25 focused Flutter passes.
-  Closeout reran PostgreSQL only.
+- The Scan & Register closeout passed all 422 DocuTracker backend unit tests.
+  The separate real Tesseract and Poppler regression passed on synthetic files.
+- All 61 tests across 10 DocuTracker integration files passed on disposable
+  PostgreSQL 18 with zero failures or skips. Coverage included the existing
+  Migration 41–45 suites. The Migration 41 and 42 fixtures include the shipped
+  Printed Form ownership column and its foreign key.
+- The full Flutter closeout passed 2,475 tests with zero failures. The existing
+  browser-only Locator context-menu test was skipped in the desktop runner.
 
 ## 9. Do not change without new requirements
 

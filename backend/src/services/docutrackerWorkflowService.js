@@ -3961,17 +3961,20 @@ async function getRegistrationContext(pool, user) {
 async function checkDuplicateOfficialNumber(
   pool,
   user,
-  { officialDocumentNumber, documentType } = {}
+  { officialDocumentNumber, documentType, title } = {}
 ) {
-  const normalized = String(officialDocumentNumber || '').trim();
+  const reference = typeof officialDocumentNumber === 'string' ? officialDocumentNumber.trim() : '';
+  const exactTitle = typeof title === 'string' ? title.trim() : '';
+  const normalized = reference || (exactTitle.length >= 3 ? exactTitle : '');
   if (!normalized) {
     return { has_matches: false, match_count: 0, visible_matches: [] };
   }
   const params = [normalized];
   const where = [
-    'd.official_document_number IS NOT NULL',
     'd.deleted_at IS NULL',
-    'lower(btrim(d.official_document_number)) = lower(btrim($1))',
+    reference
+      ? 'lower(btrim(d.official_document_number)) = lower(btrim($1))'
+      : "d.registration_mode = 'external' AND lower(btrim(d.title)) = lower(btrim($1))",
   ];
   const trimmedType = String(documentType || '').trim();
   if (trimmedType) {
@@ -4151,6 +4154,44 @@ async function registerExternalDocument(pool, user, input) {
       todayInHrmsTimezone()
     );
     const originatingDepartmentId = creatorDepartment?.departmentId || null;
+
+    if (normalized.document_format !== 'digital_only' &&
+        (normalized.official_document_number || normalized.original_document_date)) {
+      const reference = normalized.official_document_number;
+      const identity = reference || normalized.title;
+      // Reference reuse across dates is allowed. Serialize all dates for the
+      // reference because a registration without an original date can match any.
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array(
+           'docutracker.physical-registration', $1::text, $2::text, $3::boolean,
+           lower(btrim($4::text)))::text, 0))`,
+        [normalized.document_type, originatingDepartmentId, Boolean(reference), identity],
+      );
+      if (normalized.idempotency_key) {
+        const existing = await loadExistingRegistrationByIdemKey(client, user.id, normalized.idempotency_key);
+        if (existing && await ensureDocumentViewAccess(client, existing, user) &&
+            externalRegistrationMatches(existing, normalized)) {
+          await client.query('COMMIT');
+          return { document: mapDocumentRow(existing), idempotent_replay: true };
+        }
+      }
+      const { rows } = await client.query(
+        `SELECT * FROM docutracker_documents
+          WHERE deleted_at IS NULL AND registration_mode = 'external'
+            AND document_format IN ('physical_only', 'physical_and_digital')
+            AND document_type = $1 AND originating_department_id IS NOT DISTINCT FROM $2::uuid
+            AND ${reference
+              ? 'lower(btrim(official_document_number)) = lower(btrim($3))'
+              : 'official_document_number IS NULL AND lower(btrim(title)) = lower(btrim($3))'}
+            AND (original_document_date = $4::date OR
+                 ($5::boolean AND (original_document_date IS NULL OR $4::date IS NULL)))`,
+        [normalized.document_type, originatingDepartmentId, identity, normalized.original_document_date, Boolean(reference)],
+      );
+      // Hidden records have no effect on the caller's duplicate response.
+      if ((await filterDocumentsViewableByUser(client, user, rows)).length) {
+        throw conflictError('A matching physical registration already exists. Review the existing match before registering.');
+      }
+    }
 
     const printSnapshot = await snapshotFromTypeDefault(
       client,

@@ -1,4 +1,5 @@
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_classification.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_tracking_label.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
@@ -1323,6 +1324,14 @@ class _DocuTrackerDocumentDetailScreenState
                   singleReviewerStep: singleReviewerStep,
                 ),
               ),
+              if (doc.isExternalRegistration &&
+                  (doc.documentFormat == 'physical_only' ||
+                      doc.documentFormat == 'physical_and_digital') &&
+                  doc.id != null &&
+                  _canDownloadAttachment) ...[
+                const SizedBox(height: 12),
+                DocuTrackerPrintTrackingLabel(documentId: doc.id!),
+              ],
               if (_viewerOicContext != null &&
                   (_viewerOicContext!.isActingAsOic ||
                       _viewerOicContext!.isBlocked)) ...[

@@ -992,7 +992,7 @@ async function listPendingForUser(db, user) {
   return visible;
 }
 
-async function lookupHandoff(db, user, { token, documentNumber }) {
+async function lookupHandoff(db, user, { token, documentNumber, trackingDocumentId }) {
   let row;
   if (token) {
     const q = await db.query(
@@ -1007,17 +1007,21 @@ async function lookupHandoff(db, user, { token, documentNumber }) {
     );
     row = q.rows[0];
   } else {
+    const byTrackingLabel = trackingDocumentId !== undefined;
+    if (byTrackingLabel && !isUuid(trackingDocumentId)) throw fail(404, HANDOFF_LOOKUP_MISS);
     const number = String(documentNumber || '').trim();
-    if (!number) throw fail(400, 'Enter the printed tracking number.');
+    if (!byTrackingLabel && !number) throw fail(400, 'Enter the printed tracking number.');
     const q = await db.query(
       `SELECT ${RECEIVING_HANDOFF_SQL}
        FROM docutracker_physical_handoffs h
        JOIN docutracker_documents d ON d.id = h.document_id
        ${RECEIVING_OFFICE_JOINS}
-       WHERE upper(d.document_number) = upper($1) AND d.deleted_at IS NULL
+       WHERE ${byTrackingLabel
+         ? "d.id = $1::uuid AND d.registration_mode = 'external' AND d.source_module IS NULL AND d.document_format IN ('physical_only', 'physical_and_digital')"
+         : 'upper(d.document_number) = upper($1)'} AND d.deleted_at IS NULL
          AND h.status = 'awaiting_receipt'
        LIMIT 1`,
-      [number],
+      [byTrackingLabel ? trackingDocumentId : number],
     );
     row = q.rows[0];
   }

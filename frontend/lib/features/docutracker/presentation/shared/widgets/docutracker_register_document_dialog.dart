@@ -14,7 +14,9 @@ import 'package:hrms_plaridel/features/docutracker/models/docutracker_signature_
 import 'package:hrms_plaridel/features/docutracker/models/document_type.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_create_document_dialog.dart';
 import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_error_banner.dart';
+import 'package:hrms_plaridel/features/docutracker/presentation/shared/widgets/docutracker_tracking_scanner.dart';
 import 'package:hrms_plaridel/features/docutracker/theme/docutracker_tokens.dart';
+import 'package:hrms_plaridel/features/docutracker/utils/docutracker_registration_camera.dart';
 import 'package:hrms_plaridel/providers/auth_provider.dart';
 
 enum DocuTrackerRegistrationFormat {
@@ -151,11 +153,17 @@ Future<void> showDocuTrackerRegisterDocumentDialog(
     );
   }
 
+  var created = false;
   Widget buildContent(BuildContext ctx) => DocuTrackerRegisterDocumentForm(
     typeOptions: typeOptions,
     onSubmit: submit,
     onClose: () => Navigator.of(ctx).pop(),
-    onSuccess: (doc) => Navigator.of(ctx).pop(doc),
+    onSuccess: (doc) {
+      created = true;
+      Navigator.of(ctx).pop(doc);
+    },
+    onOpenExisting: (doc) => Navigator.of(ctx).pop(doc),
+    loadExisting: provider.fetchDocument,
   );
 
   final DocuTrackerDocument? registered;
@@ -210,17 +218,19 @@ Future<void> showDocuTrackerRegisterDocumentDialog(
   }
 
   if (registered == null || !context.mounted) return;
-  onRegistered?.call();
-  final tracking = registered.documentNumber?.trim();
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: Text(
-        tracking != null && tracking.isNotEmpty
-            ? 'Document registered ($tracking). Review and submit when ready.'
-            : 'Document registered. Review and submit when ready.',
+  if (created) {
+    onRegistered?.call();
+    final tracking = registered.documentNumber?.trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          tracking != null && tracking.isNotEmpty
+              ? 'Document registered ($tracking). Review and submit when ready.'
+              : 'Document registered. Review and submit when ready.',
+        ),
       ),
-    ),
-  );
+    );
+  }
   await openDocuTrackerDocumentDetail(
     context,
     document: registered,
@@ -242,6 +252,8 @@ class DocuTrackerRegisterDocumentForm extends StatefulWidget {
     this.checkDuplicate,
     this.pickFile,
     this.loadCompatibility,
+    this.onOpenExisting,
+    this.loadExisting,
   });
 
   final List<DocumentType> typeOptions;
@@ -252,6 +264,8 @@ class DocuTrackerRegisterDocumentForm extends StatefulWidget {
   final DocuTrackerDuplicateCheckLoader? checkDuplicate;
   final DocuTrackerReferenceFilePicker? pickFile;
   final DocuTrackerWorkflowCompatibilityLoader? loadCompatibility;
+  final ValueChanged<DocuTrackerDocument>? onOpenExisting;
+  final Future<DocuTrackerDocument?> Function(String)? loadExisting;
 
   @override
   State<DocuTrackerRegisterDocumentForm> createState() =>
@@ -269,6 +283,7 @@ class _DocuTrackerRegisterDocumentFormState
   };
 
   final _titleController = TextEditingController();
+  final _titleFocus = FocusNode();
   final _officialNumberController = TextEditingController();
   final _notesController = TextEditingController();
   final _dateController = TextEditingController();
@@ -294,6 +309,10 @@ class _DocuTrackerRegisterDocumentFormState
   bool _showDuplicateList = false;
 
   bool _submitting = false;
+  bool _scanning = false;
+  String? _scanOffice;
+  bool _scanSuggestionsApplied = false;
+  int _duplicateRequestId = 0;
   String? _serverError;
   bool _touchedValidation = false;
   late String _idempotencyKey;
@@ -315,6 +334,7 @@ class _DocuTrackerRegisterDocumentFormState
   void dispose() {
     _duplicateDebounce?.cancel();
     _titleController.dispose();
+    _titleFocus.dispose();
     _officialNumberController.dispose();
     _notesController.dispose();
     _dateController.dispose();
@@ -383,8 +403,10 @@ class _DocuTrackerRegisterDocumentFormState
 
   void _scheduleDuplicateCheck() {
     _duplicateDebounce?.cancel();
+    final requestId = ++_duplicateRequestId;
     final ref = _officialNumberController.text.trim();
-    if (ref.isEmpty) {
+    final title = _titleController.text.trim();
+    if (ref.isEmpty && (title.length < 3 || widget.onOpenExisting == null)) {
       if (_duplicateCount != 0 ||
           _visibleDuplicates.isNotEmpty ||
           _checkingDuplicate) {
@@ -397,22 +419,28 @@ class _DocuTrackerRegisterDocumentFormState
       }
       return;
     }
+    setState(() {
+      _checkingDuplicate = true;
+      _duplicateCount = 0;
+      _visibleDuplicates = const [];
+    });
     _duplicateDebounce = Timer(const Duration(milliseconds: 350), () async {
-      if (!mounted) return;
-      final currentRef = _officialNumberController.text.trim();
-      if (currentRef.isEmpty) return;
-      setState(() => _checkingDuplicate = true);
+      if (!mounted || requestId != _duplicateRequestId) return;
+      final repo = DocuTrackerRepository.instance;
       try {
-        final checker =
-            widget.checkDuplicate ??
-            DocuTrackerRepository.instance.checkDuplicateOfficialNumber;
-        final res = await checker(
-          officialDocumentNumber: currentRef,
-          documentType: _selectedType?.value,
-        );
-        if (!mounted || _officialNumberController.text.trim() != currentRef) {
-          return;
-        }
+        final res =
+            widget.onOpenExisting != null && widget.checkDuplicate == null
+            ? await repo.findPhysicalRegistrationMatches(
+                title: title,
+                reference: ref,
+                documentType: _selectedType?.value,
+              )
+            : await (widget.checkDuplicate ??
+                  repo.checkDuplicateOfficialNumber)(
+                officialDocumentNumber: ref,
+                documentType: _selectedType?.value,
+              );
+        if (!mounted || requestId != _duplicateRequestId) return;
         final count = (res['match_count'] as num?)?.toInt() ?? 0;
         final rawMatches = res['visible_matches'];
         final visible = rawMatches is List
@@ -425,21 +453,179 @@ class _DocuTrackerRegisterDocumentFormState
           _checkingDuplicate = false;
           _duplicateCount = count;
           _visibleDuplicates = visible;
+          if (_scanSuggestionsApplied) _showDuplicateList = count > 0;
         });
       } catch (_) {
-        if (!mounted) return;
-        setState(() => _checkingDuplicate = false);
+        if (!mounted || requestId != _duplicateRequestId) return;
+        setState(() {
+          _checkingDuplicate = false;
+          _duplicateCount = 0;
+          _visibleDuplicates = const [];
+        });
       }
     });
   }
 
+  Future<void> _openTrackingCode() async {
+    final tracking = await scanDocuTrackerTrackingCode(context);
+    if (tracking == null || !mounted) return;
+    setState(() {
+      _scanning = true;
+      _serverError = null;
+    });
+    try {
+      final id = await DocuTrackerRepository.instance.lookupPhysicalTracking(
+        tracking,
+      );
+      if (!mounted) return;
+      final document = id == null ? null : await widget.loadExisting?.call(id);
+      if (!mounted) return;
+      if (document != null) {
+        widget.onOpenExisting?.call(document);
+      } else {
+        setState(
+          () => _serverError =
+              'No accessible physical registration found. Check the label or continue with Manual Registration.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _serverError =
+              'Could not look up the tracking code. Try again or continue manually.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
+  Future<void> _scanDocument() async {
+    final type = _selectedType ?? widget.typeOptions.first;
+    final useCamera = supportsRegistrationCamera
+        ? await showDialog<bool>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Scan physical document'),
+              children: [
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Take photo'),
+                ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Upload PNG, JPEG, or PDF'),
+                ),
+              ],
+            ),
+          )
+        : false;
+    if (!mounted || useCamera == null) return;
+    setState(() {
+      _scanning = true;
+      _serverError = null;
+    });
+    try {
+      List<int>? bytes;
+      String name;
+      if (useCamera) {
+        bytes = await captureRegistrationPhoto();
+        name = bytes?.firstOrNull == 0x89 ? 'scan.png' : 'scan.jpg';
+      } else {
+        final files = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['png', 'jpg', 'jpeg', 'pdf'],
+          withData: true,
+        );
+        if (files == null) return;
+        bytes = files.files.single.bytes;
+        name = files.files.single.name;
+      }
+      if (!mounted || bytes == null) return;
+      if (bytes.isEmpty || bytes.length > 10 * 1024 * 1024) {
+        setState(
+          () =>
+              _serverError = 'Choose a readable PNG, JPEG, or PDF up to 10 MB.',
+        );
+        return;
+      }
+      final suggestions = await DocuTrackerRepository.instance
+          .scanPhysicalRegistration(
+            documentType: type.value,
+            bytes: bytes,
+            name: name,
+          );
+      if (!mounted) return;
+      if (suggestions == null) {
+        setState(
+          () => _serverError =
+              'No registration details were found. Enter the details manually.',
+        );
+        return;
+      }
+      setState(() {
+        _selectedType ??= widget.typeOptions
+            .where((t) => t.value == suggestions.type)
+            .firstOrNull;
+        if (_titleController.text.isEmpty) {
+          _titleController.text = suggestions.title ?? '';
+        }
+        if (_officialNumberController.text.isEmpty) {
+          _officialNumberController.text = suggestions.reference ?? '';
+        }
+        if (_dateController.text.isEmpty) {
+          _dateController.text = suggestions.date ?? '';
+        }
+        _scanOffice = suggestions.office;
+        _scanSuggestionsApplied = true;
+      });
+      _refreshCompatibility();
+      _scheduleDuplicateCheck();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _serverError =
+              'Could not read the scan. Try another file or enter the details manually.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
+  Future<void> _openMatch(String id) async {
+    setState(() => _scanning = true);
+    try {
+      final match = await widget.loadExisting?.call(id);
+      if (!mounted) return;
+      if (match != null) {
+        widget.onOpenExisting?.call(match);
+      } else {
+        setState(
+          () => _serverError = 'The matching document is no longer accessible.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _serverError = 'The matching document could not be loaded.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
   Future<void> _pickOriginalDate() async {
     final now = DateTime.now();
+    final earliest = DateTime(1980);
     final initial = DateTime.tryParse(_dateController.text.trim()) ?? now;
     final picked = await showDatePicker(
       context: context,
-      initialDate: initial.isAfter(now) ? now : initial,
-      firstDate: DateTime(1980),
+      initialDate: initial.isBefore(earliest) || initial.isAfter(now)
+          ? now
+          : initial,
+      firstDate: earliest,
       lastDate: DateTime(now.year + 2),
     );
     if (picked == null || !mounted) return;
@@ -535,12 +721,42 @@ class _DocuTrackerRegisterDocumentFormState
       _acknowledged;
 
   Future<void> _handleSubmit() async {
-    if (_submitting) return;
+    if (_submitting ||
+        _scanning ||
+        (widget.onOpenExisting != null && _checkingDuplicate)) {
+      return;
+    }
     setState(() {
       _touchedValidation = true;
       _serverError = null;
     });
     if (!_isFormValid) return;
+    if (widget.onOpenExisting != null && _duplicateCount > 0) {
+      final separate = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Possible existing registration'),
+          content: const Text(
+            'Review the matches before continuing. Register only if this is a separate document.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Review matches'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Register separate document'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (separate != true) {
+        setState(() => _showDuplicateList = true);
+        return;
+      }
+    }
 
     final file = _format.includesDigital ? _pickedFile : null;
     final draft = DocuTrackerRegistrationDraft(
@@ -591,6 +807,7 @@ class _DocuTrackerRegisterDocumentFormState
         _serverError =
             result.error ?? 'Could not register document. Please try again.';
       });
+      if (widget.onOpenExisting != null) _scheduleDuplicateCheck();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -815,7 +1032,7 @@ class _DocuTrackerRegisterDocumentFormState
             ),
             const SizedBox(width: 8),
             Text(
-              'Checking reference number…',
+              'Checking for existing registrations…',
               style: DocuTrackerTokens.metaStyle(context),
             ),
           ],
@@ -851,8 +1068,10 @@ class _DocuTrackerRegisterDocumentFormState
               Expanded(
                 child: Text(
                   _duplicateCount == 1
-                      ? '1 existing record uses this reference number. Verify before registering.'
-                      : '$_duplicateCount existing records use this reference number. Verify before registering.',
+                      ? _officialNumberController.text.trim().isEmpty
+                            ? '1 possible match. Verify before registering.'
+                            : '1 existing record uses this reference number. Verify before registering.'
+                      : '$_duplicateCount possible matches. Verify before registering.',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -882,9 +1101,17 @@ class _DocuTrackerRegisterDocumentFormState
           if (_showDuplicateList && _visibleDuplicates.isNotEmpty) ...[
             const SizedBox(height: 6),
             for (final item in _visibleDuplicates)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                onTap:
+                    _scanning ||
+                        _submitting ||
+                        widget.loadExisting == null ||
+                        item['id'] is! String
+                    ? null
+                    : () => _openMatch(item['id'] as String),
+                title: Text(
                   '${item['document_number'] ?? '—'} · ${item['title'] ?? 'Untitled'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -1099,6 +1326,45 @@ class _DocuTrackerRegisterDocumentFormState
                         ),
                         const SizedBox(height: 14),
                       ],
+                      if (widget.onOpenExisting != null) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _scanning || _submitting
+                                  ? null
+                                  : _openTrackingCode,
+                              icon: const Icon(Icons.qr_code_scanner),
+                              label: const Text('Scan QR Code'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _scanning ||
+                                      _submitting ||
+                                      widget.typeOptions.isEmpty
+                                  ? null
+                                  : _scanDocument,
+                              icon: const Icon(Icons.document_scanner_outlined),
+                              label: const Text('Scan Document'),
+                            ),
+                            TextButton(
+                              onPressed: _scanning || _submitting
+                                  ? null
+                                  : _titleFocus.requestFocus,
+                              child: const Text('Manual Registration'),
+                            ),
+                          ],
+                        ),
+                        if (_scanning) const LinearProgressIndicator(),
+                        if (_scanSuggestionsApplied)
+                          Text(
+                            _scanOffice == null
+                                ? 'Review the suggested fields before registering.'
+                                : 'Review the suggested fields. Office on scan: $_scanOffice.',
+                          ),
+                        const SizedBox(height: 12),
+                      ],
                       if (widget.typeOptions.isEmpty) ...[
                         Container(
                           padding: const EdgeInsets.all(12),
@@ -1202,6 +1468,7 @@ class _DocuTrackerRegisterDocumentFormState
                       TextField(
                         key: const ValueKey('register-title'),
                         controller: _titleController,
+                        focusNode: _titleFocus,
                         enabled: !_submitting,
                         maxLength: 200,
                         style: const TextStyle(fontSize: 13.5),
@@ -1211,7 +1478,12 @@ class _DocuTrackerRegisterDocumentFormState
                               'Exact title or subject printed on the document',
                           errorText: _touchedValidation ? _titleError : null,
                         ).copyWith(counterText: ''),
-                        onChanged: (_) => setState(() => _serverError = null),
+                        onChanged: (_) {
+                          setState(() => _serverError = null);
+                          if (_officialNumberController.text.trim().isEmpty) {
+                            _scheduleDuplicateCheck();
+                          }
+                        },
                       ),
                       const SizedBox(height: 12),
                       DocuTrackerClassificationSelector(
@@ -1546,7 +1818,12 @@ class _DocuTrackerRegisterDocumentFormState
                     ),
                   FilledButton(
                     key: const ValueKey('register-submit-button'),
-                    onPressed: _submitting || !_isFormValid
+                    onPressed:
+                        _submitting ||
+                            _scanning ||
+                            (widget.onOpenExisting != null &&
+                                _checkingDuplicate) ||
+                            !_isFormValid
                         ? null
                         : _handleSubmit,
                     style: DocuTrackerTokens.brandFilledStyle(context).copyWith(

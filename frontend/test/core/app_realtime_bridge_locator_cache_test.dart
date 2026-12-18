@@ -9,6 +9,7 @@ import 'package:hrms_plaridel/core/services/app_realtime_bridge.dart';
 import 'package:hrms_plaridel/core/services/app_realtime_provider.dart';
 import 'package:hrms_plaridel/features/dtr/locator/data/repositories/locator_slip_data_cache.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hrms_plaridel/features/notifications/data/notification_provider.dart';
 import 'package:hrms_plaridel/features/notifications/data/notification_repository.dart';
 import 'package:hrms_plaridel/features/notifications/models/app_notification.dart';
@@ -19,6 +20,7 @@ void main() {
   setUpAll(ApiClient.instance.init);
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     LocatorSlipDataCache.instance.invalidateAll();
     ApiClient.instance.dio.interceptors.clear();
   });

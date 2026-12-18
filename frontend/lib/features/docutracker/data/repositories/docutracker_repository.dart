@@ -907,6 +907,80 @@ class DocuTrackerRepository implements DocuTrackerPermissionsDataSource {
     return Map<String, dynamic>.from(res.data ?? const <String, dynamic>{});
   }
 
+  Future<Map<String, dynamic>> findPhysicalRegistrationMatches({
+    required String title,
+    required String reference,
+    String? documentType,
+  }) async {
+    final res = await ApiClient.instance.post<Map<String, dynamic>>(
+      '$_base/documents/physical-registration/matches',
+      data: {
+        'title': title,
+        'official_document_number': reference,
+        if (documentType != null) 'document_type': documentType,
+      },
+    );
+    return res.data ?? const {};
+  }
+
+  Future<
+    ({
+      String? type,
+      String? title,
+      String? reference,
+      String? date,
+      String? office,
+    })?
+  >
+  scanPhysicalRegistration({
+    required String documentType,
+    required List<int> bytes,
+    required String name,
+  }) async {
+    final res = await ApiClient.instance.post<Map<String, dynamic>>(
+      '$_base/documents/physical-registration/scan',
+      queryParameters: {'document_type': documentType},
+      options: Options(receiveTimeout: const Duration(minutes: 5)),
+      data: FormData.fromMap({
+        'file': MultipartFile.fromBytes(bytes, filename: name),
+      }),
+    );
+    final suggestions = res.data?['suggestions'] as Map<String, dynamic>?;
+    if (suggestions == null) return null;
+    return (
+      type: suggestions['document_type'] as String?,
+      title: suggestions['title'] as String?,
+      reference: suggestions['official_document_number'] as String?,
+      date: suggestions['original_document_date'] as String?,
+      office: suggestions['originating_office'] as String?,
+    );
+  }
+
+  Future<String?> lookupPhysicalTracking(String tracking) async {
+    try {
+      final res = await ApiClient.instance.post<Map<String, dynamic>>(
+        '$_base/documents/physical-tracking/lookup',
+        data: {'tracking': tracking},
+      );
+      return res.data?['id'] as String?;
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<({String reference, String payload})> loadPhysicalTrackingLabel(
+    String documentId,
+  ) async {
+    final res = await ApiClient.instance.get<Map<String, dynamic>>(
+      '$_base/documents/${Uri.encodeComponent(documentId)}/physical-tracking/label',
+    );
+    return (
+      reference: res.data!['tracking_reference'] as String,
+      payload: res.data!['qr_payload'] as String,
+    );
+  }
+
   Future<DocuTrackerResult<DocuTrackerDocument>> registerExistingDocument({
     required String documentType,
     required String title,

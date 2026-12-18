@@ -874,9 +874,14 @@ test('physical overdue uses a separate lock from digital escalation', () => {
   assert.equal(source.includes('907532'), false);
 });
 
-function lookupDb({ handoff = null, designated = false } = {}) {
+function lookupDb({ handoff = null, designated = false, trackingDocumentId = null } = {}) {
   return {
-    async query(sql) {
+    async query(sql, params) {
+      if (sql.includes('d.id = $1::uuid') && sql.includes("d.registration_mode = 'external'")) {
+        assert.deepEqual(params, [trackingDocumentId]);
+        assert.match(sql, /h\.status = 'awaiting_receipt'/);
+        return { rows: handoff ? [handoff] : [], rowCount: handoff ? 1 : 0 };
+      }
       if (sql.includes('docutracker_document_qr_tokens') || sql.includes('token_hash')) {
         return { rows: handoff ? [handoff] : [], rowCount: handoff ? 1 : 0 };
       }
@@ -924,6 +929,24 @@ test('an authorized receiver can identify a handoff without receiving it', async
   assert.equal(identified.document_number, 'DOC-2026-000128');
   assert.equal(identified.status, 'awaiting_receipt');
   assert.equal(Object.hasOwn(identified, 'qr_token'), false);
+});
+
+test('a permanent tracking label only identifies an authorized pending handoff', async () => {
+  const receiver = { id: USER_ID, role: 'employee' };
+  const trackingDocumentId = DOC_ID;
+  const handoff = handoffRow({ physical_receipt_gate_handoff_id: HANDOFF_ID });
+  const authorized = lookupDb({ designated: true, handoff, trackingDocumentId });
+  const result = await lookupHandoff(authorized, receiver, { trackingDocumentId });
+  assert.equal(result.status, 'awaiting_receipt');
+  assert.equal(Object.hasOwn(result, 'qr_token'), false);
+  for (const [db, id] of [
+    [lookupDb({ handoff, trackingDocumentId }), trackingDocumentId],
+    [lookupDb({ designated: true, trackingDocumentId }), trackingDocumentId],
+    [{ query() { assert.fail('Malformed QR reached the database'); } }, 'invalid'],
+  ]) {
+    await assert.rejects(() => lookupHandoff(db, receiver, { trackingDocumentId: id }),
+      (error) => error.status === 404 && error.message === HANDOFF_LOOKUP_MISS);
+  }
 });
 
 test('handoff creation stores the workflow destination and does not invent one', async () => {

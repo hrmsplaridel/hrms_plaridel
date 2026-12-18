@@ -536,6 +536,39 @@ Publishing a workflow rejects a physical-receipt step that has no designated rec
 
 ## Existing document registration (Migration 41)
 
+### Scan and track physical registrations
+
+| Method | Endpoint | Behavior |
+| --- | --- | --- |
+| POST | `/api/docutracker/documents/physical-registration/scan?document_type=TYPE` | With Create Draft permission for the type, accept one PNG, JPEG, or PDF in multipart `file`. Return editable field suggestions or `null`. |
+| POST | `/api/docutracker/documents/physical-registration/matches` | Find possible matches by official reference or exact title using a JSON body. Return viewable matches only. |
+| POST | `/api/docutracker/documents/physical-tracking/lookup` | Resolve JSON `tracking` containing a permanent QR payload or printed tracking reference. Return the authorized record ID and tracking reference. |
+| GET | `/api/docutracker/documents/{id}/physical-tracking/label` | Return `tracking_reference` and `qr_payload` for an eligible external physical registration with effective View and Download access. |
+
+OCR uses temporary files and returns suggestions only. It creates no registration
+or attachment. The scanned issuing office is a hint. The recorded originating
+department comes from the registering employee's assignment. A physical-only
+registration can proceed without a file. The scan limit is 10 MB and 10 PDF pages.
+
+Duplicate lookup supports an exact `official_document_number` or `title` with an
+optional `document_type` and reports only viewable results. Physical registration
+serializes matching references within type and originating department, with the
+original date distinguishing reference reuse when both dates are known. A matching
+title and original date can detect duplicates for documents without a reference.
+Title-only matches are advisory. Hidden documents are excluded from duplicate
+results and blocking decisions. The existing request key still covers retries.
+
+The label encodes `docutracker:document:v1:<document UUID>` and displays only
+DocuTracker and the human-readable reference. The code stays stable on reprint.
+Unknown, inaccessible, and ineligible lookups return 404. In Receive Physical,
+`GET /api/docutracker/physical-handoffs/lookup` recognizes the permanent label
+in `token` and resolves the document's authorized pending handoff using the
+existing receiving redaction rules. The client records this as a search-based
+lookup and still requires possession confirmation. One-time handoff tokens
+continue to use the separate transfer-token verification path. A lookup does
+not record receipt, grant permissions, or consume a handoff token. External QR
+codes embedded in original documents are never linked during registration.
+
 Allows authorized employees to register externally created documents (printed originals, scanned PDFs/images, or both) while assigning a unique DocuTracker tracking number (`DOC-YYYY-NNNNNN`) and preserving the external `official_document_number`.
 
 | Method | Endpoint | Description |

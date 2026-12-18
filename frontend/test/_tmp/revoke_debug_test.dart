@@ -173,13 +173,23 @@ void main() {
             expect(find.text('Revoke Approval'), findsOneWidget);
             await tester.ensureVisible(find.text('Revoke Approval'));
             await tester.tap(find.text('Revoke Approval'));
-            await tester.pump();
-            // ignore: avoid_print
-            print('SNACK ' + find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate().map((e) => (e.widget as Text).data).join('|'));
-            // ignore: avoid_print
-            print('BUTTON ' + tester.widget<ButtonStyleButton>(find.ancestor(of: find.text('Revoke Approval'), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton))).enabled.toString());
             await tester.pumpAndSettle();
             expect(find.text('Revoke Locator Approval'), findsOneWidget);
+            final confirmation = find.widgetWithText(
+              AlertDialog,
+              'Revoke Locator Approval',
+            );
+            final confirmAction = find.ancestor(
+              of: find.descendant(
+                of: confirmation,
+                matching: find.text('Revoke Approval'),
+              ),
+              matching: find.byWidgetPredicate(
+                (widget) => widget is FilledButton,
+              ),
+            );
+            expect(confirmAction, findsOneWidget);
+            expect(tester.widget<FilledButton>(confirmAction).enabled, isTrue);
             await tester.tap(find.text('Cancel'));
             await tester.pumpAndSettle();
           } else {

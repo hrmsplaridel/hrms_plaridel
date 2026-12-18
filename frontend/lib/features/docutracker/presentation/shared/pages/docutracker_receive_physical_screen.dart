@@ -1135,6 +1135,10 @@ class _DocuTrackerReceivePhysicalScreenState
                         ? null
                         : capture.barcodes.first.rawValue;
                     if (raw == null || raw.isEmpty) return;
+                    if (raw.startsWith('docutracker:document:v1:')) {
+                      _lookup(token: raw, method: 'search');
+                      return;
+                    }
                     final token = raw.contains('token=')
                         ? Uri.tryParse(raw)?.queryParameters['token'] ?? raw
                         : raw;

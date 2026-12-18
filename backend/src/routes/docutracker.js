@@ -18,6 +18,7 @@ const {
   listDocuments,
   listReviewedDepartments,
   canUserPerformDocumentAction,
+  canUserPerformTypeAction,
   createDocumentViewBatch,
   canReadPersistedSourceCounterpart,
   canEditClassification,
@@ -121,6 +122,8 @@ const {
 const signatureEnrollment = require('../services/docutrackerSignatureEnrollmentService');
 const oicDesignations = require('../services/docutrackerOicDesignationService');
 const oicMemoOcr = require('../services/docutrackerOicMemoOcrService');
+const { PREFIX: TRACKING_QR_PREFIX, lookupPhysicalTracking, scanPhysicalRegistration } =
+  require('../services/docutrackerPhysicalRegistration');
 
 const router = express.Router();
 const protect = [authMiddleware];
@@ -502,6 +505,75 @@ router.get('/documents/check-duplicate', protect, async (req, res) => {
     console.error('[docutracker GET /documents/check-duplicate]', err);
     const mapped = mapWorkflowServiceError(err);
     res.status(mapped.status).json({ error: mapped.error });
+  }
+});
+
+router.post('/documents/physical-registration/matches', protect, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const result = await checkDuplicateOfficialNumber(pool, req.user, {
+      officialDocumentNumber: req.body?.official_document_number,
+      documentType: req.body?.document_type,
+      title: req.body?.title,
+    });
+    return res.json(result);
+  } catch (err) {
+    console.error('[docutracker registration matches]', err.code || 'lookup error');
+    return res.status(500).json({ error: 'Could not check for matching registrations.' });
+  }
+});
+
+router.post('/documents/physical-tracking/lookup', protect, async (req, res) => {
+  try {
+    const result = await lookupPhysicalTracking(pool, req.user, req.body?.tracking);
+    res.set('Cache-Control', 'no-store');
+    return result ? res.json(result) : res.status(404).json({ error: 'No accessible physical registration found.' });
+  } catch (err) {
+    console.error('[docutracker tracking lookup]', err.code || 'lookup error');
+    return res.status(500).json({ error: 'Could not look up the tracking code.' });
+  }
+});
+
+router.get('/documents/:id/physical-tracking/label', protect, async (req, res) => {
+  try {
+    const result = await lookupPhysicalTracking(pool, req.user, TRACKING_QR_PREFIX + req.params.id, { print: true });
+    res.set('Cache-Control', 'no-store');
+    return result ? res.json(result) : res.status(404).json({ error: 'The tracking label is unavailable.' });
+  } catch (err) {
+    console.error('[docutracker tracking label]', err.code || 'lookup error');
+    return res.status(500).json({ error: 'Could not load the tracking label.' });
+  }
+});
+
+router.post('/documents/physical-registration/scan', protect, async (req, res, next) => {
+  try {
+    const documentType = typeof req.query.document_type === 'string' ? req.query.document_type.trim() : '';
+    if (!documentType || documentType.length > 100 || !(await canUserPerformTypeAction(pool, {
+      user: req.user, documentType, action: 'create_draft',
+    }))) return res.status(403).json({ error: 'You do not have permission to register this document type.' });
+    return next();
+  } catch (err) {
+    console.error('[docutracker registration scan access]', err.code || 'authorization error');
+    return res.status(500).json({ error: 'Could not authorize the document scan.' });
+  }
+}, (req, res, next) => {
+  uploadDocutrackerAttachment.single('file')(req, res, (err) => {
+    if (err || !req.file?.buffer?.length) {
+      return res.status(400).json({ error: 'Choose one PNG, JPEG, or PDF file up to 10 MB.' });
+    }
+    return next();
+  });
+}, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const suggestions = await scanPhysicalRegistration(req.file.buffer);
+    return res.json({ suggestions });
+  } catch (err) {
+    if (err.code === 'VALIDATION') {
+      return res.status(400).json({ error: 'Use a readable PNG, JPEG, or PDF of up to 10 pages, or continue manually.' });
+    }
+    console.error('[docutracker registration scan]', err.code || 'OCR error');
+    return res.status(503).json({ error: 'Text extraction is unavailable. Continue with Manual Registration.' });
   }
 });
 
@@ -4109,8 +4181,11 @@ router.get('/physical-handoffs/pending', protect, async (req, res) => {
 
 router.get('/physical-handoffs/lookup', protect, async (req, res) => {
   try {
+    const scanned = req.query.token;
+    const trackingLabel = typeof scanned === 'string' && scanned.startsWith(TRACKING_QR_PREFIX);
     const handoff = await physicalCustody.lookupHandoff(pool, req.user, {
-      token: req.query.token,
+      token: trackingLabel ? undefined : scanned,
+      trackingDocumentId: trackingLabel ? scanned.slice(TRACKING_QR_PREFIX.length) : undefined,
       documentNumber: req.query.document_number,
     });
     return res.json({ handoff });
